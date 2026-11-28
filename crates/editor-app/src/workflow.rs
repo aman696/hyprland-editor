@@ -1511,6 +1511,17 @@ pub(super) fn test_stock_configs(window: &adw::ApplicationWindow) {
             |w, s, l| super::gestures::show(w, s, l),
             |w, s, l| super::session_editor::show(w, s, l),
         ];
+        const EDITORS: [&str; 9] = [
+            "studio",
+            "bindings",
+            "animations",
+            "monitors",
+            "devices",
+            "workspaces",
+            "rules",
+            "gestures",
+            "session",
+        ];
         for (index, show) in editors.into_iter().enumerate() {
             let editor = show(window, &state, &status);
             let context = gtk::glib::MainContext::default();
@@ -1521,7 +1532,10 @@ pub(super) fn test_stock_configs(window: &adw::ApplicationWindow) {
                 std::thread::sleep(Duration::from_millis(5));
             }
             assert!(editor.is_visible(), "{name}: editor {index} did not open");
-            super::test_support::capture(&editor, &format!(".stock-{name}-{index}.png"));
+            super::test_support::capture(
+                &editor,
+                &format!("{name}-{index}-{}.png", EDITORS[index]),
+            );
             editor.destroy();
             assert!(
                 snapshot(&state) == imported,

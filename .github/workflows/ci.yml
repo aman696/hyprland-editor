@@ -228,6 +228,11 @@ jobs:
       - run: cargo build --locked --release
       - name: Screenshots and animation previews
         run: xvfb-run -a -s "-screen 0 1600x1000x24" scripts/ui_review.sh target/release/hyprland-editor ui-review
+      - name: Editors on Hyprland's stock configs
+        run: |
+          mkdir -p ui-review/real-configs
+          HYE_STOCK_ONLY=1 HYPRLAND_EDITOR_TEST_CAPTURE="$PWD/ui-review/real-configs/" xvfb-run -a -s "-screen 0 1600x1000x24" env GDK_BACKEND=x11 GSK_RENDERER=cairo GSETTINGS_BACKEND=memory cargo test --release --locked -p hyprland-editor --bin hyprland-editor -- --ignored --test-threads=1
+          echo "- real-configs: $(ls ui-review/real-configs | wc -l) editors opened on Hyprland's stock hyprland.lua and hyprland.conf" >> ui-review/SUMMARY.md
       - name: Job summary
         if: always()
         run: test -f ui-review/SUMMARY.md && cat ui-review/SUMMARY.md >> "$GITHUB_STEP_SUMMARY" || true
