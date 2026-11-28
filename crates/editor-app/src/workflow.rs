@@ -321,11 +321,19 @@ fn read_import_for_review(
         Some("json")=>Draft::from_json(&captured.content,&catalogue).map(|draft|Imported{migration:None,graph:None,draft,source:None,legacy:None,legacy_include_files:None,origin:None,monitors:vec![],devices:vec![],bindings:Default::default(),workspace_rules:vec![],rules:vec![],animations:Default::default(),gestures:Default::default(),session:Default::default(),message:"Validated value-only draft loaded".into(),saved_json:true}),
         Some("conf")=>super::legacy_source::Document::new(captured.content,&catalogue).map(|doc|Imported{migration:None,graph:None,message:format!("Retained {}; {}. Known local shortcut values are projected; includes and other variable uses remain unresolved.{} Review Source Copy includes supported scalar, session, monitor, workspace, animation, gesture, device, rule and binding edits.",counted(&[(doc.report.draft.values.len(),"setting","settings"),(doc.bindings.draft.entries.len(),"bind","binds"),(doc.animations.draft.declarations.len(),"animation","animations"),(doc.rules.rules.len()+doc.workspaces.rules.len(),"rule","rules"),(doc.monitors.rules.len(),"monitor","monitors"),(doc.devices.devices.len(),"device","devices"),(doc.gestures.draft.declarations.len(),"gesture","gestures"),(doc.session.draft.entries.len(),"session entry","session entries")]),counted(&[(doc.report.skipped.len(),"line unresolved","lines unresolved"),(doc.report.duplicate_keys.len(),"repeated key","repeated keys")]).replace("nothing","no lines unresolved"),if doc.content.lines().any(|l|l.trim_start().strip_prefix("source").is_some_and(|r|r.trim_start().starts_with('='))){" Use Included Files to read the files it sources."}else{""}),draft:doc.report.draft.clone(),session:doc.session.draft.clone(),monitors:doc.monitors.rules.clone(),source:None,origin:Some(captured.identity),devices:doc.devices.devices.clone(),bindings:hyprland_editor_core::binding::Draft{legacy:Some(doc.bindings.draft.clone()),..Default::default()},workspace_rules:doc.workspaces.rules.clone(),rules:doc.rules.rules.clone(),animations:doc.animations.draft.clone(),gestures:doc.gestures.draft.clone(),saved_json:false,legacy:Some(doc),legacy_include_files:None}),
         Some("lua")=>{
+            let newer=(version==BASELINE).then(||captured.content.clone());
             let doc=parse_source(captured.content,version,&catalogue)?;
             let r=&doc.report;let mut message=format!("Imported {}; {}. Effective values are not inferred by executing Lua.",counted(&[(r.draft.values.len(),"setting","settings"),(r.bindings.binds.len(),"bind","binds"),(r.animations.declarations.len(),"animation","animations"),(r.rules.len()+r.workspace_rules.len(),"rule","rules"),(r.monitors.len(),"monitor","monitors"),(r.devices.len(),"device","devices"),(r.gestures.declarations.len(),"gesture","gestures"),(r.session.entries.len(),"session entry","session entries")]),counted(&[(r.diagnostics.len(),"diagnostic","diagnostics")]).replace("nothing","no diagnostics"));
             if doc.report.opaque_effects{message.push_str(" Opaque code remains in the source; this is a partial projection.");}
             let lines:Vec<&str>=doc.source.lines().collect();
             if doc.report.diagnostics.iter().any(|d|lines.get(d.line.wrapping_sub(1)).is_some_and(|l|l.contains("require"))){message.push_str(" This file loads other modules with require: use Inspect Source Modules to allow their folder.");}
+            // Options only the development snapshot reads (such as the stock example's
+            // `mouse = true` binds) stay unresolved under the release catalogue.
+            if let Some(content)=newer.filter(|_|!doc.report.diagnostics.is_empty()){
+                if parse_source(content,hyprland_editor_core::AUDITED_MAIN.into(),&catalogue).is_ok_and(|other|other.report.diagnostics.is_empty()&&!other.report.opaque_effects){
+                    message.push_str(" It imports with nothing unresolved for the Development Snapshot: choose it under Hyprland Version, then import again.");
+                }
+            }
             Ok(Imported{migration:None,graph:None,draft:doc.report.draft.clone(),monitors:doc.report.monitors.clone(),devices:doc.report.devices.clone(),bindings:doc.report.bindings.clone(),workspace_rules:doc.report.workspace_rules.clone(),rules:doc.report.rules.clone(),animations:doc.report.animations.clone(),gestures:doc.report.gestures.clone(),session:doc.report.session.clone(),source:Some(doc),legacy:None,legacy_include_files:None,origin:Some(captured.identity),message,saved_json:false})
         },_=>Err("Select saved .hye workspace, draft JSON, legacy .conf or Lua .lua source".into()),
     }
@@ -1476,6 +1484,12 @@ pub(super) fn test_stock_configs(window: &adw::ApplicationWindow) {
             "Retained 33 settings, 47 binds, 22 animations, 1 monitor, 1 device, 1 gesture and 2 session entries; 4 lines unresolved."
         };
         assert!(status.text().starts_with(summary), "{}", status.text());
+        assert_eq!(
+            name.ends_with(".lua"),
+            status.text().contains("Development Snapshot"),
+            "{}",
+            status.text()
+        );
         // Every editor opens on the imported declarations without changing them.
         let snapshot = |state: &Shared| {
             let s = state.borrow();
@@ -1563,6 +1577,44 @@ pub(super) fn test_stock_configs(window: &adw::ApplicationWindow) {
         assert_eq!(changed.len(), 1, "{name}: {changed:?}");
         assert_eq!(changed[0].1.trim().trim_end_matches(','), "border_size = 6");
     }
+    // For the Development Snapshot the stock Lua file is fully static, so a bind
+    // edit is copied too; its workspace-key loop becomes the expanded binds.
+    let root = super::test_support::TempDir::new("stock-binds");
+    let original = root.path().join("hyprland.lua");
+    std::fs::write(&original, STOCK[0].1).unwrap();
+    let imported = read_import(
+        original,
+        catalogue.clone(),
+        hyprland_editor_core::AUDITED_MAIN.into(),
+    )
+    .unwrap();
+    let state = super::initial_state();
+    let status = gtk::Label::new(None);
+    let version = gtk::DropDown::from_strings(&[BASELINE, "audited-main"]);
+    let selection = gtk::SingleSelection::new(Some(gtk::StringList::new(&[])));
+    let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    apply_import(imported, &state, &status, &version, &selection, &panel);
+    let mut binds = state.borrow().bindings[hyprland_editor_core::AUDITED_MAIN].clone();
+    assert_eq!(binds.binds.len(), 48);
+    binds.binds[0].chord = hyprland_editor_core::binding::Chord::parse("SUPER + T");
+    state.borrow_mut().replace_bindings(binds).unwrap();
+    let copy = gtk::Button::new();
+    connect_source_copy(&copy, window, &state);
+    copy.emit_clicked();
+    settle_until(&|| copy.is_sensitive());
+    let review = gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
+        .find(|window| window.title().as_deref() == Some(STOCK[0].2))
+        .expect("bind edits produce a Lua source copy");
+    let buffer = super::test_support::descendants(review.upcast_ref())
+        .into_iter()
+        .find_map(|widget| widget.downcast::<gtk::TextView>().ok())
+        .unwrap()
+        .buffer();
+    let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+    review.destroy();
+    assert!(text.contains("\"SUPER + T\"") && !text.contains("for i = 1, 10"));
     // Imports that stop at another file point to where that file can be read.
     for (name, source, hint) in [
         (

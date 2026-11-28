@@ -69,7 +69,7 @@
     "crates/editor-core/src/lua/scalar_codec/complex.rs": "8b140d079a15c1449704feccee41b51aec8c6f0f5eaf3ef5a8ca62cbc98b82be",
     "crates/editor-core/src/lua/scalar_codec.rs": "0be40267d7edaf4cb7b26c1e935208b67ffd18baedbcd10b064a86a240d948db",
     "crates/editor-core/src/lua/session.rs": "85dc205646f94edbaf78f3e489dc94a35eaebce46e46e0d5d3cf230fa666218c",
-    "crates/editor-core/src/lua/workspace_copy.rs": "392ac2f19a15b33a19cd16c1bbc7186377731fdbdffb40a8b3ae0e5a1d892c70",
+    "crates/editor-core/src/lua/workspace_copy.rs": "09951c3c370ae07826dd8bef5c492e36d232d359af84fab54e4e18e1fb3e76e2",
     "crates/editor-core/src/lua.rs": "f5be2fcb69e9716e0926961d500ed3ede09a5604fdb00cb2c552a4fb56ba6d97",
     "crates/editor-core/src/module_cache.rs": "85e921f8798c881058b30136a8ee094181a1dd3ca5e639d2fa31c8c3a4ab8a3d",
     "crates/editor-core/src/module_path.rs": "eac764ea2173d1b0f4b4949512e8c19dc354f4df1b22f51f849afe4afb3b6e11",

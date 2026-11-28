@@ -78,10 +78,89 @@ fn selected<'a>(
             {
                 output.push(node)
             }
+            // `local handle = hl.bind(...)`: in a fully static file nothing
+            // executable reads the handle, so the declaration is a slot.
+            "variable_declaration" if handle_call(node, source, names).is_some() => {
+                output.push(node)
+            }
             _ => {}
         }
     }
     Ok(())
+}
+
+/// The family call a `local name = hl.bind(...)` declaration holds.
+fn handle_call<'a>(node: Node<'a>, source: &str, names: &[&str]) -> Option<Node<'a>> {
+    let assignment = named(node)
+        .into_iter()
+        .find(|n| n.kind() == "assignment_statement")?;
+    let parts = named(assignment);
+    let vars = parts.iter().find(|n| n.kind() == "variable_list")?;
+    let values = parts.iter().find(|n| n.kind() == "expression_list")?;
+    let ([_], [value]) = (&named(*vars)[..], &named(*values)[..]) else {
+        return None;
+    };
+    (value.kind() == "function_call"
+        && value
+            .child_by_field_name("name")
+            .is_some_and(|name| names.contains(&text(name, source))))
+    .then_some(*value)
+}
+
+/// Top-level `for` loops that declare this family. Returns None when one of
+/// them also does something else, so it cannot be replaced by its expansion.
+fn family_loops<'a>(
+    node: Node<'a>,
+    source: &str,
+    names: &[&str],
+) -> Result<Option<Vec<Node<'a>>>, String> {
+    // Statements of a loop body: comments, locals, this family and nested loops.
+    fn only_family(body: Node<'_>, source: &str, names: &[&str], found: &mut bool) -> bool {
+        named(body)
+            .into_iter()
+            .all(|statement| match statement.kind() {
+                "comment" | "variable_declaration" => true,
+                "function_call" => {
+                    let own = statement
+                        .child_by_field_name("name")
+                        .is_some_and(|name| names.contains(&text(name, source)));
+                    *found |= own;
+                    own
+                }
+                "for_statement" => statement
+                    .child_by_field_name("body")
+                    .is_some_and(|body| only_family(body, source, names, found)),
+                _ => false,
+            })
+    }
+    let mut loops = vec![];
+    let mut pending = vec![node];
+    let mut visited = 0;
+    while let Some(node) = pending.pop() {
+        visited += 1;
+        if visited > 8192 {
+            return Err("Source declaration traversal exceeds its limit".into());
+        }
+        match node.kind() {
+            "chunk" | "block" => pending.extend(named(node).into_iter().rev()),
+            "do_statement" => pending.extend(node.child_by_field_name("body")),
+            "for_statement" => {
+                let mut found = false;
+                let Some(body) = node.child_by_field_name("body") else {
+                    continue;
+                };
+                if only_family(body, source, names, &mut found) {
+                    if found {
+                        loops.push(node);
+                    }
+                } else if names.iter().any(|name| text(body, source).contains(name)) {
+                    return Ok(None);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(Some(loops))
 }
 
 fn rendered_statements(source: &str, names: &[&str]) -> Result<Vec<String>, String> {
@@ -272,32 +351,80 @@ pub fn prepare(workspace: &Workspace, catalogue: &[Setting]) -> Result<String, S
             if old.canonical == new.canonical {
                 continue;
             }
-            let mut calls = vec![];
-            selected(tree.root_node(), &copy, old.names, &mut calls)?;
+            let mut slots = vec![];
+            selected(tree.root_node(), &copy, old.names, &mut slots)?;
             let rendered = rendered_statements(&new.canonical, new.names)?;
-            for (index, call) in calls.iter().enumerate() {
-                let trivia = super::replay::scalar_edit::layout::erase_tokens(*call, &copy)?;
-                let replacement = if let Some(statement) = rendered.get(index) {
-                    format!("{statement}\n{trivia}")
-                } else {
-                    trivia
-                };
-                edits.push((call.byte_range(), replacement));
-            }
-            // Existing slots keep their positions relative to other families.
-            // Additional declarations are placed after the final family slot.
-            if rendered.len() > calls.len() {
-                let extra = rendered[calls.len()..].join("\n") + "\n";
-                if let Some(last) = calls.last() {
-                    let (range, replacement) =
-                        edits.last_mut().ok_or("Missing final declaration edit")?;
-                    if last.byte_range() != *range {
-                        return Err("Declaration edit order changed".into());
-                    }
-                    replacement.push_str(&extra);
-                } else {
-                    appended.push_str(&extra);
+            // Each slot is rewritten with as many declarations as it produced:
+            // one per call, and for a loop that only repeats this family (such
+            // as the stock workspace keys) its whole expansion, counted by
+            // reparsing without it. The final reparse checks the result.
+            let mut weights = vec![1; slots.len()];
+            if let Some(loops) = family_loops(tree.root_node(), &copy, old.names)? {
+                let total = rendered_statements(&old.canonical, old.names)?.len();
+                for node in loops {
+                    let mut without = copy.clone();
+                    without.replace_range(
+                        node.byte_range(),
+                        &super::replay::scalar_edit::layout::erase_tokens(node, &copy)?,
+                    );
+                    let remaining = families(&parse(&without, version, catalogue)?)?
+                        .into_iter()
+                        .find(|family| family.names == old.names)
+                        .ok_or("Missing declaration family")?;
+                    let produced = total
+                        .checked_sub(rendered_statements(&remaining.canonical, old.names)?.len())
+                        .ok_or("A loop removed more declarations than it holds")?;
+                    let at = slots.partition_point(|slot| slot.start_byte() < node.start_byte());
+                    slots.insert(at, node);
+                    weights.insert(at, produced);
                 }
+            }
+            let mut statements = rendered.iter();
+            for (index, (slot, weight)) in slots.iter().zip(&weights).enumerate() {
+                let trivia = super::replay::scalar_edit::layout::erase_tokens(*slot, &copy)?;
+                // A handle declaration keeps its `local name = ` prefix.
+                let prefix = handle_call(*slot, &copy, old.names)
+                    .map_or("", |value| &copy[slot.start_byte()..value.start_byte()]);
+                let mut taken: Vec<&str> = statements
+                    .by_ref()
+                    .take(*weight)
+                    .map(String::as_str)
+                    .collect();
+                // Additional declarations follow the final family slot.
+                if index + 1 == slots.len() {
+                    taken.extend(statements.by_ref().map(String::as_str));
+                }
+                let line_start = copy[..slot.start_byte()].rfind('\n').map_or(0, |i| i + 1);
+                let indent = &copy[line_start..slot.start_byte()];
+                let indent = if indent.trim().is_empty() { indent } else { "" };
+                let mut replacement = match taken.is_empty() {
+                    true => String::new(),
+                    false => format!("{prefix}{}", taken.join(&format!("\n{indent}"))),
+                };
+                // Comments inside a slot are kept on their own lines after it;
+                // leftover whitespace is dropped. A line comment ends its line
+                // when code follows the slot on the same line.
+                let comments: Vec<&str> = trivia
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .collect();
+                if !comments.is_empty() {
+                    if !replacement.is_empty() {
+                        replacement.push_str(&format!("\n{indent}"));
+                    }
+                    replacement.push_str(&comments.join(&format!("\n{indent}")));
+                    let rest = &copy[slot.end_byte()..];
+                    let line_end = rest.find('\n').unwrap_or(rest.len());
+                    if !rest[..line_end].trim().is_empty() {
+                        replacement.push_str(&format!("\n{indent}"));
+                    }
+                }
+                edits.push((slot.byte_range(), replacement));
+            }
+            let extra: Vec<&str> = statements.map(String::as_str).collect();
+            if !extra.is_empty() {
+                appended.push_str(&(extra.join("\n") + "\n"));
             }
         }
         edits.sort_by_key(|(range, _)| range.start);
@@ -474,5 +601,96 @@ mod tests {
                     .is_empty());
             }
         }
+    }
+}
+#[cfg(test)]
+mod loop_tests {
+    use super::*;
+    use crate::{catalogue, storage, AUDITED_MAIN, BASELINE};
+    fn workspace(source: &str, target: &str, version: &str) -> Workspace {
+        let catalogue = catalogue();
+        let parsed = parse(target, version, &catalogue).unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "hye-loop-copy-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hyprland.lua");
+        std::fs::write(&path, source).unwrap();
+        let captured = storage::read_source(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let mut draft = parsed.draft;
+        draft.version = version.into();
+        Workspace::new(draft)
+            .with_root(captured.content, captured.identity)
+            .with_monitors(parsed.monitors)
+            .with_devices(parsed.devices)
+            .with_bindings(parsed.bindings)
+            .with_workspace_rules(parsed.workspace_rules)
+            .with_rules(parsed.rules)
+            .with_animations(parsed.animations)
+            .with_gestures(parsed.gestures)
+            .with_session(parsed.session)
+    }
+    #[test]
+    fn bind_edits_replace_loops_that_only_repeat_binds() {
+        let source = "local m = 'SUPER'\nhl.bind(m .. ' + Q', hl.dsp.window.close())\n-- workspace keys\nfor i = 1, 3 do\n  local key = i % 10 -- keep me\n  hl.bind(m .. ' + ' .. key, hl.dsp.focus({ workspace = i }))\nend\nhl.config({general={border_size=2}})\n";
+        let target = source.replace("' + Q'", "' + W'");
+        let copy = prepare(&workspace(source, &target, BASELINE), &catalogue()).unwrap();
+        assert!(!copy.contains("for i"), "{copy}");
+        assert!(
+            copy.contains("hl.bind(\"SUPER + 3\", hl.dsp.focus({ [ \"workspace\" ] = 3 }), {  })\n-- keep me\n"),
+            "{copy}"
+        );
+        assert!(
+            !copy.lines().any(|l| !l.is_empty() && l.trim().is_empty()),
+            "{copy}"
+        );
+        assert!(
+            copy.contains("-- keep me") && copy.contains("-- workspace keys"),
+            "{copy}"
+        );
+        let reparsed = parse(&copy, BASELINE, &catalogue()).unwrap();
+        assert_eq!(reparsed.bindings.binds.len(), 4);
+        assert!(reparsed.diagnostics.is_empty());
+        // Untouched families leave the loop alone.
+        let target = source.replace("border_size=2", "border_size=3");
+        let copy = prepare(&workspace(source, &target, BASELINE), &catalogue()).unwrap();
+        assert!(copy.contains("for i = 1, 3 do"));
+        // A loop that also declares another family cannot be replaced.
+        let mixed = source.replace(
+            "  local key",
+            "  hl.workspace_rule({ workspace = tostring(i) })\n  local key",
+        );
+        let target = mixed.replace("' + Q'", "' + W'");
+        assert!(prepare(&workspace(&mixed, &target, BASELINE), &catalogue()).is_err());
+        // Code after a slot on the same line is never commented out.
+        let inline = "for i = 1, 2 do hl.bind('SUPER + ' .. i, hl.dsp.window.close()) --[[a]] -- b\nend hl.bind('SUPER + Q', hl.dsp.window.close())\n";
+        let target = inline.replace("+ Q'", "+ W'");
+        let copy = prepare(&workspace(inline, &target, BASELINE), &catalogue()).unwrap();
+        assert!(
+            copy.contains("-- b\nend") || copy.contains("-- b\n"),
+            "{copy}"
+        );
+        assert!(copy.contains("SUPER + W"), "{copy}");
+        assert_eq!(
+            parse(&copy, BASELINE, &catalogue())
+                .unwrap()
+                .bindings
+                .binds
+                .len(),
+            3
+        );
+    }
+    #[test]
+    fn stock_lua_bind_edits_copy_for_the_development_snapshot() {
+        let source = include_str!("../../tests/fixtures/stock/hyprland-0.55.4.lua");
+        let target = source.replace("mainMod .. \" + Q\"", "mainMod .. \" + T\"");
+        assert_ne!(source, target);
+        let copy = prepare(&workspace(source, &target, AUDITED_MAIN), &catalogue()).unwrap();
+        let reparsed = parse(&copy, AUDITED_MAIN, &catalogue()).unwrap();
+        assert_eq!(reparsed.bindings.binds.len(), 48);
+        assert!(reparsed.diagnostics.is_empty());
     }
 }
