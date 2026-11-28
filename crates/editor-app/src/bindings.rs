@@ -97,25 +97,7 @@ pub(super) fn show_lua(
     state: &Shared,
     status: &gtk::Label,
 ) -> adw::Window {
-    let win = adw::Window::builder()
-        .title("Binding Drafts")
-        .transient_for(parent)
-        .modal(true)
-        .default_width(780)
-        .default_height(760)
-        .build();
-    win.set_size_request(350, 480);
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    root.append(&adw::HeaderBar::new());
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    for setter in [
-        gtk::Widget::set_margin_top,
-        gtk::Widget::set_margin_bottom,
-        gtk::Widget::set_margin_start,
-        gtk::Widget::set_margin_end,
-    ] {
-        setter(content.upcast_ref(), 16);
-    }
+    let (win, root, content) = super::controls::editor_window(parent, "Binding Drafts", 780);
     content.append(&label("Build shortcuts, ordered actions and submaps in your draft. Actions and shortcuts are not applied to the desktop."));
     let model = gtk::StringList::new(&[]);
     let selected = gtk::DropDown::builder().model(&model).build();

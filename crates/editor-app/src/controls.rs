@@ -278,6 +278,31 @@ pub(super) fn form(
     }
 }
 
+/// A modal family editor: header bar plus a padded vertical content box.
+/// Callers fill `content` and place it inside `root`.
+pub(super) fn editor_window(
+    parent: &impl IsA<gtk::Window>,
+    title: &str,
+    width: i32,
+) -> (adw::Window, gtk::Box, gtk::Box) {
+    let win = adw::Window::builder()
+        .title(title)
+        .transient_for(parent)
+        .modal(true)
+        .default_width(width)
+        .default_height(760)
+        .build();
+    win.set_size_request(350, 480);
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    root.append(&adw::HeaderBar::new());
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    content.set_margin_top(16);
+    content.set_margin_bottom(16);
+    content.set_margin_start(16);
+    content.set_margin_end(16);
+    (win, root, content)
+}
+
 /// Closing an editor first flushes its form. If the form is invalid, ask
 /// before discarding instead of losing the edit silently.
 pub(super) fn confirm_discard_on_close(

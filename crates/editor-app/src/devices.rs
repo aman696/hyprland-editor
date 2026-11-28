@@ -183,25 +183,7 @@ fn show_with_devices(
     registry: Option<Arc<Registry>>,
     provider: super::detected_devices::Provider,
 ) -> adw::Window {
-    let win = adw::Window::builder()
-        .title("Device Drafts")
-        .transient_for(window)
-        .modal(true)
-        .default_width(720)
-        .default_height(760)
-        .build();
-    win.set_size_request(350, 480);
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    root.append(&adw::HeaderBar::new());
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    for setter in [
-        gtk::Widget::set_margin_top,
-        gtk::Widget::set_margin_bottom,
-        gtk::Widget::set_margin_start,
-        gtk::Widget::set_margin_end,
-    ] {
-        setter(content.upcast_ref(), 16);
-    }
+    let (win, root, content) = super::controls::editor_window(window, "Device Drafts", 720);
     content.append(&label("Edit one override at a time. These are device declarations; connected devices, effective defaults and hardware behavior are not inferred."));
     let model = gtk::StringList::new(&[]);
     let selected = gtk::DropDown::builder().model(&model).build();

@@ -644,25 +644,7 @@ fn show_with_outputs(
     status: &gtk::Label,
     provider: super::detected_outputs::Provider,
 ) -> adw::Window {
-    let dialog = adw::Window::builder()
-        .title("Monitor Drafts")
-        .transient_for(window)
-        .modal(true)
-        .default_width(820)
-        .default_height(760)
-        .build();
-    dialog.set_size_request(350, 480);
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    root.append(&adw::HeaderBar::new());
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    for setter in [
-        gtk::Widget::set_margin_top,
-        gtk::Widget::set_margin_bottom,
-        gtk::Widget::set_margin_start,
-        gtk::Widget::set_margin_end,
-    ] {
-        setter(content.upcast_ref(), 16);
-    }
+    let (dialog, root, content) = super::controls::editor_window(window, "Monitor Drafts", 820);
     content.append(&label("Select a monitor rule and edit its fields. Changes stay in your draft until you export them."));
     let canvas = gtk::DrawingArea::builder()
         .content_height(180)

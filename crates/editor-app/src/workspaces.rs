@@ -288,25 +288,7 @@ pub(super) fn show(
     state: &Shared,
     status: &gtk::Label,
 ) -> adw::Window {
-    let win = adw::Window::builder()
-        .title("Workspace Drafts")
-        .transient_for(parent)
-        .modal(true)
-        .default_width(700)
-        .default_height(760)
-        .build();
-    win.set_size_request(350, 480);
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    root.append(&adw::HeaderBar::new());
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    for setter in [
-        gtk::Widget::set_margin_top,
-        gtk::Widget::set_margin_bottom,
-        gtk::Widget::set_margin_start,
-        gtk::Widget::set_margin_end,
-    ] {
-        setter(content.upcast_ref(), 16);
-    }
+    let (win, root, content) = super::controls::editor_window(parent, "Workspace Drafts", 700);
     content.append(&label("Configure workspace declarations in your private draft. Existing-workspace filters and new workspace addresses have different meanings."));
     let model = gtk::StringList::new(&[]);
     let pick = gtk::DropDown::builder().model(&model).build();

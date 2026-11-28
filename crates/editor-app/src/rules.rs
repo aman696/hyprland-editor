@@ -695,25 +695,8 @@ pub(super) fn show(
     state: &Shared,
     status: &gtk::Label,
 ) -> adw::Window {
-    let win = adw::Window::builder()
-        .title("Window and Layer Rules")
-        .transient_for(parent)
-        .modal(true)
-        .default_width(700)
-        .default_height(760)
-        .build();
-    win.set_size_request(350, 480);
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    root.append(&adw::HeaderBar::new());
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    for setter in [
-        gtk::Widget::set_margin_top,
-        gtk::Widget::set_margin_bottom,
-        gtk::Widget::set_margin_start,
-        gtk::Widget::set_margin_end,
-    ] {
-        setter(content.upcast_ref(), 16);
-    }
+    let (win, root, content) =
+        super::controls::editor_window(parent, "Window and Layer Rules", 700);
     content.append(&label(
         "Edit one condition or effect at a time. Changes stay in your private draft.",
     ));
