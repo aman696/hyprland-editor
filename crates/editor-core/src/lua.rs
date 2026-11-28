@@ -365,6 +365,9 @@ fn as_color(v: &Expr) -> Option<u32> {
             }
             parse_color(s).ok()
         }
+        // Hyprland stringifies a Lua number and reads it as a uint32 ARGB color,
+        // so `0xee1a1a1a` (as in the stock example config) is valid.
+        Expr::Int(n) => u32::try_from(*n).ok(),
         _ => None,
     }
 }
@@ -398,8 +401,8 @@ fn typed(setting: &Setting, expr: Expr) -> Option<Value> {
             Value::CssGap(gaps)
         }
         ("CssGap", v) => Value::CssGap([integer(&v)?; 4]),
-        ("Gradient", Expr::Text(v)) => Value::Gradient {
-            colors: vec![as_color(&Expr::Text(v))?],
+        ("Gradient", v @ (Expr::Text(_) | Expr::Int(_))) => Value::Gradient {
+            colors: vec![as_color(&v)?],
             angle: 0.,
         },
         ("Gradient", Expr::Table(v)) => {
@@ -1974,6 +1977,36 @@ impl LuaDocument {
 mod tests {
     use super::*;
     use crate::catalogue;
+    #[test]
+    fn integer_colors_are_argb_like_hyprlands_parser() {
+        // Hyprland's stock example writes `color = 0xee1a1a1a`.
+        let source = "hl.config({decoration={shadow={color=0xee1a1a1a}}, general={col={active_border={colors={0xff33ccff, 4278190080}, angle=45}}}})";
+        let report = parse(source, BASELINE, &catalogue()).unwrap();
+        assert_eq!(
+            report.draft.values["decoration:shadow:color"],
+            Value::Gradient {
+                colors: vec![0xee1a1a1a],
+                angle: 0.
+            }
+        );
+        assert_eq!(
+            report.draft.values["general:col.active_border"],
+            Value::Gradient {
+                colors: vec![0xff33ccff, 0xff000000],
+                angle: 45.
+            }
+        );
+        assert!(report.diagnostics.is_empty());
+        let negative = parse(
+            "hl.config({['decoration.shadow.color']=-1})",
+            BASELINE,
+            &catalogue(),
+        );
+        assert!(
+            !negative.unwrap().diagnostics.is_empty(),
+            "negative numbers are not colors"
+        );
+    }
     #[test]
     fn empty_statements_do_not_invalidate_pure_locals_or_api_calls() {
         let source =

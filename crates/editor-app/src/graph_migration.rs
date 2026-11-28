@@ -139,7 +139,10 @@ const ORDERED_VARIABLES_MODEL: &str =
 const REVIEW_FIXES_FROM: &str = "ac840f25325c44d81cd850ae16e97d8d49502277d74cf133bb69335f88cb4e6d";
 const REVIEW_FIXES_MODEL: &str =
     include_str!("../../../data/migrations/graph-model-before-studio-review-fixes.json");
-const TO: &str = "52ef737e3412c313825ffa5af2dd320bfc591571708ed7de062739f760e04edc";
+const NUMBER_COLORS_FROM: &str = "52ef737e3412c313825ffa5af2dd320bfc591571708ed7de062739f760e04edc";
+const NUMBER_COLORS_MODEL: &str =
+    include_str!("../../../data/migrations/graph-model-before-lua-number-colors.json");
+const TO: &str = "3a99a1ec4a4682241c6718a05413aec2999e1560caf39b6d8781efeb7e40a8af";
 const OLD: &str = include_str!("../../../data/migrations/graph-model-before-projection.json");
 const FROM_PROJECTION: &str = "046fb098cb5c1f38d6922f37274cfcba56818ec35c68dbcd5d78fc1e5e4d7371";
 const PROJECTION: &str = include_str!("../../../data/migrations/graph-model-projection.json");
@@ -2047,8 +2050,9 @@ fn before_review_fixes_transition(from: &str) -> Result<(), String> {
     Ok(())
 }
 /// Studio-branch review fixes: hyprlang comment/gap import rules and a decoder guard.
-fn transition(from: &str) -> Result<(), String> {
-    if lua::source_hash(REVIEW_FIXES_MODEL) != REVIEW_FIXES_FROM || lua::source_hash(CURRENT) != TO
+fn before_number_colors_transition(from: &str) -> Result<(), String> {
+    if lua::source_hash(REVIEW_FIXES_MODEL) != REVIEW_FIXES_FROM
+        || lua::source_hash(NUMBER_COLORS_MODEL) != NUMBER_COLORS_FROM
     {
         return Err("No reviewed studio review-fix transition is available".into());
     }
@@ -2057,7 +2061,8 @@ fn transition(from: &str) -> Result<(), String> {
     }
     let old: serde_json::Value =
         serde_json::from_str(REVIEW_FIXES_MODEL).map_err(|e| e.to_string())?;
-    let new: serde_json::Value = serde_json::from_str(CURRENT).map_err(|e| e.to_string())?;
+    let new: serde_json::Value =
+        serde_json::from_str(NUMBER_COLORS_MODEL).map_err(|e| e.to_string())?;
     let old = old["inputs"].as_object().ok_or("Invalid prior model")?;
     let new = new["inputs"].as_object().ok_or("Invalid current model")?;
     let changed: Vec<_> = old
@@ -2075,6 +2080,35 @@ fn transition(from: &str) -> Result<(), String> {
             ]
     {
         return Err("The studio review-fix model differs from its reviewed transition.".into());
+    }
+    Ok(())
+}
+/// Lua number literals as colors (Hyprland's stock example uses `0xAARRGGBB`).
+fn transition(from: &str) -> Result<(), String> {
+    if lua::source_hash(NUMBER_COLORS_MODEL) != NUMBER_COLORS_FROM
+        || lua::source_hash(CURRENT) != TO
+    {
+        return Err("No reviewed Lua number-color transition is available".into());
+    }
+    if from != NUMBER_COLORS_FROM {
+        before_number_colors_transition(from)?;
+    }
+    let old: serde_json::Value =
+        serde_json::from_str(NUMBER_COLORS_MODEL).map_err(|e| e.to_string())?;
+    let new: serde_json::Value = serde_json::from_str(CURRENT).map_err(|e| e.to_string())?;
+    let old = old["inputs"].as_object().ok_or("Invalid prior model")?;
+    let new = new["inputs"].as_object().ok_or("Invalid current model")?;
+    let changed: Vec<_> = old
+        .keys()
+        .filter(|k| new.get(*k) != Some(&old[*k]))
+        .map(String::as_str)
+        .collect();
+    if old.len() != 126
+        || new.len() != 126
+        || new.keys().any(|k| !old.contains_key(k))
+        || changed != ["crates/editor-core/src/lua.rs"]
+    {
+        return Err("The Lua number-color model differs from its reviewed transition.".into());
     }
     Ok(())
 }
