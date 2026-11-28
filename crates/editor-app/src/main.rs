@@ -1385,12 +1385,7 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
                     .unwrap_or_else(|_| Err("Live worker failed".into()));
                 let toast = match result {
                     Ok(reply) => {
-                        let accepted = reply
-                            .lines()
-                            .map(str::trim)
-                            .filter(|l| !l.is_empty())
-                            .all(|l| l == "ok");
-                        let mut text = if accepted {
+                        let mut text = if hyprland_editor_discovery::live_accepted(&reply) {
                             "Draft applied to Hyprland (not saved to disk)".to_string()
                         } else {
                             format!("Hyprland: {}", reply.lines().next().unwrap_or_default())

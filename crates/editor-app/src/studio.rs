@@ -1190,12 +1190,7 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
                     .await
                     .unwrap_or_else(|_| Err("Live worker failed".into()));
                     match result {
-                        Ok(reply)
-                            if reply
-                                .lines()
-                                .map(str::trim)
-                                .filter(|l| !l.is_empty())
-                                .all(|l| l == "ok") => {}
+                        Ok(reply) if hyprland_editor_discovery::live_accepted(&reply) => {}
                         Ok(reply) => toasts.add_toast(adw::Toast::new(&format!(
                             "Hyprland replied: {}",
                             reply.lines().next().unwrap_or_default()

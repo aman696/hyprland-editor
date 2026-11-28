@@ -617,6 +617,15 @@ pub fn live_eval(lua: &str) -> Result<String, String> {
     }
     live_reply(live_send(format!("eval {lua}").as_bytes())?)
 }
+/// True when every reply of a live request (batch replies are separated by blank
+/// lines) is Hyprland's `ok`.
+pub fn live_accepted(reply: &str) -> bool {
+    reply
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .all(|l| l == "ok")
+}
 /// Replies that mean the draft's format does not match the running compositor.
 /// Strings are Hyprland's own (0.55.4 `HyprCtl.cpp`, 0.57.2 `ipc/s1`): `keyword`
 /// needs the hyprland.conf parser, `eval` the Lua one, and 0.57+ has no `keyword`.
@@ -862,6 +871,8 @@ mod tests {
                 .contains("hyprland.conf")
         );
         assert_eq!(live_reply("bad value".into()).unwrap(), "bad value");
+        assert!(live_accepted("ok\n\n\nok") && live_accepted(""));
+        assert!(!live_accepted("ok\n\n\nbad value"));
     }
     #[test]
     fn wrapped_hyprland_executables_are_recognised() {
