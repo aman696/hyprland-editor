@@ -34,3 +34,23 @@ impl Drop for TempDir {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+
+/// Save a PNG of `window` to `$HYPRLAND_EDITOR_TEST_CAPTURE{suffix}` when that
+/// variable is set (the CI `ui-review` job collects these).
+pub(super) fn capture(window: &impl gtk::prelude::IsA<gtk::Native>, suffix: &str) {
+    use gtk::prelude::*;
+    let Ok(path) = std::env::var("HYPRLAND_EDITOR_TEST_CAPTURE") else {
+        return;
+    };
+    let window = window.upcast_ref::<gtk::Native>();
+    let paintable = gtk::WidgetPaintable::new(Some(window));
+    let snapshot = gtk::Snapshot::new();
+    paintable.snapshot(&snapshot, window.width() as f64, window.height() as f64);
+    let node = snapshot.to_node().unwrap();
+    window
+        .renderer()
+        .unwrap()
+        .render_texture(&node, None)
+        .save_to_png(format!("{path}{suffix}"))
+        .unwrap();
+}

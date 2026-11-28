@@ -743,17 +743,7 @@ pub(super) fn test_editor(parent: &adw::ApplicationWindow) {
         e.set_expanded(false);
     }
     settle();
-    if let Ok(path) = std::env::var("HYPRLAND_EDITOR_TEST_CAPTURE") {
-        let paintable = gtk::WidgetPaintable::new(Some(&win));
-        let snapshot = gtk::Snapshot::new();
-        paintable.snapshot(&snapshot, win.width() as f64, win.height() as f64);
-        let node = snapshot.to_node().unwrap();
-        win.renderer()
-            .unwrap()
-            .render_texture(&node, None)
-            .save_to_png(format!("{path}.workspaces.png"))
-            .unwrap();
-    }
+    super::test_support::capture(&win, ".workspaces.png");
     let weak = pick(&win, "workspace-field").downgrade();
     for expander in descendants(win.upcast_ref())
         .into_iter()

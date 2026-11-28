@@ -1060,17 +1060,7 @@ pub(super) fn test_editor(parent: &adw::ApplicationWindow) {
         }
         std::thread::sleep(std::time::Duration::from_millis(15));
     }
-    if let Ok(path) = std::env::var("HYPRLAND_EDITOR_TEST_CAPTURE") {
-        let paintable = gtk::WidgetPaintable::new(Some(&win));
-        let snapshot = gtk::Snapshot::new();
-        paintable.snapshot(&snapshot, win.width() as f64, win.height() as f64);
-        let node = snapshot.to_node().unwrap();
-        win.renderer()
-            .unwrap()
-            .render_texture(&node, None)
-            .save_to_png(format!("{path}.animations.png"))
-            .unwrap();
-    }
+    super::test_support::capture(&win, ".animations.png");
     let area: gtk::DrawingArea = widget(&win, "animation-diagram");
     let controllers = area.observe_controllers();
     let drag = (0..controllers.n_items())

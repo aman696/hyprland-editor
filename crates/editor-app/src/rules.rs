@@ -1224,17 +1224,7 @@ pub(super) fn test_editor(parent: &adw::ApplicationWindow) {
             .unwrap() as u32,
     );
     settle();
-    if let Ok(path) = std::env::var("HYPRLAND_EDITOR_TEST_CAPTURE") {
-        let paintable = gtk::WidgetPaintable::new(Some(&win));
-        let snapshot = gtk::Snapshot::new();
-        paintable.snapshot(&snapshot, win.width() as f64, win.height() as f64);
-        let node = snapshot.to_node().unwrap();
-        win.renderer()
-            .unwrap()
-            .render_texture(&node, None)
-            .save_to_png(format!("{path}.rules.png"))
-            .unwrap();
-    }
+    super::test_support::capture(&win, ".rules.png");
     if let Ok(path) = std::env::var("HYPRLAND_EDITOR_TEST_CAPTURE") {
         for (key, suffix) in [("opacity", "opacity"), ("border_color", "borders")] {
             widget::<gtk::DropDown>(&win, "rule-field").set_selected(

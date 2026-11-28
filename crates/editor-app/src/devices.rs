@@ -1199,17 +1199,7 @@ pub(super) fn test_editor(window: &adw::ApplicationWindow) {
     );
     win.set_default_size(720, 760);
     settle();
-    if let Ok(path) = std::env::var("HYPRLAND_EDITOR_TEST_CAPTURE") {
-        let paintable = gtk::WidgetPaintable::new(Some(&win));
-        let snapshot = gtk::Snapshot::new();
-        paintable.snapshot(&snapshot, win.width() as f64, win.height() as f64);
-        let node = snapshot.to_node().unwrap();
-        win.renderer()
-            .unwrap()
-            .render_texture(&node, None)
-            .save_to_png(format!("{path}.devices.png"))
-            .unwrap();
-    }
+    super::test_support::capture(&win, ".devices.png");
     property.set_selected(
         fields
             .iter()
@@ -1217,16 +1207,6 @@ pub(super) fn test_editor(window: &adw::ApplicationWindow) {
             .unwrap() as u32,
     );
     settle();
-    if let Ok(path) = std::env::var("HYPRLAND_EDITOR_TEST_CAPTURE") {
-        let paintable = gtk::WidgetPaintable::new(Some(&win));
-        let snapshot = gtk::Snapshot::new();
-        paintable.snapshot(&snapshot, win.width() as f64, win.height() as f64);
-        let node = snapshot.to_node().unwrap();
-        win.renderer()
-            .unwrap()
-            .render_texture(&node, None)
-            .save_to_png(format!("{path}.tablet-tool.png"))
-            .unwrap();
-    }
+    super::test_support::capture(&win, ".tablet-tool.png");
     win.destroy();
 }

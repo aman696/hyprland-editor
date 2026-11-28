@@ -1104,17 +1104,7 @@ pub(super) fn test_editor(window: &adw::ApplicationWindow) {
         e.set_expanded(false);
     }
     settle();
-    if let Ok(path) = std::env::var("HYPRLAND_EDITOR_TEST_CAPTURE") {
-        let paintable = gtk::WidgetPaintable::new(Some(&win));
-        let snapshot = gtk::Snapshot::new();
-        paintable.snapshot(&snapshot, win.width() as f64, win.height() as f64);
-        let node = snapshot.to_node().unwrap();
-        win.renderer()
-            .unwrap()
-            .render_texture(&node, None)
-            .save_to_png(format!("{path}.bindings.png"))
-            .unwrap();
-    }
+    super::test_support::capture(&win, ".bindings.png");
     let weak = pick(&win, "binding-constructor").downgrade();
     win.destroy();
     drop(win);
