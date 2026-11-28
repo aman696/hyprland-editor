@@ -1,0 +1,27 @@
+# Agent handoff
+
+Read this first when continuing work in a new Claude Code session. Keep it current: update it before every handoff.
+
+## Working rules (from the project owner)
+
+- Branch: `claude/friendly-dirac-wbty95`. Commit and push at every working checkpoint.
+- Priority: make the app functionally complete first; UI polish comes last. The owner reviews only the UI, using the CI `ui-review` artifact (screenshots, GIFs and contact sheets).
+- Plan usage caps apply. Check five_hour utilization through this session's `rate_limit_event` entries (`list_events`) and stop at the cap the owner set for the current window.
+- Hand off to a fresh session at a clean checkpoint once a session has done a large chunk of work or its context has been compressed: push, update this file, start the new session on this repo and branch, point it here.
+- Verification before pushing: `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace`, and the GUI smoke test under Xvfb (see `.github/workflows/ci.yml`). Changing files under `crates/editor-core/src` or the pinned data requires `python3 scripts/generate_graph_model.py`.
+- Local builds need `liblua5.4-dev` in addition to the README's GTK dependencies. `scripts/runtime_path_probe.py --check` records host library paths and fails outside CI; that is expected.
+
+## State (2026-11-28, about 17:10 UTC)
+
+Done:
+- Animation Studio (`crates/editor-app/src/studio.rs`, `preview.rs`): every animation node, a simulated preview, curve presets, whole-tree presets, live trial on Hyprland (`eval` for Lua drafts, a `[[BATCH]]` of `keyword` commands for native `hyprland.conf` drafts) and revert with `reload`.
+- Theme and home page (`theme.rs`): panes styled as tiled windows using Hyprland's stock border colours.
+- CI `ui-review` job (`review.rs`, `scripts/ui_review.sh`).
+- Engine review fixes: wrapped executables (Nix), legacy import robustness, 3-value gaps, a cached live session.
+- Merged `codex/source-graph` (107 commits). All `codex/*` branches are contained in this branch.
+
+Pending:
+- Once CI on the latest commit is green: fast-forward `main` to this branch and delete the merged `codex/*` branches (requested by the owner).
+- Live trial for native drafts outside the Animation Studio (other legacy editors).
+- Non-studio editors still use the older modal forms. That is UI work, so it comes last.
+- Live mode has never run against a real Hyprland. The first report from the owner decides whether the `eval`/`keyword` wire format needs changes.
