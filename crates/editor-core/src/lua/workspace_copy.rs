@@ -107,33 +107,11 @@ fn handle_call<'a>(node: Node<'a>, source: &str, names: &[&str]) -> Option<Node<
     .then_some(*value)
 }
 
-/// Top-level `for` loops that declare this family. Returns None when one of
-/// them also does something else, so it cannot be replaced by its expansion.
-fn family_loops<'a>(
-    node: Node<'a>,
-    source: &str,
-    names: &[&str],
-) -> Result<Option<Vec<Node<'a>>>, String> {
-    // Statements of a loop body: comments, locals, this family and nested loops.
-    fn only_family(body: Node<'_>, source: &str, names: &[&str], found: &mut bool) -> bool {
-        named(body)
-            .into_iter()
-            .all(|statement| match statement.kind() {
-                "comment" | "variable_declaration" => true,
-                "function_call" => {
-                    let own = statement
-                        .child_by_field_name("name")
-                        .is_some_and(|name| names.contains(&text(name, source)));
-                    *found |= own;
-                    own
-                }
-                "for_statement" => statement
-                    .child_by_field_name("body")
-                    .is_some_and(|body| only_family(body, source, names, found)),
-                _ => false,
-            })
-    }
-    let mut loops = vec![];
+/// Top-level statements that may declare this family indirectly: loops, `if`
+/// blocks and calls to local helper functions. Their weights are counted by
+/// reparsing without them.
+fn indirect_statements<'a>(node: Node<'a>, source: &str) -> Result<Vec<Node<'a>>, String> {
+    let mut found = vec![];
     let mut pending = vec![node];
     let mut visited = 0;
     while let Some(node) = pending.pop() {
@@ -144,23 +122,19 @@ fn family_loops<'a>(
         match node.kind() {
             "chunk" | "block" => pending.extend(named(node).into_iter().rev()),
             "do_statement" => pending.extend(node.child_by_field_name("body")),
-            "for_statement" => {
-                let mut found = false;
-                let Some(body) = node.child_by_field_name("body") else {
-                    continue;
-                };
-                if only_family(body, source, names, &mut found) {
-                    if found {
-                        loops.push(node);
-                    }
-                } else if names.iter().any(|name| text(body, source).contains(name)) {
-                    return Ok(None);
-                }
+            "for_statement" | "if_statement" => found.push(node),
+            "function_call"
+                if node.child_by_field_name("name").is_some_and(|name| {
+                    name.kind() == "identifier" && text(name, source) != "require"
+                }) =>
+            {
+                found.push(node)
             }
             _ => {}
         }
     }
-    Ok(Some(loops))
+    found.sort_by_key(|node| node.start_byte());
+    Ok(found)
 }
 
 fn rendered_statements(source: &str, names: &[&str]) -> Result<Vec<String>, String> {
@@ -359,24 +333,34 @@ pub fn prepare(workspace: &Workspace, catalogue: &[Setting]) -> Result<String, S
             // as the stock workspace keys) its whole expansion, counted by
             // reparsing without it. The final reparse checks the result.
             let mut weights = vec![1; slots.len()];
-            if let Some(loops) = family_loops(tree.root_node(), &copy, old.names)? {
-                let total = rendered_statements(&old.canonical, old.names)?.len();
-                for node in loops {
+            let total = rendered_statements(&old.canonical, old.names)?.len();
+            let declared = |source: &str| -> Option<usize> {
+                let report = parse(source, version, catalogue).ok()?;
+                let family = families(&report)
+                    .ok()?
+                    .into_iter()
+                    .find(|family| family.names == old.names)?;
+                rendered_statements(&family.canonical, old.names)
+                    .ok()
+                    .map(|r| r.len())
+            };
+            if slots.len() < total {
+                for node in indirect_statements(tree.root_node(), &copy)? {
                     let mut without = copy.clone();
                     without.replace_range(
                         node.byte_range(),
                         &super::replay::scalar_edit::layout::erase_tokens(node, &copy)?,
                     );
-                    let remaining = families(&parse(&without, version, catalogue)?)?
-                        .into_iter()
-                        .find(|family| family.names == old.names)
-                        .ok_or("Missing declaration family")?;
-                    let produced = total
-                        .checked_sub(rendered_statements(&remaining.canonical, old.names)?.len())
-                        .ok_or("A loop removed more declarations than it holds")?;
-                    let at = slots.partition_point(|slot| slot.start_byte() < node.start_byte());
-                    slots.insert(at, node);
-                    weights.insert(at, produced);
+                    let Some(produced) = declared(&without).and_then(|n| total.checked_sub(n))
+                    else {
+                        continue;
+                    };
+                    if produced > 0 {
+                        let at =
+                            slots.partition_point(|slot| slot.start_byte() < node.start_byte());
+                        slots.insert(at, node);
+                        weights.insert(at, produced);
+                    }
                 }
             }
             let mut statements = rendered.iter();
@@ -681,6 +665,27 @@ mod loop_tests {
                 .binds
                 .len(),
             3
+        );
+    }
+    #[test]
+    fn bind_edits_replace_helper_calls_and_static_branches() {
+        let source = "local function bind(key, action)\n  hl.bind('SUPER + ' .. key, action)\nend\nbind('Q', hl.dsp.window.close())\nlocal laptop = true\nif laptop then\n  hl.bind('SUPER + L', hl.dsp.window.close())\nelse\n  hl.bind('SUPER + D', hl.dsp.window.close())\nend\nif laptop then hl.config({general={border_size=2}}) end\nhl.bind('SUPER + E', hl.dsp.window.close())\n";
+        let target = source.replace("'SUPER + E'", "'SUPER + W'");
+        let copy = prepare(&workspace(source, &target, BASELINE), &catalogue()).unwrap();
+        let reparsed = parse(&copy, BASELINE, &catalogue()).unwrap();
+        assert!(reparsed.diagnostics.is_empty(), "{copy}");
+        let chords: Vec<_> = reparsed
+            .bindings
+            .binds
+            .iter()
+            .map(|b| b.chord.text())
+            .collect();
+        assert_eq!(chords, ["SUPER + Q", "SUPER + L", "SUPER + W"], "{copy}");
+        // The branch that also sets a value is not a bind slot.
+        assert!(copy.contains("if laptop then hl.config"), "{copy}");
+        assert_eq!(
+            reparsed.draft.values["general:border_size"],
+            crate::Value::Int(2)
         );
     }
     #[test]

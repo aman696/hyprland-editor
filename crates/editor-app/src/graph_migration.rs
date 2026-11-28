@@ -142,7 +142,7 @@ const REVIEW_FIXES_MODEL: &str =
 const NUMBER_COLORS_FROM: &str = "52ef737e3412c313825ffa5af2dd320bfc591571708ed7de062739f760e04edc";
 const NUMBER_COLORS_MODEL: &str =
     include_str!("../../../data/migrations/graph-model-before-lua-number-colors.json");
-const TO: &str = "010bb0adc2c46c7e01eb369bbf696ab0d6bb37841e9f1e3303374486826e633f";
+const TO: &str = "d0de77eed080a73b0085d85f30e8bbc309a618773af3cae91f4df411f6815f45";
 const OLD: &str = include_str!("../../../data/migrations/graph-model-before-projection.json");
 const FROM_PROJECTION: &str = "046fb098cb5c1f38d6922f37274cfcba56818ec35c68dbcd5d78fc1e5e4d7371";
 const PROJECTION: &str = include_str!("../../../data/migrations/graph-model-projection.json");
