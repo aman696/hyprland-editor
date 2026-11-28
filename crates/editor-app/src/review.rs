@@ -104,7 +104,9 @@ pub fn tour(dir: PathBuf) {
                     .set_text("rounding");
             }
             settle(400).await;
-            if let Some(list) = find(&win, |w| w.is::<gtk::ListView>()) {
+            if let Some(list) = find(&win, |w| {
+                w.is::<gtk::ListView>() && w.has_css_class("navigation-sidebar")
+            }) {
                 let list = list.downcast::<gtk::ListView>().unwrap();
                 if let Some(sel) = list.model().and_downcast::<gtk::SingleSelection>() {
                     sel.set_selected(gtk::INVALID_LIST_POSITION);
