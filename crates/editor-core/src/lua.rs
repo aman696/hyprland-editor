@@ -246,6 +246,35 @@ fn evaluate(
             let right = eval(node.child_by_field_name("right")?)?;
             match op {
                 "and" | "or" => right,
+                "==" | "~=" => {
+                    let equal = match (&left, &right) {
+                        (Expr::Int(a), Expr::Int(b)) => a == b,
+                        (a, b) if a.number().is_some() && b.number().is_some() => {
+                            exact(a)? == exact(b)?
+                        }
+                        (Expr::Text(a), Expr::Text(b)) => a == b,
+                        (Expr::Bool(a), Expr::Bool(b)) => a == b,
+                        (Expr::Nil, Expr::Nil) => true,
+                        // Tables and actions compare by identity, which is not modelled.
+                        (Expr::Table(_) | Expr::Action(_), _)
+                        | (_, Expr::Table(_) | Expr::Action(_)) => return None,
+                        _ => false,
+                    };
+                    Expr::Bool(equal == (op == "=="))
+                }
+                // String ordering follows the C locale's strcoll, so only numbers are ordered.
+                "<" | "<=" | ">" | ">=" => {
+                    let ordering = match (&left, &right) {
+                        (Expr::Int(a), Expr::Int(b)) => a.cmp(b),
+                        _ => exact(&left)?.partial_cmp(&exact(&right)?)?,
+                    };
+                    Expr::Bool(match op {
+                        "<" => ordering.is_lt(),
+                        "<=" => ordering.is_le(),
+                        ">" => ordering.is_gt(),
+                        _ => ordering.is_ge(),
+                    })
+                }
                 ".." => {
                     // Lua concatenates integers as their decimal text; float
                     // formatting (`%.14g`) is left unresolved.
@@ -297,6 +326,25 @@ fn evaluate(
                 _ => return None,
             }
         }
+        // `tostring(i)` for workspace names in loops. Floats use `%.14g`, so they
+        // stay unresolved; the name must not be a local.
+        "function_call"
+            if node
+                .child_by_field_name("name")
+                .is_some_and(|n| text(n, source) == "tostring")
+                && !env.contains_key("tostring") =>
+        {
+            let [arg] = named(node.child_by_field_name("arguments")?)[..] else {
+                return None;
+            };
+            match eval(arg)? {
+                Expr::Int(i) => Expr::Text(i.to_string()),
+                Expr::Text(t) => Expr::Text(t),
+                Expr::Bool(b) => Expr::Text(b.to_string()),
+                Expr::Nil => Expr::Text("nil".into()),
+                _ => return None,
+            }
+        }
         "table_constructor" => {
             let fields = named(node);
             if fields.len() > 512 {
@@ -340,6 +388,14 @@ fn evaluate(
         _ => Some(result),
     }
 }
+/// A number as f64 when that is exact, so mixed integer/float comparisons match Lua.
+fn exact(v: &Expr) -> Option<f64> {
+    match v {
+        Expr::Int(i) if i.unsigned_abs() <= 1 << 53 => Some(*i as f64),
+        Expr::Float(f) => Some(*f),
+        _ => None,
+    }
+}
 fn array(table: &[(Key, Expr)], size: usize) -> Option<Vec<&Expr>> {
     (1..=size)
         .map(|i| {
@@ -363,6 +419,13 @@ fn integer(v: &Expr) -> Option<i64> {
         _ => None,
     }
 }
+/// Declarations without source spans, which loops and helpers may repeat.
+const REPEATABLE: [&str; 4] = [
+    "hl.bind",
+    "hl.window_rule",
+    "hl.layer_rule",
+    "hl.workspace_rule",
+];
 /// Declaration APIs whose return value is only a handle to the declared object.
 const DECLARATION_HANDLES: [&str; 9] = [
     "hl.bind",
@@ -468,8 +531,18 @@ fn literal_depth(node: Node<'_>, depth: usize) -> bool {
         _ => false,
     }
 }
+/// A `local function` whose body only declares locals, binds and comments.
+#[derive(Clone)]
+struct Helper {
+    params: Vec<String>,
+    body: Vec<std::ops::Range<usize>>,
+    /// Locals visible where the function was declared (its upvalues).
+    env: BTreeMap<String, Expr>,
+}
 struct Projection<'a> {
     source: &'a str,
+    root: Node<'a>,
+    helpers: BTreeMap<String, Helper>,
     catalogue: &'a [Setting],
     env: BTreeMap<String, Expr>,
     report: LuaReport,
@@ -1509,66 +1582,246 @@ impl Projection<'_> {
         }
         self.callback_workflow(node, false).map(|w| w.actions)
     }
-    /// Unroll `for i = a, b[, step] do ... end` when the bounds are static, it
-    /// runs at most 64 times, and the body only declares locals and binds (as in
-    /// Hyprland's stock workspace keys). Binds carry no source span, so no edit
-    /// can target one iteration's text. Returns false to leave the loop opaque.
-    fn unroll_binds(&mut self, node: Node<'_>) -> Result<bool, String> {
+    /// Statements that only declare locals, binds, rules or comments, plus calls
+    /// to such helpers when `helpers` is set. These declarations carry no source
+    /// span, so no edit can target one expansion's text; a source copy that
+    /// cannot rebuild them in place is refused by its final reproduction check.
+    fn repeatable_only(&self, statements: &[Node<'_>], helpers: bool) -> bool {
+        statements.iter().all(|s| match s.kind() {
+            "comment" | "variable_declaration" => true,
+            "function_call" => s.child_by_field_name("name").is_some_and(|n| {
+                let name = text(n, self.source);
+                REPEATABLE.contains(&name)
+                    || helpers && n.kind() == "identifier" && self.helpers.contains_key(name)
+            }),
+            _ => false,
+        })
+    }
+    /// Run `statements` in a block scope: locals and helpers declared there end with it.
+    fn block(&mut self, statements: &[Node<'_>]) -> Result<(), String> {
+        let (env, helpers) = (self.env.clone(), self.helpers.clone());
+        for statement in statements {
+            self.statement(*statement)?;
+        }
+        (self.env, self.helpers) = (env, helpers);
+        Ok(())
+    }
+    /// Bind a local name, which hides any helper of that name.
+    fn define(&mut self, name: &str, value: Expr) {
+        self.helpers.remove(name);
+        self.env.insert(name.to_string(), value);
+    }
+    /// Unroll `for i = a, b[, step]` or `for i, v in ipairs({...})` when the
+    /// iterations are static, there are at most 64, and the body only declares
+    /// locals, binds, rules or calls such helpers (as in Hyprland's stock workspace
+    /// keys). Returns false to leave the loop opaque.
+    fn unroll(&mut self, node: Node<'_>) -> Result<bool, String> {
         let (Some(clause), Some(body)) = (
             node.child_by_field_name("clause"),
             node.child_by_field_name("body"),
         ) else {
             return Ok(false);
         };
-        if clause.kind() != "for_numeric_clause" {
+        let Some(iterations) = self.iterations(clause) else {
             return Ok(false);
-        }
-        let bound = |field: &str| {
-            clause
-                .child_by_field_name(field)
-                .and_then(|n| evaluate(n, self.source, &self.env, 0))
-                .as_ref()
-                .and_then(integer)
-        };
-        let (Some(name), Some(start), Some(end)) = (
-            clause.child_by_field_name("name"),
-            bound("start"),
-            bound("end"),
-        ) else {
-            return Ok(false);
-        };
-        let step = match clause.child_by_field_name("step") {
-            Some(_) => match bound("step") {
-                Some(step) if step != 0 => step,
-                _ => return Ok(false),
-            },
-            None => 1,
         };
         let statements = named(body);
-        let simple = statements.iter().all(|s| match s.kind() {
-            "comment" | "variable_declaration" => true,
-            "function_call" => s
-                .child_by_field_name("name")
-                .is_some_and(|n| text(n, self.source) == "hl.bind"),
-            _ => false,
-        });
-        let count = if (step > 0 && start <= end) || (step < 0 && start >= end) {
-            (end - start) / step + 1
-        } else {
-            0
-        };
-        if !simple || count > 64 {
+        if !self.repeatable_only(&statements, true) || iterations.len() > 64 {
             return Ok(false);
         }
-        let name = text(name, self.source).to_string();
-        let outer = self.env.clone();
-        for i in 0..count {
-            self.env.insert(name.clone(), Expr::Int(start + i * step));
-            for statement in &statements {
-                self.statement(*statement)?;
+        for bound in iterations {
+            let (env, helpers) = (self.env.clone(), self.helpers.clone());
+            for (name, value) in bound {
+                self.define(&name, value);
             }
-            self.env.clone_from(&outer);
+            self.block(&statements)?;
+            (self.env, self.helpers) = (env, helpers);
             if !self.api_available {
+                break;
+            }
+        }
+        Ok(true)
+    }
+    /// The loop variables of each iteration, or None when they are not static.
+    fn iterations(&self, clause: Node<'_>) -> Option<Vec<Vec<(String, Expr)>>> {
+        const LIMIT: i64 = 65;
+        if clause.kind() == "for_numeric_clause" {
+            let bound = |field: &str| {
+                clause
+                    .child_by_field_name(field)
+                    .and_then(|n| evaluate(n, self.source, &self.env, 0))
+                    .as_ref()
+                    .and_then(integer)
+            };
+            let name = text(clause.child_by_field_name("name")?, self.source).to_string();
+            let (start, end) = (bound("start")?, bound("end")?);
+            let step = match clause.child_by_field_name("step") {
+                Some(_) => bound("step").filter(|step| *step != 0)?,
+                None => 1,
+            };
+            let count = if (step > 0 && start <= end) || (step < 0 && start >= end) {
+                ((end - start) / step).checked_add(1)?
+            } else {
+                0
+            };
+            return Some(
+                (0..count.min(LIMIT))
+                    .map(|i| vec![(name.clone(), Expr::Int(start + i * step))])
+                    .collect(),
+            );
+        }
+        if clause.kind() != "for_generic_clause" {
+            return None;
+        }
+        // `for i, v in ipairs(t)`: a static array, read up to its first nil.
+        let parts = named(clause);
+        let names: Vec<_> = named(*parts.iter().find(|n| n.kind() == "variable_list")?)
+            .iter()
+            .map(|n| (n.kind() == "identifier").then(|| text(*n, self.source).to_string()))
+            .collect::<Option<_>>()?;
+        let [call] = named(*parts.iter().find(|n| n.kind() == "expression_list")?)[..] else {
+            return None;
+        };
+        if call.kind() != "function_call"
+            || text(call.child_by_field_name("name")?, self.source) != "ipairs"
+            || self.env.contains_key("ipairs")
+            || names.is_empty()
+            || names.len() > 2
+            || names
+                .iter()
+                .any(|n| ["hl", "_ENV", "_G"].contains(&n.as_str()))
+        {
+            return None;
+        }
+        let [table] = named(call.child_by_field_name("arguments")?)[..] else {
+            return None;
+        };
+        let Expr::Table(entries) = evaluate(table, self.source, &self.env, 0)? else {
+            return None;
+        };
+        let mut out = vec![];
+        for index in 1.. {
+            let Some(value) = entries
+                .iter()
+                .find(|(k, _)| *k == Key::Index(index))
+                .map(|(_, v)| v)
+                .filter(|v| !matches!(v, Expr::Nil))
+            else {
+                break;
+            };
+            if out.len() as i64 >= LIMIT {
+                break;
+            }
+            let mut bound = vec![(names[0].clone(), Expr::Int(index as i64))];
+            if let Some(second) = names.get(1) {
+                bound.push((second.clone(), value.clone()));
+            }
+            out.push(bound);
+        }
+        Some(out)
+    }
+    /// `local function name(a, b) ... end`. Declaring runs nothing; a body that
+    /// only binds or declares rules becomes a helper whose static calls are
+    /// expanded in place.
+    fn local_function(&mut self, node: Node<'_>) -> bool {
+        let Some(name) = node
+            .child_by_field_name("name")
+            .filter(|n| n.kind() == "identifier")
+            .map(|n| text(n, self.source).to_string())
+        else {
+            return false;
+        };
+        if ["hl", "_ENV", "_G", "ipairs"].contains(&name.as_str()) {
+            return false;
+        }
+        self.env.remove(&name);
+        self.helpers.remove(&name);
+        let params = node.child_by_field_name("parameters").map(named);
+        let params: Option<Vec<String>> = params
+            .unwrap_or_default()
+            .iter()
+            .map(|p| (p.kind() == "identifier").then(|| text(*p, self.source).to_string()))
+            .collect();
+        let body = node
+            .child_by_field_name("body")
+            .map(named)
+            .unwrap_or_default();
+        if let Some(params) = params.filter(|_| self.repeatable_only(&body, false)) {
+            self.helpers.insert(
+                name,
+                Helper {
+                    params,
+                    body: body.iter().map(|n| n.byte_range()).collect(),
+                    env: self.env.clone(),
+                },
+            );
+        }
+        true
+    }
+    /// Expand a call to a bind helper whose arguments are all static.
+    fn call_helper(&mut self, node: Node<'_>, helper: Helper) -> Result<bool, String> {
+        let args = node
+            .child_by_field_name("arguments")
+            .map(named)
+            .unwrap_or_default();
+        let mut values = vec![];
+        for arg in &args {
+            let Some(value) = evaluate(*arg, self.source, &self.env, 0).or_else(|| {
+                self.action(*arg, true)
+                    .ok()
+                    .map(|a| Expr::Action(Box::new(a)))
+            }) else {
+                return Ok(false);
+            };
+            values.push(value);
+        }
+        let mut body = vec![];
+        for range in &helper.body {
+            let statement = self
+                .root
+                .descendant_for_byte_range(range.start, range.end)
+                .filter(|n| n.byte_range() == *range)
+                .ok_or("Helper statement is not an exact syntax node")?;
+            body.push(statement);
+        }
+        let (env, helpers) = (
+            std::mem::replace(&mut self.env, helper.env),
+            self.helpers.clone(),
+        );
+        for (i, param) in helper.params.iter().enumerate() {
+            self.define(param, values.get(i).cloned().unwrap_or(Expr::Nil));
+        }
+        let result = self.block(&body);
+        (self.env, self.helpers) = (env, helpers);
+        result.map(|()| true)
+    }
+    /// `if` chains whose conditions are static run only the taken branch.
+    fn static_if(&mut self, node: Node<'_>) -> Result<bool, String> {
+        let mut branches = vec![(
+            node.child_by_field_name("condition"),
+            node.child_by_field_name("consequence"),
+        )];
+        let mut cursor = node.walk();
+        for alternative in node.children_by_field_name("alternative", &mut cursor) {
+            branches.push(match alternative.kind() {
+                "elseif_statement" => (
+                    alternative.child_by_field_name("condition"),
+                    alternative.child_by_field_name("consequence"),
+                ),
+                _ => (None, alternative.child_by_field_name("body")),
+            });
+        }
+        for (index, (condition, body)) in branches.into_iter().enumerate() {
+            let taken = match condition {
+                Some(condition) => match evaluate(condition, self.source, &self.env, 0) {
+                    Some(value) => value.truthy(),
+                    None => return Ok(false),
+                },
+                None if index > 0 => true,
+                None => return Ok(false),
+            };
+            if taken {
+                self.block(&body.map(named).unwrap_or_default())?;
                 break;
             }
         }
@@ -1730,13 +1983,7 @@ impl Projection<'_> {
                     reset,
                 });
                 let parent = self.submap.replace(id);
-                let env = self.env.clone();
-                if let Some(body) = body {
-                    for statement in named(body) {
-                        self.statement(statement)?;
-                    }
-                }
-                self.env = env;
+                self.block(&body.map(named).unwrap_or_default())?;
                 self.submap = parent;
             }
             Err(e) => {
@@ -1751,13 +1998,12 @@ impl Projection<'_> {
         match node.kind() {
             "comment" | "hash_bang_line" | "empty_statement" => {}
             "do_statement" => {
-                let env = self.env.clone();
-                if let Some(body) = node.child_by_field_name("body") {
-                    for n in named(body) {
-                        self.statement(n)?;
-                    }
-                }
-                self.env = env;
+                self.block(
+                    &node
+                        .child_by_field_name("body")
+                        .map(named)
+                        .unwrap_or_default(),
+                )?;
             }
 
             "variable_declaration" => {
@@ -1797,6 +2043,7 @@ impl Projection<'_> {
                         if !["hl", "_ENV", "_G"].contains(&name.as_str()) {
                             self.statement(value)?;
                             self.env.remove(&name);
+                            self.helpers.remove(&name);
                             return Ok(());
                         }
                     }
@@ -1830,6 +2077,7 @@ impl Projection<'_> {
                         );
                     }
                     self.env.remove(&name);
+                    self.helpers.remove(&name);
                     if let Some(value) = evaluated.get(i).cloned().flatten() {
                         if self.env.len() >= 1024 {
                             return Err("Too many static local bindings".into());
@@ -1869,6 +2117,17 @@ impl Projection<'_> {
                     && self.api_available
                 {
                     self.session_declaration(node)?;
+                } else if let Some(helper) = self
+                    .helpers
+                    .get(text(name, self.source))
+                    .filter(|_| self.api_available && name.kind() == "identifier")
+                    .cloned()
+                {
+                    if !self.call_helper(node, helper)? {
+                        self.report.opaque_effects = true;
+                        self.diagnostic(node, "Helper call arguments are unresolved; subsequent API calls are unresolved");
+                        self.api_available = false;
+                    }
                 } else if text(name, self.source) == "hl.config" && self.api_available {
                     let args = node
                         .child_by_field_name("arguments")
@@ -1909,11 +2168,16 @@ impl Projection<'_> {
                     self.api_available = false;
                 }
             }
-            "for_statement" if self.api_available && self.unroll_binds(node)? => {}
+            "for_statement" if self.api_available && self.unroll(node)? => {}
+            "if_statement" if self.api_available && self.static_if(node)? => {}
+            "function_declaration"
+                if node.child(0).is_some_and(|c| c.kind() == "local")
+                    && self.local_function(node) => {}
             _ => {
                 self.report.opaque_effects = true;
                 self.api_available = false;
                 self.env.clear();
+                self.helpers.clear();
                 self.diagnostic(
                     node,
                     "Statement or control flow is opaque; subsequent API calls are unresolved",
@@ -1962,6 +2226,8 @@ pub fn parse(source: &str, version: &str, catalogue: &[Setting]) -> Result<LuaRe
     let tree = syntax_tree(source)?;
     let mut p = Projection {
         source,
+        root: tree.root_node(),
+        helpers: BTreeMap::new(),
         catalogue,
         env: BTreeMap::new(),
         report: LuaReport {
@@ -2136,6 +2402,71 @@ hl.config({general={border_size=3}})"#;
             "Lua's integer modulo takes the divisor's sign"
         );
     }
+    #[test]
+    fn static_branches_ipairs_loops_and_bind_helpers_keep_later_calls_resolved() {
+        let source = r#"local mainMod = "SUPER"
+local laptop = true
+if laptop then
+    hl.config({general={border_size=3}})
+elseif unknown then
+    hl.config({general={border_size=9}})
+end
+if 1 == 2 then hl.config({general={gaps_in=9}}) else hl.config({general={gaps_in=4}}) end
+local function bind(key, action)
+    hl.bind(mainMod .. " + " .. key, action)
+end
+local mainMod = "ALT" -- a new local; the helper keeps its upvalue
+bind("Q", hl.dsp.exec_cmd("kitty"))
+for _, ws in ipairs({ 1, 2, 3 }) do
+    bind(ws, hl.dsp.focus({ workspace = ws }))
+end
+for i, class in ipairs({ "pavucontrol", "blueman-manager", nil, "never" }) do
+    hl.window_rule({ match = { class = class }, float = true })
+end
+for i = 1, 2 do hl.workspace_rule({ workspace = tostring(i), monitor = "DP-1" }) end
+hl.config({general={gaps_out=8}})"#;
+        let report = parse(source, BASELINE, &catalogue()).unwrap();
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert!(!report.opaque_effects);
+        assert_eq!(report.draft.values["general:border_size"], Value::Int(3));
+        assert_eq!(
+            report.draft.values["general:gaps_in"],
+            Value::CssGap([4; 4])
+        );
+        assert!(report.draft.values.contains_key("general:gaps_out"));
+        let chords: Vec<_> = report
+            .bindings
+            .binds
+            .iter()
+            .map(|b| format!("{:?}", b.chord))
+            .collect();
+        assert_eq!(chords.len(), 4);
+        assert!(chords.iter().all(|c| c.contains("SUPER")), "{chords:?}");
+        assert_eq!(report.rules.len(), 2, "ipairs stops at the first nil");
+        assert_eq!(report.workspace_rules.len(), 2);
+        // Dynamic conditions, shadowed iterators and helpers, unresolved helper
+        // arguments and non-repeatable helper bodies stay opaque.
+        for opaque in [
+            "if x then hl.bind('SUPER + A', hl.dsp.window.close()) end",
+            "local ipairs = pairs\nfor _, k in ipairs({'A'}) do hl.bind('SUPER + ' .. k, hl.dsp.window.close()) end",
+            "for _, k in pairs({'A'}) do hl.bind('SUPER + ' .. k, hl.dsp.window.close()) end",
+            "local function b(k) hl.bind(k, hl.dsp.window.close()) end\nlocal b = 1\nb('A')",
+            "local function b(k) hl.bind(k, hl.dsp.window.close()) end\nb(os.getenv('K'))",
+            "local function c(v) hl.config({general={border_size=v}}) end\nc(2)",
+        ] {
+            let report = parse(opaque, BASELINE, &catalogue()).unwrap();
+            assert!(report.opaque_effects, "{opaque}");
+            assert!(report.bindings.binds.is_empty(), "{opaque}");
+        }
+        assert_eq!(evaluate_text("(1 == 1.0) and 1 or 0"), Some(1));
+        assert_eq!(evaluate_text("('a' ~= 'b') and 1 or 0"), Some(1));
+        assert_eq!(evaluate_text("(2 <= 1) and 1 or 0"), Some(0));
+        assert_eq!(
+            evaluate_text("('a' < 'b') and 1 or 0"),
+            None,
+            "strcoll order"
+        );
+    }
     fn evaluate_text(expr: &str) -> Option<i64> {
         let report = parse(
             &format!("local v = {expr}\nhl.config({{general={{border_size=v}}}})"),
@@ -2238,7 +2569,10 @@ hl.config({general={border_size=3}})"#;
             "local hl = {}; hl.config({['general.border_size']=3})",
             "hl.config = evil; hl.config({['general.border_size']=3})",
             "setmetatable(hl, {}); hl.config({['general.border_size']=3})",
-            "if true then hl.config({['general.border_size']=3}) end",
+            "if unknown then hl.config({['general.border_size']=3}) end",
+            "if os.getenv('X') == '1' then hl.config({['general.border_size']=3}) end",
+            "local function hl() end; hl.config({['general.border_size']=3})",
+            "ipairs = pairs; hl.config({['general.border_size']=3})",
         ] {
             assert!(parse(source, BASELINE, &catalogue())
                 .unwrap()
