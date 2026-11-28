@@ -136,7 +136,10 @@ const ORDERED_VARIABLES_FROM: &str =
     "1049ed50ff5dfb43afa5b911299478e8ab4e2626460c291945074a6a5f3f38f4";
 const ORDERED_VARIABLES_MODEL: &str =
     include_str!("../../../data/migrations/graph-model-before-native-ordered-variables.json");
-const TO: &str = "ac840f25325c44d81cd850ae16e97d8d49502277d74cf133bb69335f88cb4e6d";
+const REVIEW_FIXES_FROM: &str = "ac840f25325c44d81cd850ae16e97d8d49502277d74cf133bb69335f88cb4e6d";
+const REVIEW_FIXES_MODEL: &str =
+    include_str!("../../../data/migrations/graph-model-before-studio-review-fixes.json");
+const TO: &str = "52ef737e3412c313825ffa5af2dd320bfc591571708ed7de062739f760e04edc";
 const OLD: &str = include_str!("../../../data/migrations/graph-model-before-projection.json");
 const FROM_PROJECTION: &str = "046fb098cb5c1f38d6922f37274cfcba56818ec35c68dbcd5d78fc1e5e4d7371";
 const PROJECTION: &str = include_str!("../../../data/migrations/graph-model-projection.json");
@@ -2000,9 +2003,9 @@ fn before_ordered_variables_transition(from: &str) -> Result<(), String> {
     }
     Ok(())
 }
-fn transition(from: &str) -> Result<(), String> {
+fn before_review_fixes_transition(from: &str) -> Result<(), String> {
     if lua::source_hash(ORDERED_VARIABLES_MODEL) != ORDERED_VARIABLES_FROM
-        || lua::source_hash(CURRENT) != TO
+        || lua::source_hash(REVIEW_FIXES_MODEL) != REVIEW_FIXES_FROM
     {
         return Err("No reviewed ordered native variable transition is available".into());
     }
@@ -2011,7 +2014,8 @@ fn transition(from: &str) -> Result<(), String> {
     }
     let old: serde_json::Value =
         serde_json::from_str(ORDERED_VARIABLES_MODEL).map_err(|e| e.to_string())?;
-    let new: serde_json::Value = serde_json::from_str(CURRENT).map_err(|e| e.to_string())?;
+    let new: serde_json::Value =
+        serde_json::from_str(REVIEW_FIXES_MODEL).map_err(|e| e.to_string())?;
     let old = old["inputs"].as_object().ok_or("Invalid prior model")?;
     let new = new["inputs"].as_object().ok_or("Invalid current model")?;
     let added: Vec<_> = new
@@ -2039,6 +2043,38 @@ fn transition(from: &str) -> Result<(), String> {
         return Err(
             "The ordered native variable model differs from its reviewed transition.".into(),
         );
+    }
+    Ok(())
+}
+/// Studio-branch review fixes: hyprlang comment/gap import rules and a decoder guard.
+fn transition(from: &str) -> Result<(), String> {
+    if lua::source_hash(REVIEW_FIXES_MODEL) != REVIEW_FIXES_FROM || lua::source_hash(CURRENT) != TO
+    {
+        return Err("No reviewed studio review-fix transition is available".into());
+    }
+    if from != REVIEW_FIXES_FROM {
+        before_review_fixes_transition(from)?;
+    }
+    let old: serde_json::Value =
+        serde_json::from_str(REVIEW_FIXES_MODEL).map_err(|e| e.to_string())?;
+    let new: serde_json::Value = serde_json::from_str(CURRENT).map_err(|e| e.to_string())?;
+    let old = old["inputs"].as_object().ok_or("Invalid prior model")?;
+    let new = new["inputs"].as_object().ok_or("Invalid current model")?;
+    let changed: Vec<_> = old
+        .keys()
+        .filter(|k| new.get(*k) != Some(&old[*k]))
+        .map(String::as_str)
+        .collect();
+    if old.len() != 126
+        || new.len() != 126
+        || new.keys().any(|k| !old.contains_key(k))
+        || changed
+            != [
+                "crates/editor-core/src/import.rs",
+                "crates/editor-core/src/lua.rs",
+            ]
+    {
+        return Err("The studio review-fix model differs from its reviewed transition.".into());
     }
     Ok(())
 }
@@ -2084,6 +2120,7 @@ pub(super) fn prepare(text: &str, catalogue: &[Setting]) -> Result<Prepared, Str
         && previous != LEGACY_TREE_FROM
         && previous != NATIVE_TRACE_FROM
         && previous != ORDERED_VARIABLES_FROM
+        && previous != REVIEW_FIXES_FROM
         && previous != LEGACY_GESTURE_FROM
         && previous != LEGACY_ANIMATION_FROM
         && previous != LEGACY_WORKSPACE_FROM
@@ -2114,6 +2151,7 @@ pub(super) fn prepare(text: &str, catalogue: &[Setting]) -> Result<Prepared, Str
         && previous != LEGACY_TREE_FROM
         && previous != NATIVE_TRACE_FROM
         && previous != ORDERED_VARIABLES_FROM
+        && previous != REVIEW_FIXES_FROM
         && previous != LEGACY_GESTURE_FROM
         && previous != LEGACY_ANIMATION_FROM
         && previous != LEGACY_WORKSPACE_FROM
@@ -2159,6 +2197,7 @@ pub(super) fn prepare(text: &str, catalogue: &[Setting]) -> Result<Prepared, Str
         && previous != LEGACY_TREE_FROM
         && previous != NATIVE_TRACE_FROM
         && previous != ORDERED_VARIABLES_FROM
+        && previous != REVIEW_FIXES_FROM
         && previous != LEGACY_GESTURE_FROM
         && previous != LEGACY_ANIMATION_FROM
         && previous != LEGACY_WORKSPACE_FROM
@@ -2296,6 +2335,7 @@ mod tests {
         transition(LEGACY_TREE_FROM).unwrap();
         transition(NATIVE_TRACE_FROM).unwrap();
         transition(ORDERED_VARIABLES_FROM).unwrap();
+        transition(REVIEW_FIXES_FROM).unwrap();
         assert!(transition(&"0".repeat(64)).is_err());
         assert_ne!(FROM, TO);
         assert_eq!(lua::source_hash(CURRENT), TO);
