@@ -4,7 +4,7 @@
 //! settings, animations with their curves, and single-line monitor rules.
 //! Binds, window and workspace rules, gestures, devices and session entries
 //! would be appended as duplicates, so they wait until the draft is saved.
-use super::{legacy_source, workflow, State};
+use super::{family_changed, legacy_source, workflow, State};
 use hyprland_editor_core::{workspace::Workspace, Setting};
 
 pub(super) struct Plan {
@@ -13,52 +13,75 @@ pub(super) struct Plan {
     pub held: Vec<&'static str>,
 }
 
-fn changed<T: PartialEq>(
-    live: &std::collections::BTreeMap<String, T>,
-    saved: &std::collections::BTreeMap<String, T>,
-    version: &str,
-    empty: impl Fn(&T) -> bool,
-) -> bool {
-    match (live.get(version), saved.get(version)) {
-        (Some(a), Some(b)) => a != b,
-        (Some(a), None) | (None, Some(a)) => !empty(a),
-        (None, None) => false,
-    }
-}
-
 pub(super) fn plan(state: &State) -> Plan {
     let version = state.draft.version.as_str();
     let full = workflow::draft_workspace(state);
-    let mut held = vec![];
-    if changed(&state.bindings, &state.saved_bindings, version, |d| {
-        *d == Default::default()
-    }) {
-        held.push("binds");
-    }
-    if changed(&state.rules, &state.saved_rules, version, Vec::is_empty) {
-        held.push("window rules");
-    }
-    if changed(
-        &state.workspace_rules,
-        &state.saved_workspace_rules,
-        version,
-        Vec::is_empty,
-    ) {
-        held.push("workspace rules");
-    }
-    if changed(&state.gestures, &state.saved_gestures, version, |d| {
-        d.declarations.is_empty()
-    }) {
-        held.push("gestures");
-    }
-    if changed(&state.devices, &state.saved_devices, version, Vec::is_empty) {
-        held.push("devices");
-    }
-    if changed(&state.session, &state.saved_session, version, |d| {
-        d.entries.is_empty()
-    }) {
-        held.push("startup entries");
-    }
+    let empty_bindings = hyprland_editor_core::binding::Draft::default();
+    let held = [
+        (
+            "binds",
+            family_changed(
+                &state.bindings,
+                &state.saved_bindings,
+                version,
+                &empty_bindings,
+                |b| b,
+            ),
+        ),
+        (
+            "window rules",
+            family_changed(
+                &state.rules,
+                &state.saved_rules,
+                version,
+                &[][..],
+                Vec::as_slice,
+            ),
+        ),
+        (
+            "workspace rules",
+            family_changed(
+                &state.workspace_rules,
+                &state.saved_workspace_rules,
+                version,
+                &[][..],
+                Vec::as_slice,
+            ),
+        ),
+        (
+            "gestures",
+            family_changed(
+                &state.gestures,
+                &state.saved_gestures,
+                version,
+                &[][..],
+                |g| g.declarations.as_slice(),
+            ),
+        ),
+        (
+            "devices",
+            family_changed(
+                &state.devices,
+                &state.saved_devices,
+                version,
+                &[][..],
+                Vec::as_slice,
+            ),
+        ),
+        (
+            "startup entries",
+            family_changed(
+                &state.session,
+                &state.saved_session,
+                version,
+                &[][..],
+                |d| d.entries.as_slice(),
+            ),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(name, changed)| changed.then_some(name))
+    .collect();
     Plan {
         workspace: Workspace::new(full.draft)
             .with_monitors(full.monitors)

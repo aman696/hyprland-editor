@@ -111,6 +111,17 @@ struct State {
     workspace_rules: BTreeMap<String, Vec<hyprland_editor_core::workspace_rule::Rule>>,
     saved_workspace_rules: BTreeMap<String, Vec<hyprland_editor_core::workspace_rule::Rule>>,
 }
+/// Whether one version's family differs from its saved copy; a missing entry
+/// compares as `empty`.
+fn family_changed<T, U: PartialEq + ?Sized>(
+    live: &BTreeMap<String, T>,
+    saved: &BTreeMap<String, T>,
+    version: &str,
+    empty: &U,
+    view: impl Fn(&T) -> &U,
+) -> bool {
+    live.get(version).map_or(empty, &view) != saved.get(version).map_or(empty, &view)
+}
 impl State {
     fn dirty_version(&self, version: &str) -> bool {
         let draft = if self.draft.version == version {
@@ -128,65 +139,40 @@ impl State {
                 .saved_source_origins
                 .get(version)
                 .and_then(Option::as_ref);
-        let monitors = self.monitors.get(version).map(Vec::as_slice).unwrap_or(&[]);
-        let saved_monitors = self
-            .saved_monitors
-            .get(version)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let empty = hyprland_editor_core::binding::Draft::default();
-        let bindings_changed = self.bindings.get(version).unwrap_or(&empty)
-            != self.saved_bindings.get(version).unwrap_or(&empty);
-        self.rules.get(version).map(Vec::as_slice).unwrap_or(&[])
-            != self
-                .saved_rules
-                .get(version)
-                .map(Vec::as_slice)
-                .unwrap_or(&[])
-            || self
-                .animations
-                .get(version)
-                .map(|a| &a.declarations)
-                .map(Vec::as_slice)
-                .unwrap_or(&[])
-                != self
-                    .saved_animations
-                    .get(version)
-                    .map(|a| &a.declarations)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[])
-            || self
-                .gestures
-                .get(version)
-                .map(|g| g.declarations.as_slice())
-                .unwrap_or(&[])
-                != self
-                    .saved_gestures
-                    .get(version)
-                    .map(|g| g.declarations.as_slice())
-                    .unwrap_or(&[])
-            || self
-                .session
-                .get(version)
-                .map(|d| d.entries.as_slice())
-                .unwrap_or(&[])
-                != self
-                    .saved_session
-                    .get(version)
-                    .map(|d| d.entries.as_slice())
-                    .unwrap_or(&[])
-            || bindings_changed
-            || self
-                .workspace_rules
-                .get(version)
-                .map(Vec::as_slice)
-                .unwrap_or(&[])
-                != self
-                    .saved_workspace_rules
-                    .get(version)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[])
-            || values_changed
+        let empty_bindings = hyprland_editor_core::binding::Draft::default();
+        family_changed(
+            &self.rules,
+            &self.saved_rules,
+            version,
+            &[][..],
+            Vec::as_slice,
+        ) || family_changed(
+            &self.animations,
+            &self.saved_animations,
+            version,
+            &[][..],
+            |a| a.declarations.as_slice(),
+        ) || family_changed(
+            &self.gestures,
+            &self.saved_gestures,
+            version,
+            &[][..],
+            |g| g.declarations.as_slice(),
+        ) || family_changed(&self.session, &self.saved_session, version, &[][..], |d| {
+            d.entries.as_slice()
+        }) || family_changed(
+            &self.bindings,
+            &self.saved_bindings,
+            version,
+            &empty_bindings,
+            |b| b,
+        ) || family_changed(
+            &self.workspace_rules,
+            &self.saved_workspace_rules,
+            version,
+            &[][..],
+            Vec::as_slice,
+        ) || values_changed
             || self
                 .source_graphs
                 .get(version)
@@ -210,13 +196,20 @@ impl State {
                     .as_ref()
                     .map(|snapshot| snapshot.fingerprint.as_str())
                     != self.saved_legacy_include_files.as_deref())
-            || monitors != saved_monitors
-            || self.devices.get(version).map(Vec::as_slice).unwrap_or(&[])
-                != self
-                    .saved_devices
-                    .get(version)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[])
+            || family_changed(
+                &self.monitors,
+                &self.saved_monitors,
+                version,
+                &[][..],
+                Vec::as_slice,
+            )
+            || family_changed(
+                &self.devices,
+                &self.saved_devices,
+                version,
+                &[][..],
+                Vec::as_slice,
+            )
     }
     fn dirty(&self) -> bool {
         self.dirty_version(&self.draft.version) || self.drafts.keys().any(|v| self.dirty_version(v))
