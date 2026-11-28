@@ -142,7 +142,7 @@ const REVIEW_FIXES_MODEL: &str =
 const NUMBER_COLORS_FROM: &str = "52ef737e3412c313825ffa5af2dd320bfc591571708ed7de062739f760e04edc";
 const NUMBER_COLORS_MODEL: &str =
     include_str!("../../../data/migrations/graph-model-before-lua-number-colors.json");
-const TO: &str = "3a99a1ec4a4682241c6718a05413aec2999e1560caf39b6d8781efeb7e40a8af";
+const TO: &str = "1098600b4b746b45ef6188056ff508b15583c7de9850521e45f4b1a2ab6fdd4a";
 const OLD: &str = include_str!("../../../data/migrations/graph-model-before-projection.json");
 const FROM_PROJECTION: &str = "046fb098cb5c1f38d6922f37274cfcba56818ec35c68dbcd5d78fc1e5e4d7371";
 const PROJECTION: &str = include_str!("../../../data/migrations/graph-model-projection.json");
@@ -2083,7 +2083,8 @@ fn before_number_colors_transition(from: &str) -> Result<(), String> {
     }
     Ok(())
 }
-/// Lua number literals as colors (Hyprland's stock example uses `0xAARRGGBB`).
+/// Stock-example Lua support: number colors, declaration handles in locals,
+/// small bind loops, `%` and integer concatenation.
 fn transition(from: &str) -> Result<(), String> {
     if lua::source_hash(NUMBER_COLORS_MODEL) != NUMBER_COLORS_FROM
         || lua::source_hash(CURRENT) != TO

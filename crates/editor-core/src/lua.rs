@@ -247,7 +247,14 @@ fn evaluate(
             match op {
                 "and" | "or" => right,
                 ".." => {
-                    let (Expr::Text(a), Expr::Text(b)) = (left, right) else {
+                    // Lua concatenates integers as their decimal text; float
+                    // formatting (`%.14g`) is left unresolved.
+                    let as_text = |e: Expr| match e {
+                        Expr::Text(t) => Some(t),
+                        Expr::Int(i) => Some(i.to_string()),
+                        _ => None,
+                    };
+                    let (Some(a), Some(b)) = (as_text(left), as_text(right)) else {
                         return None;
                     };
                     if a.len() + b.len() > 16384 {
@@ -271,6 +278,14 @@ fn evaluate(
                             _ => a * b,
                         })
                     }
+                }
+                "%" => {
+                    // Integer floor modulo: the result takes the divisor's sign.
+                    let (Expr::Int(a), Expr::Int(b)) = (&left, &right) else {
+                        return None;
+                    };
+                    let r = a.checked_rem(*b)?;
+                    Expr::Int(if r != 0 && (r ^ b) < 0 { r + b } else { r })
                 }
                 "/" => {
                     let b = right.number()?;
@@ -348,6 +363,18 @@ fn integer(v: &Expr) -> Option<i64> {
         _ => None,
     }
 }
+/// Declaration APIs whose return value is only a handle to the declared object.
+const DECLARATION_HANDLES: [&str; 9] = [
+    "hl.bind",
+    "hl.window_rule",
+    "hl.layer_rule",
+    "hl.workspace_rule",
+    "hl.curve",
+    "hl.animation",
+    "hl.gesture",
+    "hl.device",
+    "hl.monitor",
+];
 fn as_color(v: &Expr) -> Option<u32> {
     match v {
         Expr::Text(s) => {
@@ -1482,6 +1509,71 @@ impl Projection<'_> {
         }
         self.callback_workflow(node, false).map(|w| w.actions)
     }
+    /// Unroll `for i = a, b[, step] do ... end` when the bounds are static, it
+    /// runs at most 64 times, and the body only declares locals and binds (as in
+    /// Hyprland's stock workspace keys). Binds carry no source span, so no edit
+    /// can target one iteration's text. Returns false to leave the loop opaque.
+    fn unroll_binds(&mut self, node: Node<'_>) -> Result<bool, String> {
+        let (Some(clause), Some(body)) = (
+            node.child_by_field_name("clause"),
+            node.child_by_field_name("body"),
+        ) else {
+            return Ok(false);
+        };
+        if clause.kind() != "for_numeric_clause" {
+            return Ok(false);
+        }
+        let bound = |field: &str| {
+            clause
+                .child_by_field_name(field)
+                .and_then(|n| evaluate(n, self.source, &self.env, 0))
+                .as_ref()
+                .and_then(integer)
+        };
+        let (Some(name), Some(start), Some(end)) = (
+            clause.child_by_field_name("name"),
+            bound("start"),
+            bound("end"),
+        ) else {
+            return Ok(false);
+        };
+        let step = match clause.child_by_field_name("step") {
+            Some(_) => match bound("step") {
+                Some(step) if step != 0 => step,
+                _ => return Ok(false),
+            },
+            None => 1,
+        };
+        let statements = named(body);
+        let simple = statements.iter().all(|s| match s.kind() {
+            "comment" | "variable_declaration" => true,
+            "function_call" => s
+                .child_by_field_name("name")
+                .is_some_and(|n| text(n, self.source) == "hl.bind"),
+            _ => false,
+        });
+        let count = if (step > 0 && start <= end) || (step < 0 && start >= end) {
+            (end - start) / step + 1
+        } else {
+            0
+        };
+        if !simple || count > 64 {
+            return Ok(false);
+        }
+        let name = text(name, self.source).to_string();
+        let outer = self.env.clone();
+        for i in 0..count {
+            self.env.insert(name.clone(), Expr::Int(start + i * step));
+            for statement in &statements {
+                self.statement(*statement)?;
+            }
+            self.env.clone_from(&outer);
+            if !self.api_available {
+                break;
+            }
+        }
+        Ok(true)
+    }
     fn binding(&mut self, node: Node<'_>) -> Result<(), String> {
         let parsed = (|| -> Result<crate::binding::Bind, String> {
             let args = node
@@ -1689,6 +1781,26 @@ impl Projection<'_> {
                     .find(|n| n.kind() == "expression_list")
                     .map(named)
                     .unwrap_or_default();
+                // `local rule = hl.window_rule({...})` (as in Hyprland's stock example)
+                // declares exactly what the bare call does; the handle only offers
+                // methods on that declaration, so later API calls stay resolved.
+                if let [value] = values[..] {
+                    let api = value
+                        .child_by_field_name("name")
+                        .map(|n| text(n, self.source));
+                    if self.api_available
+                        && value.kind() == "function_call"
+                        && api.is_some_and(|api| DECLARATION_HANDLES.contains(&api))
+                        && named(vars).len() == 1
+                    {
+                        let name = text(named(vars)[0], self.source).to_string();
+                        if !["hl", "_ENV", "_G"].contains(&name.as_str()) {
+                            self.statement(value)?;
+                            self.env.remove(&name);
+                            return Ok(());
+                        }
+                    }
+                }
                 let evaluated: Vec<_> = values
                     .iter()
                     .map(|n| {
@@ -1797,6 +1909,7 @@ impl Projection<'_> {
                     self.api_available = false;
                 }
             }
+            "for_statement" if self.api_available && self.unroll_binds(node)? => {}
             _ => {
                 self.report.opaque_effects = true;
                 self.api_available = false;
@@ -1977,6 +2090,64 @@ impl LuaDocument {
 mod tests {
     use super::*;
     use crate::catalogue;
+    #[test]
+    fn stock_example_handles_and_workspace_loop_keep_later_calls_resolved() {
+        // Shapes from Hyprland's stock example/hyprland.lua.
+        let source = r#"local mainMod = "SUPER"
+local closeWindowBind = hl.bind(mainMod .. " + C", hl.dsp.window.close())
+for i = 1, 10 do
+    local key = i % 10 -- 10 maps to key 0
+    hl.bind(mainMod .. " + " .. key, hl.dsp.focus({ workspace = i }))
+end
+for i = 3, 1, -1 do hl.bind(mainMod .. " + F" .. i, hl.dsp.window.close()) end
+hl.config({general={border_size=3}})"#;
+        let report = parse(source, BASELINE, &catalogue()).unwrap();
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert!(!report.opaque_effects);
+        assert_eq!(report.bindings.binds.len(), 14);
+        let chords: Vec<_> = report
+            .bindings
+            .binds
+            .iter()
+            .map(|b| format!("{:?}", b.chord))
+            .collect();
+        assert!(
+            chords[10].contains('0') && !chords[10].contains("10"),
+            "{}",
+            chords[10]
+        );
+        assert_eq!(report.draft.values["general:border_size"], Value::Int(3));
+        // Unbounded, dynamic or non-bind loop bodies stay opaque.
+        for opaque in [
+            "for i = 1, 100 do hl.bind('SUPER + A', hl.dsp.window.close()) end",
+            "for i = 1, n do hl.bind('SUPER + A', hl.dsp.window.close()) end",
+            "for i = 1, 2 do hl.config({general={border_size=i}}) end",
+        ] {
+            assert!(
+                parse(opaque, BASELINE, &catalogue())
+                    .unwrap()
+                    .opaque_effects,
+                "{opaque}"
+            );
+        }
+        assert_eq!(
+            evaluate_text("-7 % 3"),
+            Some(2),
+            "Lua's integer modulo takes the divisor's sign"
+        );
+    }
+    fn evaluate_text(expr: &str) -> Option<i64> {
+        let report = parse(
+            &format!("local v = {expr}\nhl.config({{general={{border_size=v}}}})"),
+            BASELINE,
+            &catalogue(),
+        )
+        .ok()?;
+        match report.draft.values.get("general:border_size")? {
+            Value::Int(v) => Some(*v),
+            _ => None,
+        }
+    }
     #[test]
     fn integer_colors_are_argb_like_hyprlands_parser() {
         // Hyprland's stock example writes `color = 0xee1a1a1a`.
