@@ -47,7 +47,7 @@ pub fn context(id: &str) -> String {
     for part in &parts[1..parts.len().saturating_sub(1)] {
         words.push(title_words(part));
     }
-    words.join(" · ")
+    words.join(" › ")
 }
 pub fn value_text(value: &Value) -> String {
     match value {
@@ -246,9 +246,9 @@ pub fn bind_feedback(
         }
         if let Some(scope) = scope.upgrade() {
             scope.set_text(if s.draft.version == BASELINE {
-                "Hyprland 0.56.2 · Draft Mode"
+                "Hyprland 0.56.2, draft"
             } else {
-                "Development Snapshot · Draft Mode"
+                "Development snapshot, draft"
             });
         }
     });

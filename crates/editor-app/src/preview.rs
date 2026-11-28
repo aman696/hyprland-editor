@@ -354,8 +354,9 @@ fn draw_window(cr: &Context, w: &Win, unit: f64) {
     let (dx, dy) = (w.angle.cos() * len, w.angle.sin() * len);
     let grad = cairo::LinearGradient::new(cx - dx, cy - dy, cx + dx, cy + dy);
     let mix = |a: f64, b: f64| a + (b - a) * w.active.clamp(0., 1.);
-    grad.add_color_stop_rgb(0., mix(0.35, 0.33), mix(0.37, 0.80), mix(0.42, 0.96));
-    grad.add_color_stop_rgb(1., mix(0.30, 0.62), mix(0.31, 0.45), mix(0.36, 0.98));
+    // Hyprland's stock borders: inactive #595959, active #33ccff → #00ff99.
+    grad.add_color_stop_rgb(0., mix(0.35, 0.20), mix(0.35, 0.80), mix(0.35, 1.0));
+    grad.add_color_stop_rgb(1., mix(0.35, 0.0), mix(0.35, 1.0), mix(0.35, 0.60));
     rounded(cr, r, radius);
     cr.set_source(&grad).ok();
     let _ = cr.fill();
@@ -414,20 +415,20 @@ fn draw_window(cr: &Context, w: &Win, unit: f64) {
 
 fn wallpaper(cr: &Context, m: Rect, shift: f64) {
     let g = cairo::LinearGradient::new(m.x, m.y, m.x + m.w, m.y + m.h);
-    g.add_color_stop_rgb(0., 0.07, 0.08, 0.14);
-    g.add_color_stop_rgb(0.55 + 0.1 * shift.sin(), 0.10, 0.10, 0.22);
-    g.add_color_stop_rgb(1., 0.05, 0.16, 0.20);
+    g.add_color_stop_rgb(0., 0.10, 0.11, 0.13);
+    g.add_color_stop_rgb(0.55 + 0.1 * shift.sin(), 0.13, 0.14, 0.17);
+    g.add_color_stop_rgb(1., 0.08, 0.12, 0.13);
     cr.rectangle(m.x, m.y, m.w, m.h);
     cr.set_source(&g).ok();
     let _ = cr.fill();
     // soft glow blobs
     for (fx, fy, rad, c) in [
-        (0.2, 0.8, 0.45, (0.25, 0.85, 0.95)),
-        (0.85, 0.2, 0.4, (0.62, 0.42, 0.98)),
+        (0.2, 0.85, 0.5, (0.20, 0.80, 1.0)),
+        (0.9, 0.15, 0.35, (0.0, 1.0, 0.60)),
     ] {
         let (x, y, r) = (m.x + m.w * fx, m.y + m.h * fy, m.w * rad);
         let rg = cairo::RadialGradient::new(x, y, 0., x, y, r);
-        rg.add_color_stop_rgba(0., c.0, c.1, c.2, 0.16);
+        rg.add_color_stop_rgba(0., c.0, c.1, c.2, 0.07);
         rg.add_color_stop_rgba(1., c.0, c.1, c.2, 0.);
         cr.rectangle(m.x, m.y, m.w, m.h);
         cr.set_source(&rg).ok();
@@ -457,7 +458,7 @@ fn bar(cr: &Context, m: Rect, unit: f64, rect: Rect, alpha: f64, workspace: usiz
             3. * unit,
         );
         if active {
-            cr.set_source_rgb(0.33, 0.80, 0.96);
+            cr.set_source_rgb(0.20, 0.80, 1.0);
         } else {
             cr.set_source_rgba(1., 1., 1., 0.3);
         }
@@ -957,8 +958,8 @@ pub fn draw_curve(cr: &Context, width: f64, height: f64, motion: &Motion, playhe
         (pad + f * w, y0 + (y1 - y0) * v)
     };
     let g = cairo::LinearGradient::new(pad, 0., pad + w, 0.);
-    g.add_color_stop_rgb(0., 0.33, 0.80, 0.96);
-    g.add_color_stop_rgb(1., 0.62, 0.45, 0.98);
+    g.add_color_stop_rgb(0., 0.20, 0.80, 1.0);
+    g.add_color_stop_rgb(1., 0.0, 1.0, 0.60);
     cr.set_source(&g).ok();
     cr.set_line_width(2.5);
     let (x, y) = point(0.);

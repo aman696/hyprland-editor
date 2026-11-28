@@ -1,7 +1,7 @@
 //! Animation Studio: every animation node in one place with a live, simulated preview,
 //! quick profiles and an opt-in "Live on Hyprland" mode that evals the generated
 //! animation Lua on the running compositor (reverted with a config reload).
-use super::{summary, Shared};
+use super::{summary, theme, Shared};
 use crate::preview::{self, Anim, Motion, Scenario};
 use adw::prelude::*;
 use hyprland_editor_core::{
@@ -31,7 +31,7 @@ const GROUPS: &[(&str, &[&str])] = &[
             "specialWorkspaceOut",
         ],
     ),
-    ("Layers & Panels", &["layers", "layersIn", "layersOut"]),
+    ("Panels and layers", &["layers", "layersIn", "layersOut"]),
     (
         "Fades",
         &[
@@ -491,25 +491,20 @@ fn row_summary(draft: &Draft, version: &str, leaf: &str) -> String {
     let e = &r.value;
     let mut text = if !e.enabled {
         "Off".to_string()
+    } else if let Some(spring) = e.curve.strip_prefix("spring:") {
+        format!("Spring {spring}")
     } else {
-        let timing = if e.curve.starts_with("spring:") {
-            "spring".to_string()
-        } else {
-            format!("{} ms", (e.speed * 100.).round())
-        };
-        let mut t = format!("{timing} · {}", e.curve.trim_start_matches("spring:"));
-        if !e.style.is_empty() {
-            t.push_str(&format!(" · {}", e.style));
-        }
-        t
+        format!("{} ms, {}", (e.speed * 100.).round(), e.curve)
     };
+    if e.enabled && !e.style.is_empty() {
+        text.push_str(&format!(", {}", e.style));
+    }
     if r.origin != leaf {
-        text.push_str(&format!("  ← {}", r.origin));
+        text.push_str(&format!(" (from {})", r.origin));
     }
     text
 }
 
-/// Resolved animations that drive a preview scenario for a draft.
 pub fn scenario_anims(draft: &Draft, version: &str, scenario: Scenario) -> Option<Vec<Anim>> {
     let c = curves(draft);
     let resolved = draft.resolve(version).ok()?;
@@ -564,11 +559,11 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
 
     // ---------- header ----------
     let header = adw::HeaderBar::new();
-    let title = adw::WindowTitle::new("Animation Studio", "Preview every Hyprland animation");
+    let title = adw::WindowTitle::new("Animation Studio", "");
     header.set_title_widget(Some(&title));
     let profiles = gtk::MenuButton::builder()
-        .label("Profiles")
-        .tooltip_text("Start from a ready-made animation profile")
+        .label("Presets")
+        .tooltip_text("Replace the animation draft with a preset")
         .build();
     let profile_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
     profile_box.set_margin_top(6);
@@ -607,7 +602,7 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
         .filter(|n| !n.internal)
         .map(|n| n.name)
         .collect();
-    let subtitles: Rc<RefCell<Vec<(String, gtk::Label, gtk::Image)>>> = Rc::default();
+    let subtitles: Rc<RefCell<Vec<(String, gtk::Label, gtk::Box)>>> = Rc::default();
     for (group, names) in GROUPS {
         for name in names.iter().filter(|n| known.iter().any(|k| k == *n)) {
             leaves.push((group, name));
@@ -633,9 +628,11 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
             sub.add_css_class("dim-label");
             texts.append(&t);
             texts.append(&sub);
-            let dot = gtk::Image::from_icon_name("emblem-ok-symbolic");
-            dot.add_css_class("override-dot");
-            dot.set_tooltip_text(Some("Overridden in your draft"));
+            let dot = gtk::Box::builder()
+                .valign(gtk::Align::Center)
+                .tooltip_text("Changed in your draft")
+                .build();
+            dot.add_css_class("modified-dot");
             b.append(&texts);
             b.append(&dot);
             row.set_child(Some(&b));
@@ -666,7 +663,7 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
                     .label(mine.unwrap_or_default())
                     .xalign(0.)
                     .build();
-                l.add_css_class("sidebar-heading");
+                l.add_css_class("group-heading");
                 row.set_header(Some(&l));
             } else {
                 row.set_header(None::<&gtk::Widget>);
@@ -691,7 +688,6 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
         .vexpand(true)
         .build();
     let sidebar = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    sidebar.add_css_class("studio-sidebar");
     sidebar.append(&sidebar_scroll);
     sidebar.set_size_request(250, -1);
 
@@ -726,10 +722,16 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
     });
     let scenario_label = gtk::Label::builder().xalign(0.).hexpand(true).build();
     scenario_label.add_css_class("heading");
+    let animations_on = gtk::Settings::default().is_none_or(|s| s.is_gtk_enable_animations());
+    studio.playing.set(animations_on);
     let play = gtk::ToggleButton::builder()
-        .icon_name("media-playback-pause-symbolic")
-        .tooltip_text("Pause / play")
-        .active(true)
+        .icon_name(if animations_on {
+            "media-playback-pause-symbolic"
+        } else {
+            "media-playback-start-symbolic"
+        })
+        .tooltip_text("Play or pause the preview")
+        .active(animations_on)
         .build();
     let replay = gtk::Button::builder()
         .icon_name("media-skip-backward-symbolic")
@@ -773,7 +775,8 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
         slow.connect_toggled(move |b| studio.slow.set(b.is_active()));
     }
     let stage_card = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    stage_card.add_css_class("stage-card");
+    stage_card.add_css_class("stage-pane");
+    stage_card.set_focusable(false);
     stage_card.append(&stage);
     stage_card.append(&transport);
 
@@ -809,7 +812,7 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
     speed_box.append(&speed_head);
     speed_box.append(&speed);
     let speed_hint = gtk::Label::builder()
-        .label("Speed × 100 ms · springs time themselves")
+        .label("Speed × 100 ms. Springs set their own timing.")
         .xalign(0.)
         .build();
     speed_hint.add_css_class("caption");
@@ -859,7 +862,9 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
         gtk::glib::ControlFlow::Continue
     });
     let plot_caption = gtk::Label::builder()
-        .label("Progress over time — overshoot above the top line means a bounce.")
+        .label(
+            "Progress over time. A curve above the top line overshoots, which reads as a bounce.",
+        )
         .xalign(0.)
         .wrap(true)
         .build();
@@ -910,9 +915,16 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
     paned.set_resize_end_child(false);
     paned.set_shrink_end_child(false);
     paned.set_position(760);
+    theme::pane(&sidebar, 6);
+    sidebar.set_margin_end(0);
+    theme::pane(&stage_card, 3);
+    theme::pane(&inspector_scroll, 3);
+    paned.set_margin_top(3);
+    paned.set_margin_bottom(3);
+    paned.set_margin_end(3);
     let main = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    main.set_vexpand(true);
     main.append(&sidebar);
-    main.append(&gtk::Separator::new(gtk::Orientation::Vertical));
     main.append(&paned);
     paned.set_hexpand(true);
 
@@ -976,9 +988,9 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
             override_row.set_active(own.is_some());
             if let Some((_, origin)) = &eff {
                 override_row.set_subtitle(&if own.is_some() {
-                    "Set in your draft · turn off to inherit again".to_string()
+                    "Changed in your draft. Turn off to inherit again.".to_string()
                 } else {
-                    format!("Inheriting from {origin} · any change below customizes it")
+                    format!("Inherited from {origin}. Changing anything below makes it custom.")
                 });
             }
             let editable = true;
@@ -1293,7 +1305,7 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
             *studio.draft.borrow_mut() = profile(name);
             popover.popdown();
             changed();
-            toasts.add_toast(adw::Toast::new(&format!("Loaded the {name} profile")));
+            toasts.add_toast(adw::Toast::new(&format!("Loaded the {name} preset")));
         });
         profile_box.append(&b);
     }

@@ -1,70 +1,82 @@
-//! Visual identity (dark, Hyprland-like teal → violet accent) and the home dashboard.
+//! Visual identity. The app borrows Hyprland's own vocabulary: panes are tiled windows
+//! separated by gaps on a wallpaper, with the stock inactive border (#595959) and the
+//! stock active-border gradient (#33ccff → #00ff99, 45°) on the pane holding focus.
 use adw::prelude::*;
 use std::cell::RefCell;
 
 const CSS: &str = r#"
-@define-color accent_bg_color #3fb8e0;
-@define-color accent_color #5fd0f5;
-@define-color accent_fg_color #06121a;
-@define-color hy_violet #9e73fa;
-@define-color hy_teal #54cdf5;
+@define-color wall #15171b;
+@define-color pane #1e2126;
+@define-color raised #262a30;
+@define-color ink #e6e8eb;
+@define-color muted #9aa1ab;
+@define-color hypr_cyan #33ccff;
+@define-color hypr_green #00ff99;
+@define-color hypr_inactive #595959;
 
-window.background, .studio { background-color: #11131a; }
-headerbar { background-color: #151821; box-shadow: none; border-bottom: 1px solid alpha(white, 0.06); }
-.navigation-sidebar, .studio-sidebar { background-color: #141720; }
-.navigation-sidebar > row { border-radius: 10px; margin: 1px 6px; }
-.navigation-sidebar > row:selected {
-  background-image: linear-gradient(90deg, alpha(@hy_teal, 0.22), alpha(@hy_violet, 0.16));
-}
-.sidebar-heading {
-  font-size: 0.78em; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase;
-  color: alpha(@hy_teal, 0.85); margin: 14px 14px 4px 14px;
-}
-.override-dot { color: @hy_teal; }
+@define-color window_bg_color @wall;
+@define-color window_fg_color @ink;
+@define-color view_bg_color @pane;
+@define-color sidebar_bg_color @pane;
+@define-color card_bg_color @raised;
+@define-color popover_bg_color @raised;
+@define-color dialog_bg_color @pane;
+@define-color headerbar_bg_color @pane;
+@define-color accent_bg_color #33ccff;
+@define-color accent_fg_color #04202a;
+@define-color accent_color #6fdcff;
 
-button.suggested-action, button.pill.suggested-action {
-  background-image: linear-gradient(120deg, @hy_teal, @hy_violet);
-  color: #0b0d14; font-weight: 700;
-}
-button.suggested-action:disabled { background-image: none; }
+window.background { background-color: @wall; }
 
-.card, .boxed-list, list.boxed-list { background-color: #1a1e29; border: 1px solid alpha(white, 0.05); }
+/* Panes are tiled windows. */
+.pane {
+  background-color: @pane;
+  border: 2px solid alpha(@hypr_inactive, 0.67);
+  border-radius: 10px;
+}
+.pane:focus-within {
+  border-color: transparent;
+  background-color: transparent;
+  background-image: linear-gradient(@pane, @pane),
+                    linear-gradient(45deg, @hypr_cyan, @hypr_green);
+  background-origin: border-box;
+  background-clip: padding-box, border-box;
+}
+.pane headerbar, .pane .sidebar-pane, .pane .navigation-sidebar,
+.sidebar-pane, .content-pane {
+  background-color: transparent;
+  box-shadow: none;
+}
+.pane headerbar { border-top-left-radius: 8px; border-top-right-radius: 8px; }
 
-.hero {
-  border-radius: 18px; padding: 26px 28px;
-  background-image: linear-gradient(125deg, alpha(@hy_teal, 0.20), alpha(@hy_violet, 0.22));
-  border: 1px solid alpha(white, 0.07);
-}
-.hero-title { font-size: 1.9em; font-weight: 800; }
-.section-title { font-weight: 800; font-size: 1.05em; margin-top: 6px; }
+.navigation-sidebar > row { border-radius: 6px; margin: 1px 6px; }
+.navigation-sidebar > row:selected { background-color: alpha(@hypr_cyan, 0.14); }
 
-.tile {
-  border-radius: 14px; padding: 14px 16px;
-  background-color: #1a1e29; border: 1px solid alpha(white, 0.06);
-  transition: all 160ms ease-out;
+.group-heading {
+  font-weight: 700;
+  font-size: 0.86em;
+  color: @muted;
+  margin: 14px 14px 4px 14px;
 }
-.tile:hover { background-color: #20263a; border-color: alpha(@hy_teal, 0.45); }
-.tile .tile-icon { color: @hy_teal; }
-.tile.featured {
-  background-image: linear-gradient(135deg, alpha(@hy_teal, 0.28), alpha(@hy_violet, 0.30));
-  border-color: alpha(@hy_teal, 0.5);
+.modified-dot {
+  min-width: 7px; min-height: 7px; border-radius: 7px;
+  background-color: @hypr_cyan;
+  margin: 0 6px;
 }
-.tile.featured .tile-icon { color: white; }
-.tile-title { font-weight: 700; }
-.chip {
-  border-radius: 999px; padding: 6px 14px; background-color: #1d2230;
-  border: 1px solid alpha(white, 0.06);
-}
-.chip:hover { border-color: alpha(@hy_violet, 0.6); background-color: #252b3d; }
+.numeric, .duration { font-feature-settings: "tnum"; }
 
-.stage-card { background-color: #0c0d12; }
-.stage { margin: 14px; }
-.transport { padding: 8px 16px 14px 16px; }
+.page-title { font-size: 1.6em; font-weight: 800; }
+.page-lede { color: @muted; }
+row.editor-row image.editor-icon { color: @hypr_cyan; }
+
+.stage-pane { background-color: #101216; }
+.stage-pane:focus-within { background-image: linear-gradient(#101216, #101216),
+                    linear-gradient(45deg, @hypr_cyan, @hypr_green); }
+.transport { padding: 6px 14px 12px 14px; }
 .inspector { padding: 18px; }
-.lua-view, .lua-view text { background-color: #0e1016; color: #cfe8ff; border-radius: 8px; }
 .speed-row { padding: 12px 12px 10px 12px; }
-.live-toggle { padding: 0 8px; }
-.status-bar { padding: 8px 24px; border-top: 1px solid alpha(white, 0.05); background-color: #131620; }
+.lua-view, .lua-view text { background-color: #121418; color: @ink; border-radius: 6px; }
+.status-bar { padding: 8px 18px; }
 "#;
 
 pub fn install() {
@@ -80,47 +92,59 @@ pub fn install() {
     }
 }
 
-thread_local! {
-    static CATEGORIES: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
+/// Turn a widget into a tiled pane with Hyprland-style gaps around it.
+pub fn pane(widget: &impl IsA<gtk::Widget>, gap: i32) {
+    let w = widget.upcast_ref::<gtk::Widget>();
+    w.add_css_class("pane");
+    w.set_margin_top(gap);
+    w.set_margin_bottom(gap);
+    w.set_margin_start(gap);
+    w.set_margin_end(gap);
+    w.set_overflow(gtk::Overflow::Hidden);
 }
-pub fn set_categories(names: Vec<String>) {
+
+thread_local! {
+    static CATEGORIES: RefCell<Vec<(String, usize)>> = const { RefCell::new(vec![]) };
+}
+/// Category names (in filter order) with the number of settings each holds.
+pub fn set_categories(names: Vec<(String, usize)>) {
     CATEGORIES.with(|c| *c.borrow_mut() = names);
 }
 
-const STUDIOS: &[(&str, &str, &str, &str)] = &[
+const EDITORS: &[(&str, &str, &str, &str)] = &[
     (
         "Animation Studio",
-        "Preview every animation live, pick curves and styles, try them on Hyprland",
+        "Watch every animation play, then change its curve, speed and style",
         "media-playback-start-symbolic",
         "win.animation-studio",
     ),
     (
         "Keybindings",
-        "Record shortcuts and pick dispatchers from forms",
+        "Record shortcuts and choose what they do",
         "input-keyboard-symbolic",
         "win.bindings",
     ),
     (
-        "Window Rules",
-        "Match windows and layers, then set effects",
+        "Window rules",
+        "Match windows or layers and change how they behave",
         "view-paged-symbolic",
         "win.rules",
     ),
     (
         "Workspaces",
-        "Per-workspace layouts, gaps and monitors",
+        "Layout, gaps and monitor for each workspace",
         "view-grid-symbolic",
         "win.workspaces",
     ),
     (
         "Monitors",
-        "Arrange outputs, resolution, scale and HDR",
+        "Resolution, scale, position and HDR",
         "video-display-symbolic",
         "win.monitors",
     ),
     (
-        "Input Devices",
-        "Keyboard layouts, touchpads, tablets",
+        "Input devices",
+        "Keyboard layouts, touchpads and tablets",
         "input-mouse-symbolic",
         "win.devices",
     ),
@@ -131,117 +155,72 @@ const STUDIOS: &[(&str, &str, &str, &str)] = &[
         "win.gestures",
     ),
     (
-        "Curve Editor",
-        "Fine-grained Bézier and spring declarations",
+        "Curves and declarations",
+        "Edit Bézier and spring curves by hand",
         "document-edit-symbolic",
         "win.animations",
     ),
 ];
-
-fn tile(title: &str, subtitle: &str, icon: &str, action: &str, featured: bool) -> gtk::Button {
-    let b = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    let img = gtk::Image::from_icon_name(icon);
-    img.set_pixel_size(24);
-    img.set_halign(gtk::Align::Start);
-    img.add_css_class("tile-icon");
-    let t = gtk::Label::builder().label(title).xalign(0.).build();
-    t.add_css_class("tile-title");
-    let s = gtk::Label::builder()
-        .label(subtitle)
-        .xalign(0.)
-        .wrap(true)
-        .max_width_chars(28)
-        .build();
-    s.add_css_class("caption");
-    s.add_css_class("dim-label");
-    b.append(&img);
-    b.append(&t);
-    b.append(&s);
-    let button = gtk::Button::builder()
-        .child(&b)
-        .action_name(action)
-        .tooltip_text(subtitle)
-        .build();
-    button.add_css_class("tile");
-    button.add_css_class("flat");
-    if featured {
-        button.add_css_class("featured");
-    }
-    button.update_property(&[gtk::accessible::Property::Label(title)]);
-    button
-}
 
 /// Landing page shown when no setting is selected.
 pub fn home(panel: &gtk::Box) {
     while let Some(w) = panel.first_child() {
         panel.remove(&w);
     }
-    let hero = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    hero.add_css_class("hero");
     let title = gtk::Label::builder()
-        .label("Make Hyprland yours")
+        .label("What do you want to change?")
         .xalign(0.)
         .wrap(true)
         .build();
-    title.add_css_class("hero-title");
-    let body = gtk::Label::builder()
-        .label("Every option, graphically. Pick a studio below, or search any setting on the left. Changes go into a draft — try them live, then export Lua when you’re happy.")
+    title.add_css_class("page-title");
+    let lede = gtk::Label::builder()
+        .label("Edits collect in a draft. Try the draft on your running Hyprland whenever you like; your config files stay as they are until you export.")
         .xalign(0.)
         .wrap(true)
+        .max_width_chars(72)
         .build();
-    body.add_css_class("dim-label");
-    let cta = gtk::Button::builder()
-        .label("Open Animation Studio")
-        .action_name("win.animation-studio")
-        .halign(gtk::Align::Start)
-        .margin_top(8)
-        .build();
-    cta.add_css_class("pill");
-    cta.add_css_class("suggested-action");
-    hero.append(&title);
-    hero.append(&body);
-    hero.append(&cta);
-    panel.append(&hero);
+    lede.add_css_class("page-lede");
+    panel.append(&title);
+    panel.append(&lede);
 
-    let studios = gtk::Label::builder().label("Studios").xalign(0.).build();
-    studios.add_css_class("section-title");
-    panel.append(&studios);
-    let grid = gtk::FlowBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .homogeneous(true)
-        .min_children_per_line(1)
-        .max_children_per_line(3)
-        .column_spacing(10)
-        .row_spacing(10)
+    let editors = adw::PreferencesGroup::builder()
+        .title("Open an editor")
         .build();
-    for (i, (t, s, icon, action)) in STUDIOS.iter().enumerate() {
-        grid.append(&tile(t, s, icon, action, i == 0));
+    for (name, subtitle, icon, action) in EDITORS {
+        let row = adw::ActionRow::builder()
+            .title(*name)
+            .subtitle(*subtitle)
+            .activatable(true)
+            .action_name(*action)
+            .build();
+        row.add_css_class("editor-row");
+        let img = gtk::Image::from_icon_name(icon);
+        img.add_css_class("editor-icon");
+        row.add_prefix(&img);
+        row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+        editors.add(&row);
     }
-    panel.append(&grid);
+    panel.append(&editors);
 
-    let cats = gtk::Label::builder()
-        .label("Browse settings")
-        .xalign(0.)
-        .build();
-    cats.add_css_class("section-title");
-    panel.append(&cats);
-    let chips = gtk::FlowBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .column_spacing(6)
-        .row_spacing(6)
-        .max_children_per_line(8)
+    let browse = adw::PreferencesGroup::builder()
+        .title("Browse settings")
+        .description("Every option Hyprland has, grouped the way its config is.")
         .build();
     CATEGORIES.with(|c| {
-        for (i, name) in c.borrow().iter().enumerate() {
-            let b = gtk::Button::builder()
-                .label(name)
+        for (i, (name, count)) in c.borrow().iter().enumerate() {
+            let row = adw::ActionRow::builder()
+                .title(name)
+                .activatable(true)
                 .action_name("win.category")
                 .action_target(&((i as u32 + 1).to_variant()))
                 .build();
-            b.add_css_class("chip");
-            b.add_css_class("flat");
-            chips.append(&b);
+            let n = gtk::Label::new(Some(&count.to_string()));
+            n.add_css_class("dim-label");
+            n.add_css_class("numeric");
+            row.add_suffix(&n);
+            row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+            browse.add(&row);
         }
     });
-    panel.append(&chips);
+    panel.append(&browse);
 }

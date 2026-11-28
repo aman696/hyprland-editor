@@ -406,7 +406,7 @@ fn label(text: &str) -> gtk::Label {
 fn summary(state: &Shared, status: &gtk::Label) {
     let s = state.borrow();
     status.set_text(&format!(
-        "{} {} in draft{}{}{}{}{}{}{} · {}",
+        "{} {} in draft{}{}{}{}{}{}{}. {}",
         s.draft.values.len(),
         if s.draft.values.len() == 1 {
             "setting"
@@ -416,38 +416,38 @@ fn summary(state: &Shared, status: &gtk::Label) {
         s.monitors
             .get(&s.draft.version)
             .filter(|m| !m.is_empty())
-            .map_or(String::new(), |m| format!(" · {} monitor rules", m.len())),
+            .map_or(String::new(), |m| format!(", {} monitor rules", m.len())),
         s.devices
             .get(&s.draft.version)
             .filter(|d| !d.is_empty())
-            .map_or(String::new(), |d| format!(" · {} device rules", d.len())),
+            .map_or(String::new(), |d| format!(", {} device rules", d.len())),
         s.bindings
             .get(&s.draft.version)
             .filter(|b| !b.is_empty())
-            .map_or(String::new(), |b| format!(" · {} bindings", b.binds.len())),
+            .map_or(String::new(), |b| format!(", {} bindings", b.binds.len())),
         s.workspace_rules
             .get(&s.draft.version)
             .filter(|r| !r.is_empty())
-            .map_or(String::new(), |r| format!(" · {} workspace rules", r.len())),
+            .map_or(String::new(), |r| format!(", {} workspace rules", r.len())),
         s.rules
             .get(&s.draft.version)
             .filter(|r| !r.is_empty())
             .map_or(String::new(), |r| format!(
-                " · {} window/layer declarations",
+                ", {} window/layer declarations",
                 r.len()
             )),
         s.animations
             .get(&s.draft.version)
             .filter(|a| !a.is_empty())
             .map_or(String::new(), |a| format!(
-                " · {} animation declarations",
+                ", {} animation declarations",
                 a.declarations.len()
             )),
         s.gestures
             .get(&s.draft.version)
             .filter(|g| !g.is_empty())
             .map_or(String::new(), |g| format!(
-                " · {} gesture declarations",
+                ", {} gesture declarations",
                 g.declarations.len()
             )),
         if s.dirty_version(&s.draft.version) {
@@ -766,7 +766,23 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     categories.dedup();
     let mut names = vec!["All Settings".into()];
     names.extend(categories.iter().map(|c| presentation::category_name(c)));
-    theme::set_categories(names[1..].to_vec());
+    {
+        let st = state.borrow();
+        let version = st.draft.version.clone();
+        theme::set_categories(
+            categories
+                .iter()
+                .map(|c| {
+                    let count = st
+                        .catalogue
+                        .iter()
+                        .filter(|s| s.version == version && s.id.split(':').next() == Some(c))
+                        .count();
+                    (presentation::category_name(c), count)
+                })
+                .collect(),
+        );
+    }
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let category = gtk::DropDown::from_strings(&refs);
     category.set_widget_name("category-filter");
@@ -848,7 +864,7 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     });
     sidebar_box.append(&list_scroll);
     let scope = gtk::Label::builder()
-        .label("Hyprland 0.56.2 · Draft Mode")
+        .label("Hyprland 0.56.2, draft")
         .margin_top(12)
         .margin_bottom(12)
         .margin_start(12)
@@ -889,11 +905,11 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     status.add_css_class("caption");
     status.add_css_class("dim-label");
     status.add_css_class("status-bar");
-    status.set_margin_start(0);
-    status.set_margin_end(0);
-    status.set_margin_top(0);
-    status.set_margin_bottom(0);
     content.append(&status);
+    theme::pane(&sidebar_box, 6);
+    sidebar_box.set_margin_end(3);
+    theme::pane(&content, 6);
+    content.set_margin_start(3);
     let sidebar_page = adw::NavigationPage::new(&sidebar_box, "Hyprland Editor");
     let content_page = adw::NavigationPage::new(&content, "Settings");
     let split = adw::NavigationSplitView::builder()

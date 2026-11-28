@@ -13,7 +13,7 @@ A native GTK4/libadwaita editor that makes Hyprland's configuration graphical: e
 - All public animation nodes (windows, workspaces, special workspace, layers, every fade, borders/angles, zoom, monitor hot-plug) in one list, grouped. Each row shows its effective duration, curve and style, and which parent it inherits from.
 - A built-in **simulated preview** plays each node on a mock desktop: windows opening/closing (`slide`, `popin N%`, `gnomed`), tiled windows swapping, workspace switches (`slide`, `slidevert`, `fade`, `slidefade N%`), the special workspace, bars sliding in, focus/border/dim transitions, rotating gradient borders, popups, DPMS and zoom. Includes pause, replay and ¼× slow motion, plus a live curve plot with a playhead.
 - Pick curves from your own definitions or from presets (easeOutQuint, overshot, easeOutBack, snappy, springs…). Pick a preset and its `hl.curve` declaration is added for you.
-- **Profiles** (Smooth, Snappy, Bouncy, Slide, Off) give you a whole-tree starting point.
+- **Presets** (Smooth, Snappy, Bouncy, Slide, Off) give you a whole-tree starting point.
 - **Live on Hyprland**: when this is on, every change is sent to your running compositor via `eval`, debounced. The ↶ button runs `reload` to restore your on-disk config. Generated Lua is shown under *Generated Lua*.
 - The preview approximates Hyprland's renderer. Use Live mode for the real thing.
 
@@ -115,3 +115,7 @@ The setting list uses GTK's recycled list items; only the selected setting build
 ## Provenance and license
 
 [Catalogue provenance](data/provenance.json) pins the audited Hyprland and wiki commits. `audited-main` is not automatically the latest version. Generated metadata records link each setting to its source. [Third-party notices](THIRD_PARTY_NOTICES.md) explain the distinction between source-derived facts and executable dependencies. Original project code is MIT licensed. Contributions should preserve upstream provenance and never treat the audit catalogue as runtime-certified.
+
+## UI review in CI
+
+Every push runs a `ui-review` job. It builds the app, drives the real windows headlessly (`hyprland-editor --ui-tour <dir>`), and renders every animation preview scenario for the default, Smooth and Bouncy presets (`--preview-frames <dir>`). Screenshots, GIFs and contact sheets are uploaded as the **ui-review** artifact. Run it locally with `xvfb-run -a scripts/ui_review.sh target/release/hyprland-editor ui-review`.
