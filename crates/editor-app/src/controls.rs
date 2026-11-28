@@ -277,3 +277,33 @@ pub(super) fn form(
         _ => Box::new(|| Err("No editor for this type".into())),
     }
 }
+
+/// Closing an editor first flushes its form. If the form is invalid, ask
+/// before discarding instead of losing the edit silently.
+pub(super) fn confirm_discard_on_close(
+    win: &adw::Window,
+    flush: impl Fn() -> Result<(), String> + 'static,
+) {
+    win.connect_close_request(move |win| match flush() {
+        Ok(()) => gtk::glib::Propagation::Proceed,
+        Err(e) => {
+            let dialog =
+                adw::MessageDialog::new(Some(win), Some("Discard invalid form changes?"), Some(&e));
+            dialog.add_response("keep", "Keep Editing");
+            dialog.add_response("discard", "Discard Form Changes");
+            dialog.set_default_response(Some("keep"));
+            dialog.set_close_response("keep");
+            dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+            let weak = win.downgrade();
+            dialog.connect_response(None, move |_, response| {
+                if response == "discard" {
+                    if let Some(win) = weak.upgrade() {
+                        win.destroy();
+                    }
+                }
+            });
+            dialog.present();
+            gtk::glib::Propagation::Stop
+        }
+    });
+}

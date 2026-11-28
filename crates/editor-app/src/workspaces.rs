@@ -551,27 +551,9 @@ pub(super) fn show(
             }
         }
     });
-    let flush_c = flush.clone();
-    win.connect_close_request(move |win| match flush_c() {
-        Ok(()) => gtk::glib::Propagation::Proceed,
-        Err(e) => {
-            let dialog =
-                adw::MessageDialog::new(Some(win), Some("Discard invalid form changes?"), Some(&e));
-            dialog.add_response("keep", "Keep Editing");
-            dialog.add_response("discard", "Discard Form Changes");
-            dialog.set_default_response(Some("keep"));
-            dialog.set_close_response("keep");
-            let weak = win.downgrade();
-            dialog.connect_response(None, move |_, response| {
-                if response == "discard" {
-                    if let Some(win) = weak.upgrade() {
-                        win.destroy();
-                    }
-                }
-            });
-            dialog.present();
-            gtk::glib::Propagation::Stop
-        }
+    super::controls::confirm_discard_on_close(&win, {
+        let flush = flush.clone();
+        move || flush()
     });
     refresh();
     gtk::prelude::GtkWindowExt::set_focus(&win, Some(&pick));
