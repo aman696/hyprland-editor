@@ -20,6 +20,8 @@
       "Bash(git commit:*)",
       "Bash(git fetch:*)",
       "Bash(git push origin claude/friendly-dirac-wbty95:*)",
+      "Bash(git push origin HEAD:main:*)",
+      "Bash(git push origin --delete codex/:*)",
       "Bash(cargo build:*)",
       "Bash(cargo test:*)",
       "Bash(cargo clippy:*)",
