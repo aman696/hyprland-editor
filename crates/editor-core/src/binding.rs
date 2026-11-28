@@ -254,7 +254,7 @@ impl Bind {
         let mut opts = self
             .flags
             .iter()
-            .map(|f| format!("[ {} ] = true", quote_lua(f)))
+            .map(|f| format!("{} = true", crate::lua_key(f)))
             .collect::<Vec<_>>();
         if let Some(d) = &self.description {
             opts.push(format!(
@@ -278,12 +278,16 @@ impl Bind {
                     .join(", ")
             ));
         }
+        let opts = if opts.is_empty() {
+            String::new()
+        } else {
+            format!(", {{ {} }}", opts.join(", "))
+        };
         if self.actions.len() == 1 && self.actions[0].at_load {
             return Ok(format!(
-                "hl.bind({}, {}, {{ {} }})\n",
+                "hl.bind({}, {}{opts})\n",
                 quote_lua(&self.chord.text()),
                 self.actions[0].export_lua(version)?,
-                opts.join(", ")
             ));
         }
         let mut before = String::new();
@@ -298,10 +302,9 @@ impl Bind {
             }
         }
         let bind = format!(
-            "hl.bind({}, function() {} end, {{ {} }})\n",
+            "hl.bind({}, function() {} end{opts})\n",
             quote_lua(&self.chord.text()),
             body.join("; "),
-            opts.join(", ")
         );
         if before.is_empty() {
             Ok(bind)

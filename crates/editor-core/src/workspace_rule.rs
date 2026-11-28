@@ -117,7 +117,7 @@ impl Rule {
             text.push_str(&format!(", enabled = {enabled}"));
         }
         for (key, value) in &self.fields {
-            text.push_str(&format!(", [ {} ] = {}", quote_lua(key), value.lua()));
+            text.push_str(&format!(", {} = {}", crate::lua_key(key), value.lua()));
         }
         if !self.layout_options.is_empty() {
             text.push_str(", layout_opts = { ");
@@ -125,7 +125,7 @@ impl Rule {
                 if i > 0 {
                     text.push_str(", ");
                 }
-                text.push_str(&format!("[ {} ] = {}", quote_lua(key), value.lua()));
+                text.push_str(&format!("{} = {}", crate::lua_key(key), value.lua()));
             }
             text.push_str(" }");
         }

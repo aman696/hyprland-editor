@@ -198,6 +198,25 @@ pub fn parse_color(text: &str) -> Result<u32, String> {
     u32::from_str_radix(hex, 16).map_err(|_| "Invalid color".into())
 }
 
+/// A table key as Lua source: a bare name when it is a valid identifier,
+/// otherwise a bracketed string.
+fn lua_key(key: &str) -> String {
+    const KEYWORDS: [&str; 22] = [
+        "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if",
+        "in", "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
+    ];
+    let mut chars = key.chars();
+    let identifier = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if identifier && !KEYWORDS.contains(&key) {
+        key.to_string()
+    } else {
+        format!("[ {} ]", quote_lua(key))
+    }
+}
+
 fn quote_lua(text: &str) -> String {
     // Fixed-width decimal escapes prevent following digits joining an escape.
     let mut out = String::from("\"");

@@ -1,5 +1,5 @@
 //! Non-executing dispatcher constructor descriptions and argument values.
-use crate::{quote_lua, Value};
+use crate::Value;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 #[derive(Clone, Debug, Deserialize)]
@@ -190,7 +190,7 @@ impl Action {
                 "{{ {} }}",
                 self.fields
                     .iter()
-                    .map(|(k, v)| format!("[ {} ] = {}", quote_lua(k), v.lua()))
+                    .map(|(k, v)| format!("{} = {}", crate::lua_key(k), v.lua()))
                     .collect::<Vec<_>>()
                     .join(", ")
             ),

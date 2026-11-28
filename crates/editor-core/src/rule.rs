@@ -298,7 +298,7 @@ impl Rule {
                 "match = {{ {} }}",
                 self.predicates
                     .iter()
-                    .map(|p| format!("[ {} ] = {}", quote_lua(&p.property), p.value.lua()))
+                    .map(|p| format!("{} = {}", crate::lua_key(&p.property), p.value.lua()))
                     .collect::<Vec<_>>()
                     .join(", ")
             ));
@@ -306,7 +306,7 @@ impl Rule {
         fields.extend(
             self.effects
                 .iter()
-                .map(|e| format!("[ {} ] = {}", quote_lua(&e.key), e.value.lua())),
+                .map(|e| format!("{} = {}", crate::lua_key(&e.key), e.value.lua())),
         );
         Ok(format!(
             "hl.{}({{ {} }})\n",

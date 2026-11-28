@@ -640,7 +640,7 @@ mod loop_tests {
         let copy = prepare(&workspace(source, &target, BASELINE), &catalogue()).unwrap();
         assert!(!copy.contains("for i"), "{copy}");
         assert!(
-            copy.contains("hl.bind(\"SUPER + 3\", hl.dsp.focus({ [ \"workspace\" ] = 3 }), {  })\n-- keep me\n"),
+            copy.contains("hl.bind(\"SUPER + 3\", hl.dsp.focus({ workspace = 3 }))\n-- keep me\n"),
             "{copy}"
         );
         assert!(
