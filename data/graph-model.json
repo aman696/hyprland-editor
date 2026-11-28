@@ -18,7 +18,7 @@
     "crates/editor-core/src/binding.rs": "7e035356d005498ab36d0775bd74026c15077da19944d407e6d05014c23b547d",
     "crates/editor-core/src/device.rs": "fceb17ee1aa336a8bf32fa3c8bdcd36ff3aa9cd8957e8e47bcf8e6a628ec46dd",
     "crates/editor-core/src/gesture.rs": "663b99d6d24230629bfbb9141440a7c98f7cc82a26df96b12866ae0858ffb859",
-    "crates/editor-core/src/import.rs": "c4eb8efbc6d68c79036b45e07f841bca6a068b1deb5ff1b4e94036010819a2c2",
+    "crates/editor-core/src/import.rs": "819ee0681b3ec93e518e2b93c527c20e1646ac0c760d6cfa831ac3792da671e3",
     "crates/editor-core/src/legacy.rs": "1460d554e668075e4bbbf8238d5a2603c811eee9bc282f4dac1133bf955d6589",
     "crates/editor-core/src/legacy_animation.rs": "8d1bdb8edfee4351c1273b37e0b4adf5693b7e5a54e19dc27e11c4cb24531cb5",
     "crates/editor-core/src/legacy_binding/fields.rs": "7b7349723a27d47b0bde220cce9ade773278a89498f95c69bfef7351ade69971",

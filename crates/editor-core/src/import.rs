@@ -59,9 +59,17 @@ pub(crate) fn literal(s: &Setting, raw: &str) -> Option<Value> {
         return None;
     }
     match s.kind.as_str() {
+        // hyprlang's configStringToInt matches these words as prefixes, so the
+        // stock example's `enabled = yes, please :)` is true.
         "Bool" => match raw {
-            "true" | "yes" | "on" | "1" => Some(Value::Bool(true)),
-            "false" | "no" | "off" | "0" => Some(Value::Bool(false)),
+            _ if ["true", "on", "yes"].iter().any(|p| raw.starts_with(p)) => {
+                Some(Value::Bool(true))
+            }
+            _ if ["false", "off", "no"].iter().any(|p| raw.starts_with(p)) => {
+                Some(Value::Bool(false))
+            }
+            "1" => Some(Value::Bool(true)),
+            "0" => Some(Value::Bool(false)),
             _ => None,
         },
         "Int" => raw.parse().ok().map(Value::Int),
@@ -205,6 +213,17 @@ mod tests {
         .unwrap();
         assert_eq!(r.draft.values["general:border_size"], Value::Int(4));
         assert_eq!(r.skipped, vec![1, 2, 3, 4]);
+    }
+    #[test]
+    fn booleans_match_hyprlang_prefixes() {
+        let r = legacy(
+            "animations {\n enabled = yes, please :)\n}\ngeneral {\n allow_tearing = nope\n resize_on_border = 2\n}\n",
+            &crate::catalogue(),
+        )
+        .unwrap();
+        assert_eq!(r.draft.values["animations:enabled"], Value::Bool(true));
+        assert_eq!(r.draft.values["general:allow_tearing"], Value::Bool(false));
+        assert!(!r.draft.values.contains_key("general:resize_on_border"));
     }
     #[test]
     fn hyprlang_comments_and_three_value_gaps() {
