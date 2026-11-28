@@ -142,7 +142,7 @@ const REVIEW_FIXES_MODEL: &str =
 const NUMBER_COLORS_FROM: &str = "52ef737e3412c313825ffa5af2dd320bfc591571708ed7de062739f760e04edc";
 const NUMBER_COLORS_MODEL: &str =
     include_str!("../../../data/migrations/graph-model-before-lua-number-colors.json");
-const TO: &str = "00e023e3c67fd5dc6284a75685bbe13a608eb2908dc97b1f5f49d772b4a1e517";
+const TO: &str = "4c5c604bf248537905a33c45a41af9727ce6778bc18e2309db1eb9369f6bea97";
 const OLD: &str = include_str!("../../../data/migrations/graph-model-before-projection.json");
 const FROM_PROJECTION: &str = "046fb098cb5c1f38d6922f37274cfcba56818ec35c68dbcd5d78fc1e5e4d7371";
 const PROJECTION: &str = include_str!("../../../data/migrations/graph-model-projection.json");
@@ -2084,7 +2084,8 @@ fn before_number_colors_transition(from: &str) -> Result<(), String> {
     Ok(())
 }
 /// Stock-example Lua support: number colors, declaration handles in locals,
-/// small bind loops, `%` and integer concatenation; hyprlang boolean prefixes.
+/// small bind loops, `%` and integer concatenation; hyprlang boolean prefixes
+/// and whole-line `#` comments.
 fn transition(from: &str) -> Result<(), String> {
     if lua::source_hash(NUMBER_COLORS_MODEL) != NUMBER_COLORS_FROM
         || lua::source_hash(CURRENT) != TO

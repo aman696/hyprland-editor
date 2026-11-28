@@ -319,13 +319,26 @@ fn read_import_for_review(
     };
     match path.extension().and_then(|s|s.to_str()) {
         Some("json")=>Draft::from_json(&captured.content,&catalogue).map(|draft|Imported{migration:None,graph:None,draft,source:None,legacy:None,legacy_include_files:None,origin:None,monitors:vec![],devices:vec![],bindings:Default::default(),workspace_rules:vec![],rules:vec![],animations:Default::default(),gestures:Default::default(),session:Default::default(),message:"Validated value-only draft loaded".into(),saved_json:true}),
-        Some("conf")=>super::legacy_source::Document::new(captured.content,&catalogue).map(|doc|Imported{migration:None,graph:None,message:format!("Retained {} scalar overrides, {} session entries and {} monitor declarations and {} binding operations and {} workspace declarations and {} animation declarations and {} gestures and {} devices; {} lines unresolved; {} repeated keys. Known local shortcut values are projected; includes and other variable uses remain unresolved. Review Source Copy includes supported scalar, session, monitor, workspace, animation, gesture, device, rule and binding edits.",doc.report.draft.values.len(),doc.session.draft.entries.len(),doc.monitors.rules.len(),doc.bindings.draft.entries.len(),doc.workspaces.rules.len(),doc.animations.draft.declarations.len(),doc.gestures.draft.declarations.len(),doc.devices.devices.len(),doc.report.skipped.len(),doc.report.duplicate_keys.len()),draft:doc.report.draft.clone(),session:doc.session.draft.clone(),monitors:doc.monitors.rules.clone(),source:None,origin:Some(captured.identity),devices:doc.devices.devices.clone(),bindings:hyprland_editor_core::binding::Draft{legacy:Some(doc.bindings.draft.clone()),..Default::default()},workspace_rules:doc.workspaces.rules.clone(),rules:doc.rules.rules.clone(),animations:doc.animations.draft.clone(),gestures:doc.gestures.draft.clone(),saved_json:false,legacy:Some(doc),legacy_include_files:None}),
+        Some("conf")=>super::legacy_source::Document::new(captured.content,&catalogue).map(|doc|Imported{migration:None,graph:None,message:format!("Retained {}; {}. Known local shortcut values are projected; includes and other variable uses remain unresolved. Review Source Copy includes supported scalar, session, monitor, workspace, animation, gesture, device, rule and binding edits.",counted(&[(doc.report.draft.values.len(),"setting","settings"),(doc.bindings.draft.entries.len(),"bind","binds"),(doc.animations.draft.declarations.len(),"animation","animations"),(doc.rules.rules.len()+doc.workspaces.rules.len(),"rule","rules"),(doc.monitors.rules.len(),"monitor","monitors"),(doc.devices.devices.len(),"device","devices"),(doc.gestures.draft.declarations.len(),"gesture","gestures"),(doc.session.draft.entries.len(),"session entry","session entries")]),counted(&[(doc.report.skipped.len(),"line unresolved","lines unresolved"),(doc.report.duplicate_keys.len(),"repeated key","repeated keys")]).replace("nothing","no lines unresolved")),draft:doc.report.draft.clone(),session:doc.session.draft.clone(),monitors:doc.monitors.rules.clone(),source:None,origin:Some(captured.identity),devices:doc.devices.devices.clone(),bindings:hyprland_editor_core::binding::Draft{legacy:Some(doc.bindings.draft.clone()),..Default::default()},workspace_rules:doc.workspaces.rules.clone(),rules:doc.rules.rules.clone(),animations:doc.animations.draft.clone(),gestures:doc.gestures.draft.clone(),saved_json:false,legacy:Some(doc),legacy_include_files:None}),
         Some("lua")=>{
             let doc=parse_source(captured.content,version,&catalogue)?;
-            let mut message=format!("Imported {} scalar declarations, {} monitor rules and {} device rules; {} diagnostics. Effective values are not inferred by executing Lua.",doc.report.draft.values.len(),doc.report.monitors.len(),doc.report.devices.len(),doc.report.diagnostics.len());
+            let r=&doc.report;let mut message=format!("Imported {}; {}. Effective values are not inferred by executing Lua.",counted(&[(r.draft.values.len(),"setting","settings"),(r.bindings.binds.len(),"bind","binds"),(r.animations.declarations.len(),"animation","animations"),(r.rules.len()+r.workspace_rules.len(),"rule","rules"),(r.monitors.len(),"monitor","monitors"),(r.devices.len(),"device","devices"),(r.gestures.declarations.len(),"gesture","gestures"),(r.session.entries.len(),"session entry","session entries")]),counted(&[(r.diagnostics.len(),"diagnostic","diagnostics")]).replace("nothing","no diagnostics"));
             if doc.report.opaque_effects{message.push_str(" Opaque code remains in the source; this is a partial projection.");}
             Ok(Imported{migration:None,graph:None,draft:doc.report.draft.clone(),monitors:doc.report.monitors.clone(),devices:doc.report.devices.clone(),bindings:doc.report.bindings.clone(),workspace_rules:doc.report.workspace_rules.clone(),rules:doc.report.rules.clone(),animations:doc.report.animations.clone(),gestures:doc.report.gestures.clone(),session:doc.report.session.clone(),source:Some(doc),legacy:None,legacy_include_files:None,origin:Some(captured.identity),message,saved_json:false})
         },_=>Err("Select saved .hye workspace, draft JSON, legacy .conf or Lua .lua source".into()),
+    }
+}
+/// "34 settings, 46 binds and 1 monitor", leaving out zero counts.
+fn counted(parts: &[(usize, &str, &str)]) -> String {
+    let parts: Vec<String> = parts
+        .iter()
+        .filter(|(n, _, _)| *n > 0)
+        .map(|(n, one, many)| format!("{n} {}", if *n == 1 { one } else { many }))
+        .collect();
+    match parts.as_slice() {
+        [] => "nothing".into(),
+        [only] => only.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 pub(super) fn parse_source(
@@ -1388,6 +1401,129 @@ pub(super) fn test_legacy_persistence(window: &adw::ApplicationWindow) {
     apply_import(imported, &state, &status, &version, &selection, &panel);
     assert!(state.borrow().legacy_sources.is_empty());
     assert!(state.borrow().source_origins.is_empty());
+}
+
+/// Hyprland's own stock configs through the real import, save, reopen and copy paths.
+#[cfg(test)]
+pub(super) fn test_stock_configs(window: &adw::ApplicationWindow) {
+    use hyprland_editor_core::Value;
+    const STOCK: [(&str, &str, &str); 2] = [
+        (
+            "hyprland.lua",
+            include_str!("../../editor-core/tests/fixtures/stock/hyprland-0.55.4.lua"),
+            "Review edited Lua source copy",
+        ),
+        (
+            "hyprland.conf",
+            include_str!("../../editor-core/tests/fixtures/stock/hyprland-0.52.2.conf"),
+            "Review edited legacy source copy",
+        ),
+    ];
+    let catalogue = hyprland_editor_core::catalogue();
+    let settle_until = |done: &dyn Fn() -> bool| {
+        let context = gtk::glib::MainContext::default();
+        let start = std::time::Instant::now();
+        while !done() {
+            while context.pending() {
+                context.iteration(false);
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "Stock workflow did not finish"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    for (name, source, title) in STOCK {
+        let root = super::test_support::TempDir::new("stock");
+        let original = root.path().join(name);
+        std::fs::write(&original, source).unwrap();
+        let imported = read_import(original, catalogue.clone(), BASELINE.into())
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        if let Some(legacy) = &imported.legacy {
+            // togglesplit, dwindle:pseudotile and two pre-0.53 window rules.
+            assert_eq!(legacy.report.skipped, [169, 232, 301, 304]);
+        }
+        let state = super::initial_state();
+        let status = gtk::Label::new(None);
+        let version = gtk::DropDown::from_strings(&[BASELINE, "audited-main"]);
+        let selection = gtk::SingleSelection::new(Some(gtk::StringList::new(&[])));
+        let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        apply_import(imported, &state, &status, &version, &selection, &panel);
+        let counts = |s: &super::State| {
+            (
+                s.draft.values.len(),
+                s.bindings[BASELINE].binds.len()
+                    + s.bindings[BASELINE]
+                        .legacy
+                        .as_ref()
+                        .map_or(0, |l| l.entries.len()),
+                s.animations[BASELINE].declarations.len(),
+            )
+        };
+        let before = counts(&state.borrow());
+        let expected = if name.ends_with(".lua") {
+            (34, 46, 23)
+        } else {
+            (33, 47, 22)
+        };
+        assert_eq!(before, expected, "{name}: {}", status.text());
+        let summary = if name.ends_with(".lua") {
+            "Imported 34 settings, 46 binds, 23 animations, 3 rules, 1 monitor, 1 device, 1 gesture and 2 session entries; 2 diagnostics."
+        } else {
+            "Retained 33 settings, 47 binds, 22 animations, 1 monitor, 1 device, 1 gesture and 2 session entries; 4 lines unresolved."
+        };
+        assert!(status.text().starts_with(summary), "{}", status.text());
+        {
+            let mut s = state.borrow_mut();
+            s.remember("general:border_size").unwrap();
+            s.draft
+                .values
+                .insert("general:border_size".into(), Value::Int(6));
+        }
+        assert!(state.borrow().dirty());
+        let save = gtk::Button::new();
+        connect_save_at(&save, window, &state, &status, Some(root.path().into()));
+        save.emit_clicked();
+        settle_until(&|| save.is_sensitive());
+        assert!(!state.borrow().dirty(), "{name}: {}", status.text());
+        let saved = std::fs::read_dir(root.path().join("hyprland-editor"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let reopened = read_import(saved, catalogue.clone(), BASELINE.into())
+            .unwrap_or_else(|e| panic!("{name} reopen: {e}"));
+        assert!(reopened.saved_json);
+        apply_import(reopened, &state, &status, &version, &selection, &panel);
+        assert!(!state.borrow().dirty(), "{name}: reopened draft differs");
+        assert_eq!(counts(&state.borrow()), before, "{name}: reopened counts");
+        let copy = gtk::Button::new();
+        connect_source_copy(&copy, window, &state);
+        copy.emit_clicked();
+        settle_until(&|| copy.is_sensitive());
+        let review = gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
+            .find(|window| window.title().as_deref() == Some(title))
+            .unwrap_or_else(|| panic!("{name}: no copy review"));
+        let text = super::test_support::descendants(review.upcast_ref())
+            .into_iter()
+            .find_map(|widget| widget.downcast::<gtk::TextView>().ok())
+            .unwrap()
+            .buffer();
+        let text = text.text(&text.start_iter(), &text.end_iter(), false);
+        review.destroy();
+        let changed: Vec<_> = source
+            .lines()
+            .zip(text.lines())
+            .filter(|(a, b)| a != b)
+            .collect();
+        assert_eq!(text.lines().count(), source.lines().count(), "{name}");
+        assert_eq!(changed.len(), 1, "{name}: {changed:?}");
+        assert_eq!(changed[0].1.trim().trim_end_matches(','), "border_size = 6");
+    }
 }
 
 #[cfg(test)]

@@ -1932,6 +1932,11 @@ mod tests {
             window.destroy();
             return;
         }
+        if std::env::var("HYE_STOCK_ONLY").as_deref() == Ok("1") {
+            workflow::test_stock_configs(&window);
+            window.destroy();
+            return;
+        }
         if std::env::var("HYE_EXTERNAL_MERGE_ONLY").as_deref() == Ok("1") {
             graph_transaction_tests::test_external_merge_ui(&window);
             window.destroy();
@@ -2144,6 +2149,7 @@ mod tests {
         workflow::test_source_persistence(&window);
         workflow::test_combined_source_copy(&window);
         workflow::test_legacy_persistence(&window);
+        workflow::test_stock_configs(&window);
         workflow::test_legacy_session_editing(&window);
         workflow::test_legacy_variable_editing(&window);
         workflow::test_graph_migration(&window);

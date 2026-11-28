@@ -132,6 +132,10 @@ pub fn legacy(text: &str, catalogue: &[Setting]) -> Result<ImportReport, String>
     // Depth inside a block we cannot map to settings; its lines are reported as skipped.
     let mut unsupported = 0usize;
     for (index, line) in text.lines().enumerate() {
+        // hyprlang drops a line whose trimmed text starts with `#` before it reads `##` escapes.
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
         let line = without_comment(line);
         let line = line.trim();
         if line.is_empty() {
@@ -229,6 +233,13 @@ mod tests {
     fn hyprlang_comments_and_three_value_gaps() {
         assert_eq!(without_comment("a = b\"c # note"), "a = b\"c ");
         assert_eq!(without_comment("a = x##y # note"), "a = x#y ");
+        let r = legacy(
+            "########\n## general\n  ### x\ngeneral {\n border_size = 3\n}\n",
+            &crate::catalogue(),
+        )
+        .unwrap();
+        assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+        assert_eq!(r.draft.values["general:border_size"], crate::Value::Int(3));
         let r = legacy("general {\n gaps_out = 10 20 5\n}\n", &crate::catalogue()).unwrap();
         assert_eq!(
             r.draft.values["general:gaps_out"],
