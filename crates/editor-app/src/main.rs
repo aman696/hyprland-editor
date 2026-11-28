@@ -25,6 +25,7 @@ mod legacy_source;
 mod legacy_trace;
 mod legacy_tree_export;
 mod legacy_variables;
+mod live_native;
 mod monitors;
 mod native_build;
 mod presentation;
@@ -1351,30 +1352,63 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
         let s = state.clone();
         let t = toasts.clone();
         try_live.connect_clicked(move |_| {
-            let lua = match s.borrow().export_lua() {
-                Ok(lua) if lua.trim().is_empty() => {
-                    t.add_toast(adw::Toast::new("Your draft is empty — nothing to try yet"));
-                    return;
-                }
-                Ok(lua) => lua,
-                Err(e) => {
-                    t.add_toast(adw::Toast::new(&e));
-                    return;
+            type Job = Box<dyn FnOnce() -> Result<String, String> + Send>;
+            let (job, held): (Job, Vec<&'static str>) = {
+                let state = s.borrow();
+                if state.legacy_sources.contains_key(&state.draft.version) {
+                    let plan = live_native::plan(&state);
+                    let catalogue = state.catalogue.clone();
+                    let workspace = plan.workspace;
+                    let job: Job = Box::new(move || {
+                        let lines = live_native::keywords(&workspace, &catalogue)?;
+                        if lines.is_empty() {
+                            return Err("Nothing in this draft can be tried live yet".into());
+                        }
+                        hyprland_editor_discovery::live_keywords(&lines)
+                    });
+                    (job, plan.held)
+                } else {
+                    let lua = match state.export_lua() {
+                        Ok(lua) if lua.trim().is_empty() => {
+                            t.add_toast(adw::Toast::new(
+                                "Your draft is empty — nothing to try yet",
+                            ));
+                            return;
+                        }
+                        Ok(lua) => lua,
+                        Err(e) => {
+                            t.add_toast(adw::Toast::new(&e));
+                            return;
+                        }
+                    };
+                    let job: Job = Box::new(move || hyprland_editor_discovery::live_eval(&lua));
+                    (job, vec![])
                 }
             };
             let t = t.clone();
             gtk::glib::spawn_future_local(async move {
-                let result =
-                    gtk::gio::spawn_blocking(move || hyprland_editor_discovery::live_eval(&lua))
-                        .await
-                        .unwrap_or_else(|_| Err("Live worker failed".into()));
+                let result = gtk::gio::spawn_blocking(job)
+                    .await
+                    .unwrap_or_else(|_| Err("Live worker failed".into()));
                 let toast = match result {
                     Ok(reply) => {
-                        let toast = adw::Toast::new(&if reply.is_empty() || reply == "ok" {
+                        let accepted = reply
+                            .lines()
+                            .map(str::trim)
+                            .filter(|l| !l.is_empty())
+                            .all(|l| l == "ok");
+                        let mut text = if accepted {
                             "Draft applied to Hyprland (not saved to disk)".to_string()
                         } else {
                             format!("Hyprland: {}", reply.lines().next().unwrap_or_default())
-                        });
+                        };
+                        if !held.is_empty() {
+                            text.push_str(&format!(
+                                ". Save to apply {}: trying them live would add duplicates",
+                                held.join(", ")
+                            ));
+                        }
+                        let toast = adw::Toast::new(&text);
                         toast.set_button_label(Some("Revert"));
                         toast.set_timeout(8);
                         let overlay = t.clone();
