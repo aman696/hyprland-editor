@@ -1500,7 +1500,8 @@ pub(super) fn test_stock_configs(window: &adw::ApplicationWindow) {
                 .unwrap()
         };
         let imported = snapshot(&state);
-        let editors: [fn(&adw::ApplicationWindow, &Shared, &gtk::Label) -> adw::Window; 8] = [
+        let editors: [fn(&adw::ApplicationWindow, &Shared, &gtk::Label) -> adw::Window; 9] = [
+            |w, s, l| super::studio::open(w, s, l),
             |w, s, l| super::bindings::show(w, s, l),
             |w, s, l| super::animations::show(w, s, l),
             |w, s, l| super::monitors::show(w, s, l),
