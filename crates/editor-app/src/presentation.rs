@@ -114,6 +114,7 @@ pub fn bridge(window: &adw::ApplicationWindow, name: &str, button: &gtk::Button)
 pub fn menu_model() -> gtk::gio::Menu {
     let menu = gtk::gio::Menu::new();
     let files = gtk::gio::Menu::new();
+    files.append(Some("Animation Studio"), Some("win.animation-studio"));
     files.append(Some("Import Configuration…"), Some("win.import"));
     files.append(Some("Save Draft"), Some("win.save-draft"));
     files.append(Some("Undo"), Some("win.undo"));

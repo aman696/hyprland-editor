@@ -8,10 +8,13 @@ mod gestures;
 mod history;
 mod monitors;
 mod presentation;
+mod preview;
 mod reconciliation;
 mod rule_forms;
 mod rules;
 mod selector_forms;
+mod studio;
+mod theme;
 mod worker;
 mod workflow;
 mod workspaces;
@@ -724,7 +727,7 @@ fn initial_state() -> Shared {
 fn build(app: &adw::Application) -> adw::ApplicationWindow {
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("Hyprland Editor · Draft workspace")
+        .title("Hyprland Editor")
         .default_width(1100)
         .default_height(760)
         .build();
@@ -762,6 +765,7 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     categories.dedup();
     let mut names = vec!["All Settings".into()];
     names.extend(categories.iter().map(|c| presentation::category_name(c)));
+    theme::set_categories(names[1..].to_vec());
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let category = gtk::DropDown::from_strings(&refs);
     category.set_widget_name("category-filter");
@@ -861,14 +865,10 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     panel.set_margin_end(24);
     panel.set_margin_top(32);
     panel.set_margin_bottom(32);
-    presentation::empty(
-        &panel,
-        "Choose a Setting",
-        "Search or select a setting to start editing a draft.",
-    );
+    theme::home(&panel);
     let clamp = adw::Clamp::builder()
         .child(&panel)
-        .maximum_size(660)
+        .maximum_size(880)
         .tightening_threshold(500)
         .build();
     let detail_scroll = gtk::ScrolledWindow::builder()
@@ -887,6 +887,11 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
         .build();
     status.add_css_class("caption");
     status.add_css_class("dim-label");
+    status.add_css_class("status-bar");
+    status.set_margin_start(0);
+    status.set_margin_end(0);
+    status.set_margin_top(0);
+    status.set_margin_bottom(0);
     content.append(&status);
     let sidebar_page = adw::NavigationPage::new(&sidebar_box, "Hyprland Editor");
     let content_page = adw::NavigationPage::new(&content, "Settings");
@@ -910,9 +915,122 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     breakpoint.add_setters(&[(&split, "collapsed", true)]);
     breakpoint.add_setters(&[(&sidebar_menu, "visible", true)]);
     breakpoint.add_setters(&[(&review_label, "visible", false)]);
-    window.add_breakpoint(breakpoint);
+    window.add_breakpoint(breakpoint.clone());
     window.set_size_request(360, 480);
-    window.set_content(Some(&split));
+    let toasts = adw::ToastOverlay::new();
+    toasts.set_child(Some(&split));
+    window.set_content(Some(&toasts));
+    // Studio entry points and a way back to the dashboard.
+    let home_button = gtk::Button::builder()
+        .icon_name("go-home-symbolic")
+        .tooltip_text("Home")
+        .build();
+    let studio_button = gtk::Button::builder()
+        .tooltip_text("Animation Studio: preview every animation live")
+        .build();
+    let studio_child = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    studio_child.append(&gtk::Image::from_icon_name("media-playback-start-symbolic"));
+    let studio_label = gtk::Label::new(Some("Animation Studio"));
+    studio_child.append(&studio_label);
+    studio_button.set_child(Some(&studio_child));
+    studio_button.update_property(&[gtk::accessible::Property::Label("Animation Studio")]);
+    header.pack_start(&home_button);
+    header.pack_start(&studio_button);
+    let try_live = gtk::Button::builder()
+        .icon_name("system-run-symbolic")
+        .tooltip_text("Try the whole draft on the running Hyprland (config files untouched)")
+        .build();
+    header.pack_end(&try_live);
+    breakpoint.add_setters(&[(&studio_label, "visible", false)]);
+    {
+        let p = panel.clone();
+        let sel = selection.clone();
+        home_button.connect_clicked(move |_| {
+            sel.set_selected(gtk::INVALID_LIST_POSITION);
+            theme::home(&p);
+        });
+    }
+    {
+        let s = state.clone();
+        let st = status.clone();
+        let w = window.downgrade();
+        studio_button.connect_clicked(move |_| {
+            if let Some(w) = w.upgrade() {
+                studio::open(&w, &s, &st);
+            }
+        });
+    }
+    {
+        let s = state.clone();
+        let t = toasts.clone();
+        try_live.connect_clicked(move |_| {
+            let lua = match s.borrow().export_lua() {
+                Ok(lua) if lua.trim().is_empty() => {
+                    t.add_toast(adw::Toast::new("Your draft is empty — nothing to try yet"));
+                    return;
+                }
+                Ok(lua) => lua,
+                Err(e) => {
+                    t.add_toast(adw::Toast::new(&e));
+                    return;
+                }
+            };
+            let t = t.clone();
+            gtk::glib::spawn_future_local(async move {
+                let result =
+                    gtk::gio::spawn_blocking(move || hyprland_editor_discovery::live_eval(&lua))
+                        .await
+                        .unwrap_or_else(|_| Err("Live worker failed".into()));
+                let toast = match result {
+                    Ok(reply) => {
+                        let toast = adw::Toast::new(&if reply.is_empty() || reply == "ok" {
+                            "Draft applied to Hyprland (not saved to disk)".to_string()
+                        } else {
+                            format!("Hyprland: {}", reply.lines().next().unwrap_or_default())
+                        });
+                        toast.set_button_label(Some("Revert"));
+                        toast.set_timeout(8);
+                        toast.connect_button_clicked(|_| {
+                            gtk::gio::spawn_blocking(hyprland_editor_discovery::live_reload);
+                        });
+                        toast
+                    }
+                    Err(e) => adw::Toast::new(&e),
+                };
+                t.add_toast(toast);
+            });
+        });
+    }
+    let category_action =
+        gtk::gio::SimpleAction::new("category", Some(gtk::glib::VariantTy::UINT32));
+    {
+        let c = category.downgrade();
+        let nav = split.downgrade();
+        let q = search.downgrade();
+        category_action.connect_activate(move |_, value| {
+            let (Some(c), Some(value)) = (c.upgrade(), value.and_then(|v| v.get::<u32>())) else {
+                return;
+            };
+            c.set_selected(value);
+            if let Some(nav) = nav.upgrade() {
+                nav.set_show_content(false);
+            }
+            if let Some(q) = q.upgrade() {
+                q.grab_focus();
+            }
+        });
+    }
+    window.add_action(&category_action);
+    let studio_action = gtk::gio::SimpleAction::new("animation-studio", None);
+    {
+        let b = studio_button.downgrade();
+        studio_action.connect_activate(move |_, _| {
+            if let Some(b) = b.upgrade() {
+                b.emit_clicked();
+            }
+        });
+    }
+    window.add_action(&studio_action);
     presentation::bind_feedback(&status, &state, &undo, &review, &scope);
     presentation::connect_compatibility(&window, &version);
     refill(&state, &model, &search, &version);
@@ -953,11 +1071,7 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
                 "Try another search or category.",
             );
         } else {
-            presentation::empty(
-                &p,
-                "Choose a Setting",
-                "Search or select a setting to start editing a draft.",
-            );
+            theme::home(&p);
         }
     });
     // Reopening the selected row after Back must not depend on selection changing.
@@ -1001,11 +1115,7 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
         if let Some(search) = search_c.upgrade() {
             refill(&s, &m, &search, v);
         }
-        presentation::empty(
-            &p,
-            "Choose a Setting",
-            "Each Hyprland version keeps a separate draft.",
-        );
+        theme::home(&p);
         summary(&s, &st);
     });
     let s = state.clone();
@@ -1152,6 +1262,7 @@ fn main() {
     let app = adw::Application::builder()
         .application_id("io.github.aman696.HyprlandEditor")
         .build();
+    app.connect_startup(|_| theme::install());
     app.connect_activate(|app| {
         build(app);
     });

@@ -396,6 +396,9 @@ impl ReadSession {
         Ok(())
     }
     fn request(&self, query: Query) -> Result<Vec<u8>, String> {
+        self.send(query.wire())
+    }
+    fn send(&self, wire: &[u8]) -> Result<Vec<u8>, String> {
         self.recheck()?;
         let deadline = Instant::now() + TIMEOUT;
         let mut stream = connect(&self.path, deadline)?;
@@ -403,7 +406,7 @@ impl ReadSession {
         if cred.uid != self.identity.uid || cred.pid as u32 != self.identity.pid {
             return Err("Compositor peer changed".into());
         }
-        let mut wire = query.wire();
+        let mut wire = wire;
         while !wire.is_empty() {
             ready(&stream, libc::POLLOUT, deadline)?;
             match stream.write(wire) {
@@ -555,6 +558,39 @@ pub fn snapshot(
         values,
         unknown_settings: unknown,
     })
+}
+fn current_session() -> Result<ReadSession, String> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .ok_or("No user runtime directory; start the editor inside your Hyprland session")?;
+    let signature = std::env::var("HYPRLAND_INSTANCE_SIGNATURE")
+        .map_err(|_| "No running Hyprland session found (HYPRLAND_INSTANCE_SIGNATURE is unset)")?;
+    ReadSession::attach(&runtime, &signature)
+}
+/// Explicit, user-initiated live trial: sends generated Lua (printed from typed drafts,
+/// never raw user text) to the verified compositor of this session via `eval`.
+/// Nothing is written to disk; `live_reload` restores the on-disk configuration.
+pub fn live_eval(lua: &str) -> Result<String, String> {
+    if lua.len() > 512 * 1024 || lua.contains('\0') {
+        return Err("Generated Lua is too large to try live".into());
+    }
+    let session = current_session()?;
+    let reply = session.send(format!("eval {lua}").as_bytes())?;
+    Ok(String::from_utf8_lossy(&reply)
+        .trim()
+        .chars()
+        .take(4096)
+        .collect())
+}
+/// Reload the compositor's on-disk configuration, discarding live trials.
+pub fn live_reload() -> Result<String, String> {
+    let session = current_session()?;
+    let reply = session.send(b"reload")?;
+    Ok(String::from_utf8_lossy(&reply)
+        .trim()
+        .chars()
+        .take(4096)
+        .collect())
 }
 pub fn current_session_snapshot(catalogue: &[Setting]) -> Result<Snapshot, String> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
