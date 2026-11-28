@@ -615,7 +615,24 @@ pub fn live_eval(lua: &str) -> Result<String, String> {
     if lua.len() > 512 * 1024 || lua.contains('\0') {
         return Err("Generated Lua is too large to try live".into());
     }
-    live_send(format!("eval {lua}").as_bytes())
+    live_reply(live_send(format!("eval {lua}").as_bytes())?)
+}
+/// Replies that mean the draft's format does not match the running compositor.
+/// Strings are Hyprland's own (0.55.4 `HyprCtl.cpp`, 0.57.2 `ipc/s1`): `keyword`
+/// needs the hyprland.conf parser, `eval` the Lua one, and 0.57+ has no `keyword`.
+fn live_reply(reply: String) -> Result<String, String> {
+    let mismatch = reply.split("\n\n\n").map(str::trim).find_map(|r| {
+        Some(match r {
+            "keyword can't work with non-legacy parsers. Use eval." | "unknown request" => {
+                "Your running Hyprland uses a Lua config, so hyprland.conf drafts can't be tried live. Save the draft and reload instead."
+            }
+            "eval is only supported with the lua config manager" => {
+                "Your running Hyprland uses hyprland.conf, so Lua drafts can't be tried live. Save the draft and reload instead."
+            }
+            _ => return None,
+        })
+    });
+    mismatch.map_or(Ok(reply), |m| Err(m.into()))
 }
 /// Live trial for native `hyprland.conf` drafts: each generated `key = value` line is
 /// sent as `keyword key value` in one IPC batch. Lines come from typed encoders only.
@@ -624,7 +641,23 @@ pub fn live_keywords(lines: &str) -> Result<String, String> {
     if wire.is_empty() {
         return Ok(String::new());
     }
-    live_send(wire.as_bytes())
+    live_reply(live_send(wire.as_bytes())?)
+}
+/// Hyprland's batch splitter ignores `;` inside `[...]`, so an unbalanced bracket
+/// would merge the following commands into this one.
+fn balanced_brackets(value: &str) -> bool {
+    let mut depth = 0i32;
+    for b in value.bytes() {
+        match b {
+            b'[' => depth += 1,
+            b']' => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            return false;
+        }
+    }
+    depth == 0
 }
 fn keyword_batch(lines: &str) -> Result<String, String> {
     let mut commands = vec![];
@@ -638,6 +671,7 @@ fn keyword_batch(lines: &str) -> Result<String, String> {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
             || value.contains([';', '\n', '\0'])
+            || !balanced_brackets(value)
         {
             return Err(format!("Cannot send '{key}' as a live keyword"));
         }
@@ -806,6 +840,28 @@ mod tests {
         assert!(keyword_batch("animation = a;dispatch exec x").is_err());
         assert!(keyword_batch("bad key = 1").is_err());
         assert_eq!(keyword_batch("").unwrap(), "");
+        assert!(keyword_batch("monitor = desc:A [x;y\n").is_err());
+        assert!(keyword_batch("monitor = desc:A ]\n").is_err());
+        assert!(keyword_batch("monitor = desc:A [b]\n").is_ok());
+    }
+
+    #[test]
+    fn format_mismatch_replies_become_clear_errors() {
+        assert_eq!(live_reply("ok\n\n\nok".into()).unwrap(), "ok\n\n\nok");
+        assert!(live_reply("ok\n\n\nunknown request".into())
+            .unwrap_err()
+            .contains("Lua config"));
+        assert!(
+            live_reply("keyword can't work with non-legacy parsers. Use eval.".into())
+                .unwrap_err()
+                .contains("Lua config")
+        );
+        assert!(
+            live_reply("eval is only supported with the lua config manager".into())
+                .unwrap_err()
+                .contains("hyprland.conf")
+        );
+        assert_eq!(live_reply("bad value".into()).unwrap(), "bad value");
     }
     #[test]
     fn wrapped_hyprland_executables_are_recognised() {
