@@ -205,11 +205,22 @@ fn evaluate(
     env: &BTreeMap<String, Expr>,
     depth: usize,
 ) -> Option<Expr> {
+    evaluate_with(node, source, env, depth, &|_| None)
+}
+/// `evaluate`, where `action` may resolve dispatcher constructors in table
+/// fields (as in `{ { "Q", hl.dsp.exec_cmd("kitty") } }`).
+fn evaluate_with(
+    node: Node<'_>,
+    source: &str,
+    env: &BTreeMap<String, Expr>,
+    depth: usize,
+    action: &dyn Fn(Node<'_>) -> Option<Expr>,
+) -> Option<Expr> {
     if depth > 32 {
         return None;
     }
     let raw = text(node, source);
-    let eval = |n| evaluate(n, source, env, depth + 1);
+    let eval = |n| evaluate_with(n, source, env, depth + 1, action);
     let result = match node.kind() {
         "nil" => Expr::Nil,
         "true" => Expr::Bool(true),
@@ -326,6 +337,30 @@ fn evaluate(
                 _ => return None,
             }
         }
+        // Literal tables have no metatable, and assigning to a field is opaque,
+        // so a missing field reads as nil.
+        "dot_index_expression" | "bracket_index_expression" => {
+            let Expr::Table(entries) = eval(node.child_by_field_name("table")?)? else {
+                return None;
+            };
+            let field = node.child_by_field_name("field")?;
+            let key = if node.kind() == "dot_index_expression" {
+                Key::Name(text(field, source).into())
+            } else {
+                match eval(field)? {
+                    Expr::Text(name) => Key::Name(name),
+                    Expr::Int(i) => match usize::try_from(i) {
+                        Ok(i) if i > 0 => Key::Index(i),
+                        _ => return Some(Expr::Nil),
+                    },
+                    _ => return None,
+                }
+            };
+            entries
+                .into_iter()
+                .find(|(k, _)| *k == key)
+                .map_or(Expr::Nil, |(_, v)| v)
+        }
         // `tostring(i)` for workspace names in loops. Floats use `%.14g`, so they
         // stay unresolved; the name must not be a local.
         "function_call"
@@ -353,7 +388,8 @@ fn evaluate(
             let mut array_index = 1;
             let mut out = vec![];
             for field in fields {
-                let value = eval(field.child_by_field_name("value")?)?;
+                let value = field.child_by_field_name("value")?;
+                let value = eval(value).or_else(|| action(value))?;
                 let key = if let Some(n) = field.child_by_field_name("name") {
                     if n.kind() == "identifier"
                         && !text(field, source).trim_start().starts_with('[')
@@ -543,6 +579,8 @@ struct Projection<'a> {
     source: &'a str,
     root: Node<'a>,
     helpers: BTreeMap<String, Helper>,
+    /// Statements still allowed through loop unrolling and helper expansion.
+    expansion_budget: usize,
     catalogue: &'a [Setting],
     env: BTreeMap<String, Expr>,
     report: LuaReport,
@@ -1422,12 +1460,10 @@ impl Projection<'_> {
         Ok(())
     }
     fn action(&self, node: Node<'_>, at_load: bool) -> Result<crate::action::Action, String> {
-        if node.kind() == "identifier" {
-            if let Some(Expr::Action(a)) = self.env.get(text(node, self.source)) {
-                return Ok((**a).clone());
-            }
-        }
         if node.kind() != "function_call" {
+            if let Some(Expr::Action(a)) = evaluate(node, self.source, &self.env, 0) {
+                return Ok(*a);
+            }
             return Err(
                 "Dispatcher must be a known constructor or captured static dispatcher".into(),
             );
@@ -1589,6 +1625,8 @@ impl Projection<'_> {
     fn repeatable_only(&self, statements: &[Node<'_>], helpers: bool) -> bool {
         statements.iter().all(|s| match s.kind() {
             "comment" | "variable_declaration" => true,
+            // Nested loops are checked when they are unrolled.
+            "for_statement" => helpers,
             "function_call" => s.child_by_field_name("name").is_some_and(|n| {
                 let name = text(n, self.source);
                 REPEATABLE.contains(&name)
@@ -1605,6 +1643,15 @@ impl Projection<'_> {
         }
         (self.env, self.helpers) = (env, helpers);
         Ok(())
+    }
+    /// A static value, where dispatcher constructors may appear anywhere in it
+    /// while the Hyprland API is still known.
+    fn value(&self, node: Node<'_>) -> Option<Expr> {
+        let action = |n: Node<'_>| self.action(n, true).ok().map(|a| Expr::Action(Box::new(a)));
+        if !self.api_available {
+            return evaluate(node, self.source, &self.env, 0);
+        }
+        evaluate_with(node, self.source, &self.env, 0, &action).or_else(|| action(node))
     }
     /// Bind a local name, which hides any helper of that name.
     fn define(&mut self, name: &str, value: Expr) {
@@ -1626,9 +1673,14 @@ impl Projection<'_> {
             return Ok(false);
         };
         let statements = named(body);
-        if !self.repeatable_only(&statements, true) || iterations.len() > 64 {
+        let cost = iterations.len() * statements.len();
+        if !self.repeatable_only(&statements, true)
+            || iterations.len() > 64
+            || cost > self.expansion_budget
+        {
             return Ok(false);
         }
+        self.expansion_budget -= cost;
         for bound in iterations {
             let (env, helpers) = (self.env.clone(), self.helpers.clone());
             for (name, value) in bound {
@@ -1696,7 +1748,7 @@ impl Projection<'_> {
         let [table] = named(call.child_by_field_name("arguments")?)[..] else {
             return None;
         };
-        let Expr::Table(entries) = evaluate(table, self.source, &self.env, 0)? else {
+        let Expr::Table(entries) = self.value(table)? else {
             return None;
         };
         let mut out = vec![];
@@ -1766,15 +1818,15 @@ impl Projection<'_> {
             .unwrap_or_default();
         let mut values = vec![];
         for arg in &args {
-            let Some(value) = evaluate(*arg, self.source, &self.env, 0).or_else(|| {
-                self.action(*arg, true)
-                    .ok()
-                    .map(|a| Expr::Action(Box::new(a)))
-            }) else {
+            let Some(value) = self.value(*arg) else {
                 return Ok(false);
             };
             values.push(value);
         }
+        if helper.body.len() > self.expansion_budget {
+            return Ok(false);
+        }
+        self.expansion_budget -= helper.body.len();
         let mut body = vec![];
         for range in &helper.body {
             let statement = self
@@ -2048,20 +2100,7 @@ impl Projection<'_> {
                         }
                     }
                 }
-                let evaluated: Vec<_> = values
-                    .iter()
-                    .map(|n| {
-                        evaluate(*n, self.source, &self.env, 0).or_else(|| {
-                            if self.api_available {
-                                self.action(*n, true)
-                                    .ok()
-                                    .map(|a| Expr::Action(Box::new(a)))
-                            } else {
-                                None
-                            }
-                        })
-                    })
-                    .collect();
+                let evaluated: Vec<_> = values.iter().map(|n| self.value(*n)).collect();
                 if evaluated.iter().any(Option::is_none) {
                     self.report.opaque_effects = true;
                     self.api_available = false;
@@ -2228,6 +2267,7 @@ pub fn parse(source: &str, version: &str, catalogue: &[Setting]) -> Result<LuaRe
         source,
         root: tree.root_node(),
         helpers: BTreeMap::new(),
+        expansion_budget: 4096,
         catalogue,
         env: BTreeMap::new(),
         report: LuaReport {
@@ -2458,6 +2498,31 @@ hl.config({general={gaps_out=8}})"#;
             assert!(report.opaque_effects, "{opaque}");
             assert!(report.bindings.binds.is_empty(), "{opaque}");
         }
+        // Bind tables with dispatchers in them, and nested loops.
+        let source = r#"local mainMod = "SUPER"
+local binds = {
+    { "Q", hl.dsp.exec_cmd("kitty") },
+    { key = "E", action = hl.dsp.exec_cmd("dolphin") },
+}
+hl.bind(mainMod .. " + " .. binds[1][1], binds[1][2])
+hl.bind(mainMod .. " + " .. binds[2].key, binds[2].action)
+for _, b in ipairs({ { "R", hl.dsp.exec_cmd("menu") } }) do hl.bind(mainMod .. " + " .. b[1], b[2]) end
+for i = 1, 9 do
+    for _, mod in ipairs({ "", "SHIFT + " }) do
+        hl.bind(mainMod .. " + " .. mod .. i, hl.dsp.focus({ workspace = i }))
+    end
+end
+hl.config({general={gaps_out=8}})"#;
+        let report = parse(source, BASELINE, &catalogue()).unwrap();
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(report.bindings.binds.len(), 3 + 18);
+        assert!(report.draft.values.contains_key("general:gaps_out"));
+        // Expansion is bounded: 64 x 64 x 2 statements exceed the budget.
+        let deep = "for i = 1, 64 do for j = 1, 64 do hl.bind('SUPER + A', hl.dsp.window.close()); hl.bind('SUPER + B', hl.dsp.window.close()) end end";
+        let report = parse(deep, BASELINE, &catalogue()).unwrap();
+        assert!(report.opaque_effects);
+        assert!(report.bindings.binds.len() <= 4096);
+        assert_eq!(evaluate_text("({ 1, 2 })[3] == nil and 1 or 0"), Some(1));
         assert_eq!(evaluate_text("(1 == 1.0) and 1 or 0"), Some(1));
         assert_eq!(evaluate_text("('a' ~= 'b') and 1 or 0"), Some(1));
         assert_eq!(evaluate_text("(2 <= 1) and 1 or 0"), Some(0));
