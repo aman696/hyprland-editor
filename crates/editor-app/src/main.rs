@@ -1007,8 +1007,20 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
                         });
                         toast.set_button_label(Some("Revert"));
                         toast.set_timeout(8);
-                        toast.connect_button_clicked(|_| {
-                            gtk::gio::spawn_blocking(hyprland_editor_discovery::live_reload);
+                        let overlay = t.clone();
+                        toast.connect_button_clicked(move |_| {
+                            let overlay = overlay.clone();
+                            gtk::glib::spawn_future_local(async move {
+                                let result = gtk::gio::spawn_blocking(
+                                    hyprland_editor_discovery::live_reload,
+                                )
+                                .await
+                                .unwrap_or_else(|_| Err("Live worker failed".into()));
+                                overlay.add_toast(adw::Toast::new(&match result {
+                                    Ok(_) => "Hyprland reloaded your config from disk".into(),
+                                    Err(e) => format!("Revert failed: {e}"),
+                                }));
+                            });
                         });
                         toast
                     }

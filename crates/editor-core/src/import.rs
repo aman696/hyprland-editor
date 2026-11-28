@@ -8,19 +8,32 @@ pub struct ImportReport {
     pub duplicate_keys: Vec<String>,
 }
 
-fn without_comment(line: &str) -> &str {
-    let mut quoted = false;
+/// hyprlang comments start at `#`; `##` is an escaped literal `#`. There are no quotes.
+fn without_comment(line: &str) -> std::borrow::Cow<'_, str> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
     let mut escaped = false;
-    for (i, c) in line.char_indices() {
-        if c == '"' && !escaped {
-            quoted = !quoted;
+    while i < bytes.len() {
+        if bytes[i] == b'#' {
+            if bytes.get(i + 1) == Some(&b'#') {
+                escaped = true;
+                i += 2;
+                continue;
+            }
+            let kept = &line[..i];
+            return if escaped {
+                kept.replace("##", "#").into()
+            } else {
+                kept.into()
+            };
         }
-        if c == '#' && !quoted {
-            return &line[..i];
-        }
-        escaped = c == '\\' && !escaped;
+        i += 1;
     }
-    line
+    if escaped {
+        line.replace("##", "#").into()
+    } else {
+        line.into()
+    }
 }
 fn color(s: &str) -> Result<u32, String> {
     if let Some(hex) = s.strip_prefix("rgba(").and_then(|s| s.strip_suffix(')')) {
@@ -84,6 +97,7 @@ fn literal(s: &Setting, raw: &str) -> Option<Value> {
             match v.as_slice() {
                 [a] => Some(Value::CssGap([*a; 4])),
                 [a, b] => Some(Value::CssGap([*a, *b, *a, *b])),
+                [a, b, c] => Some(Value::CssGap([*a, *b, *c, *b])),
                 [a, b, c, d] => Some(Value::CssGap([*a, *b, *c, *d])),
                 _ => None,
             }
@@ -101,25 +115,39 @@ pub fn legacy(text: &str, catalogue: &[Setting]) -> Result<ImportReport, String>
         duplicate_keys: vec![],
     };
     let mut blocks: Vec<String> = vec![];
+    // Depth inside a block we cannot map to settings; its lines are reported as skipped.
+    let mut unsupported = 0usize;
     for (index, line) in text.lines().enumerate() {
-        let line = without_comment(line).trim();
+        let line = without_comment(line);
+        let line = line.trim();
         if line.is_empty() {
             continue;
         }
         if line == "}" {
-            if blocks.pop().is_none() {
+            if unsupported > 0 {
+                unsupported -= 1;
+            } else if blocks.pop().is_none() {
                 return Err(format!("Unmatched closing brace at line {}", index + 1));
             }
             continue;
         }
         if let Some(name) = line.strip_suffix('{').map(str::trim) {
-            if blocks.len() >= 16
+            if blocks.len() + unsupported >= 16 {
+                return Err(format!("Blocks nest too deeply at line {}", index + 1));
+            }
+            if unsupported > 0
                 || name.is_empty()
                 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
             {
-                return Err(format!("Unsupported block at line {}", index + 1));
+                unsupported += 1;
+                report.skipped.push(index + 1);
+            } else {
+                blocks.push(name.into());
             }
-            blocks.push(name.into());
+            continue;
+        }
+        if unsupported > 0 {
+            report.skipped.push(index + 1);
             continue;
         }
         let Some((key, raw)) = line.split_once('=') else {
@@ -153,7 +181,7 @@ pub fn legacy(text: &str, catalogue: &[Setting]) -> Result<ImportReport, String>
             report.duplicate_keys.push(full);
         }
     }
-    if !blocks.is_empty() {
+    if !blocks.is_empty() || unsupported > 0 {
         return Err("Unclosed configuration block".into());
     }
     Ok(report)
@@ -161,6 +189,26 @@ pub fn legacy(text: &str, catalogue: &[Setting]) -> Result<ImportReport, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unsupported_blocks_are_skipped_not_fatal() {
+        let r = legacy(
+            "device:logitech-g502 {\n sensitivity = -0.5\n inner {\n x = 1\n }\n}\ngeneral {\n border_size = 4\n}\n",
+            &crate::catalogue(),
+        )
+        .unwrap();
+        assert_eq!(r.draft.values["general:border_size"], Value::Int(4));
+        assert_eq!(r.skipped, vec![1, 2, 3, 4]);
+    }
+    #[test]
+    fn hyprlang_comments_and_three_value_gaps() {
+        assert_eq!(without_comment("a = b\"c # note"), "a = b\"c ");
+        assert_eq!(without_comment("a = x##y # note"), "a = x#y ");
+        let r = legacy("general {\n gaps_out = 10 20 5\n}\n", &crate::catalogue()).unwrap();
+        assert_eq!(
+            r.draft.values["general:gaps_out"],
+            Value::CssGap([10, 20, 5, 20])
+        );
+    }
     #[test]
     fn import_never_follows_sources_or_executes() {
         let r=legacy("source = /etc/shadow\nexec = touch /tmp/never\ngeneral {\n border_size = 4\n gaps_in = $variable\n}\n",&crate::catalogue()).unwrap();

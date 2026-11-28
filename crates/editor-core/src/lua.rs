@@ -120,7 +120,7 @@ fn decode_string(raw: &str) -> Option<String> {
         return Some(normalized.strip_prefix('\n').unwrap_or(&normalized).into());
     }
     let quote = raw.as_bytes().first()?;
-    if ![b'\'', b'"'].contains(quote) || raw.as_bytes().last()? != quote {
+    if raw.len() < 2 || ![b'\'', b'"'].contains(quote) || raw.as_bytes().last()? != quote {
         return None;
     }
     let input = &raw.as_bytes()[1..raw.len() - 1];

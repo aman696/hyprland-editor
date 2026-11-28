@@ -550,6 +550,7 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
     let win = adw::Window::builder()
         .title("Animation Studio")
         .transient_for(parent)
+        .modal(true)
         .default_width(1240)
         .default_height(820)
         .build();
@@ -791,7 +792,7 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
         .subtitle("Off = inherit from the parent animation")
         .build();
     let enabled_row = adw::SwitchRow::builder().title("Enabled").build();
-    let speed = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.5, 30., 0.5);
+    let speed = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.5, 100., 0.5);
     speed.set_hexpand(true);
     speed.set_size_request(180, -1);
     speed.set_draw_value(false);
@@ -1353,6 +1354,12 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
             let draft = studio.draft.borrow().clone();
             if *studio.committed.borrow() == draft {
                 return Ok(false);
+            }
+            if state.borrow().draft.version != studio.version {
+                return Err(
+                    "The Hyprland version changed while the studio was open; reopen it to save"
+                        .into(),
+                );
             }
             state.borrow_mut().replace_animations(draft.clone())?;
             *studio.committed.borrow_mut() = draft;

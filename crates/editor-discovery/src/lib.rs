@@ -315,7 +315,8 @@ impl ReadSession {
         #[cfg(not(test))]
         if !target
             .file_name()
-            .is_some_and(|n| n == "Hyprland" || n == "hyprland")
+            .and_then(|n| n.to_str())
+            .is_some_and(is_hyprland_executable)
         {
             return Err("Socket peer is not a recognized Hyprland executable".into());
         }
@@ -483,6 +484,7 @@ fn normalize(setting: &Setting, raw: &serde_json::Value) -> Option<Value> {
             let gap = match a.as_slice() {
                 [n] => [*n; 4],
                 [a, b] => [*a, *b, *a, *b],
+                [a, b, c] => [*a, *b, *c, *b],
                 [a, b, c, d] => [*a, *b, *c, *d],
                 _ => return None,
             };
@@ -559,6 +561,12 @@ pub fn snapshot(
         unknown_settings: unknown,
     })
 }
+/// `Hyprland`, `hyprland`, and wrapper spellings such as Nix's `.Hyprland-wrapped`.
+fn is_hyprland_executable(name: &str) -> bool {
+    let base = name.trim_start_matches('.');
+    let base = base.strip_suffix("-wrapped").unwrap_or(base);
+    base == "Hyprland" || base == "hyprland"
+}
 fn current_session() -> Result<ReadSession, String> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
@@ -574,18 +582,26 @@ pub fn live_eval(lua: &str) -> Result<String, String> {
     if lua.len() > 512 * 1024 || lua.contains('\0') {
         return Err("Generated Lua is too large to try live".into());
     }
-    let session = current_session()?;
-    let reply = session.send(format!("eval {lua}").as_bytes())?;
-    Ok(String::from_utf8_lossy(&reply)
-        .trim()
-        .chars()
-        .take(4096)
-        .collect())
+    live_send(format!("eval {lua}").as_bytes())
 }
 /// Reload the compositor's on-disk configuration, discarding live trials.
 pub fn live_reload() -> Result<String, String> {
-    let session = current_session()?;
-    let reply = session.send(b"reload")?;
+    live_send(b"reload")
+}
+/// Reuse one verified session: attaching fingerprints the whole executable, which is
+/// too slow per edit. `send` rechecks identity cheaply; on failure we re-attach once.
+fn live_send(wire: &[u8]) -> Result<String, String> {
+    static SESSION: std::sync::Mutex<Option<ReadSession>> = std::sync::Mutex::new(None);
+    let mut cached = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    if cached.as_ref().is_some_and(|s| s.recheck().is_err()) {
+        *cached = None;
+    }
+    let session = match cached.take() {
+        Some(session) => session,
+        None => current_session()?,
+    };
+    let reply = session.send(wire)?;
+    *cached = Some(session);
     Ok(String::from_utf8_lossy(&reply)
         .trim()
         .chars()
@@ -629,6 +645,20 @@ mod tests {
         .unwrap();
         let listener = UnixListener::bind(root.join("hypr/test/.socket.sock")).unwrap();
         (root, listener)
+    }
+    #[test]
+    fn wrapped_hyprland_executables_are_recognised() {
+        for name in [
+            "Hyprland",
+            "hyprland",
+            ".Hyprland-wrapped",
+            ".hyprland-wrapped",
+        ] {
+            assert!(is_hyprland_executable(name), "{name}");
+        }
+        for name in ["sh", "Hyprlandx", "evil-Hyprland", ".Hyprland-wrapped-x"] {
+            assert!(!is_hyprland_executable(name), "{name}");
+        }
     }
     #[test]
     fn selected_session_only_uses_fixed_read_queries() {
