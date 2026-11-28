@@ -10,6 +10,7 @@ mod monitors;
 mod presentation;
 mod preview;
 mod reconciliation;
+mod review;
 mod rule_forms;
 mod rules;
 mod selector_forms;
@@ -1227,6 +1228,21 @@ fn main() {
         worker::entry();
         return;
     }
+    let first = std::env::args_os().nth(1);
+    if let Some(mode @ ("--ui-tour" | "--preview-frames")) = first.as_ref().and_then(|a| a.to_str())
+    {
+        let dir = std::env::args_os()
+            .nth(2)
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| "review".into());
+        if mode == "--ui-tour" {
+            review::tour(dir);
+        } else {
+            gtk::init().expect("GTK initialisation");
+            review::frames(dir);
+        }
+        return;
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-workspace")) {
         let result = std::env::args_os()
             .nth(2)
@@ -1410,6 +1426,8 @@ mod tests {
         selection.set_selected(border);
         let split = window
             .content()
+            .and_downcast::<adw::ToastOverlay>()
+            .and_then(|overlay| overlay.child())
             .and_downcast::<adw::NavigationSplitView>()
             .unwrap();
         let context = gtk::glib::MainContext::default();

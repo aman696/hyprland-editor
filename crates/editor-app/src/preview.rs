@@ -112,6 +112,36 @@ pub enum Scenario {
     Monitor,
 }
 impl Scenario {
+    pub const ALL: [Scenario; 12] = [
+        Self::OpenClose,
+        Self::Move,
+        Self::Workspace,
+        Self::Special,
+        Self::Layer,
+        Self::Focus,
+        Self::Dim,
+        Self::BorderAngle,
+        Self::Zoom,
+        Self::Popup,
+        Self::Dpms,
+        Self::Monitor,
+    ];
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::OpenClose => "window-open-close",
+            Self::Move => "window-move",
+            Self::Workspace => "workspace-switch",
+            Self::Special => "special-workspace",
+            Self::Layer => "layer-panel",
+            Self::Focus => "focus-border",
+            Self::Dim => "dim-inactive",
+            Self::BorderAngle => "border-angle",
+            Self::Zoom => "zoom",
+            Self::Popup => "popup",
+            Self::Dpms => "dpms",
+            Self::Monitor => "monitor-added",
+        }
+    }
     pub fn for_node(node: &str) -> Self {
         match node {
             "windowsMove" => Self::Move,

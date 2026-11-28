@@ -351,7 +351,7 @@ fn edit_node(draft: &mut Draft, version: &str, leaf: &str, change: impl FnOnce(&
 }
 
 /// Whole-tree animation profiles for a quick starting point.
-fn profile(name: &str) -> Draft {
+pub fn profile(name: &str) -> Draft {
     let mut d = Draft::default();
     let all = presets();
     let p = |n: &str| all.iter().find(|p| p.name == n).unwrap();
@@ -461,23 +461,12 @@ struct Studio {
 }
 impl Studio {
     fn recompute(&self) {
-        let draft = self.draft.borrow();
-        let c = curves(&draft);
-        let Ok(resolved) = draft.resolve(&self.version) else {
+        let scenario = Scenario::for_node(&self.node.borrow());
+        let Some(anims) = scenario_anims(&self.draft.borrow(), &self.version, scenario) else {
             return;
         };
-        let scenario = Scenario::for_node(&self.node.borrow());
         self.scenario.set(scenario);
-        *self.anims.borrow_mut() = scenario
-            .nodes()
-            .iter()
-            .map(|n| {
-                resolved.get(*n).map_or_else(Anim::instant, |r| Anim {
-                    motion: motion(&c, &r.value),
-                    style: r.value.style.clone(),
-                })
-            })
-            .collect();
+        *self.anims.borrow_mut() = anims;
         self.clock.set(0.);
     }
     fn tick(&self) -> f64 {
@@ -520,7 +509,25 @@ fn row_summary(draft: &Draft, version: &str, leaf: &str) -> String {
     text
 }
 
-pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label) {
+/// Resolved animations that drive a preview scenario for a draft.
+pub fn scenario_anims(draft: &Draft, version: &str, scenario: Scenario) -> Option<Vec<Anim>> {
+    let c = curves(draft);
+    let resolved = draft.resolve(version).ok()?;
+    Some(
+        scenario
+            .nodes()
+            .iter()
+            .map(|n| {
+                resolved.get(*n).map_or_else(Anim::instant, |r| Anim {
+                    motion: motion(&c, &r.value),
+                    style: r.value.style.clone(),
+                })
+            })
+            .collect(),
+    )
+}
+
+pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label) -> adw::Window {
     let version = state.borrow().draft.version.clone();
     let initial = {
         let s = state.borrow();
@@ -1358,6 +1365,7 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
         });
     }
     win.present();
+    win
 }
 
 #[cfg(test)]

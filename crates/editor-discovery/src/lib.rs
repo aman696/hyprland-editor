@@ -610,9 +610,12 @@ mod tests {
         thread,
     };
     fn fixture() -> (PathBuf, UnixListener) {
+        // Parallel tests can read identical clock values; a counter keeps roots unique.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
-            "he-ipc-{}-{}",
+            "he-ipc-{}-{}-{}",
             std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
