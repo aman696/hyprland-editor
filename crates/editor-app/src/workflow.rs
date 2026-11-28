@@ -56,6 +56,24 @@ fn read_import(
 ) -> Result<Imported, String> {
     read_import_for_review(path, catalogue, version, false)
 }
+/// Put declarations rebuilt from retained source ahead of the kept drafts,
+/// renaming rebuilt ids that collide with kept ones to `{prefix}-{serial}`.
+fn prepend_rebuilt<T>(
+    mut rebuilt: Vec<T>,
+    kept: &mut Vec<T>,
+    prefix: &str,
+    id: impl Fn(&mut T) -> &mut String,
+) {
+    for (n, item) in rebuilt.iter_mut().enumerate() {
+        let mut serial = n;
+        while kept.iter_mut().any(|old| *id(old) == *id(item)) {
+            *id(item) = format!("{prefix}-{serial}");
+            serial += 1;
+        }
+    }
+    rebuilt.append(kept);
+    *kept = rebuilt;
+}
 fn read_import_for_review(
     path: PathBuf,
     catalogue: Vec<Setting>,
@@ -165,111 +183,82 @@ fn read_import_for_review(
                 }
             }
             if workspace.legacy_rule_origin_sha256.is_none() {
-                let mut rebuilt = doc.rules.rules.clone();
-                for (n, rule) in rebuilt.iter_mut().enumerate() {
-                    let mut serial = n;
-                    while workspace.rules.iter().any(|old| old.id == rule.id) {
-                        rule.id = format!("rebuilt-rule-{serial}");
-                        serial += 1;
-                    }
-                }
-                rebuilt.append(&mut workspace.rules);
-                hyprland_editor_core::rule::validate(&rebuilt, &workspace.draft.version)?;
-                workspace.rules = rebuilt;
+                prepend_rebuilt(
+                    doc.rules.rules.clone(),
+                    &mut workspace.rules,
+                    "rebuilt-rule",
+                    |x| &mut x.id,
+                );
+                hyprland_editor_core::rule::validate(&workspace.rules, &workspace.draft.version)?;
                 if !doc.rules.rules.is_empty() {
                     legacy_projection_changed = true;
                 }
             }
             if workspace.legacy_device_origin_sha256.is_none() {
-                let mut rebuilt = doc.devices.devices.clone();
-                for (n, spec) in rebuilt.iter_mut().enumerate() {
-                    let mut serial = n;
-                    while workspace.devices.iter().any(|old| old.id == spec.id) {
-                        spec.id = format!("rebuilt-device-{serial}");
-                        serial += 1;
-                    }
-                }
-                rebuilt.append(&mut workspace.devices);
-                hyprland_editor_core::device::validate(&rebuilt, &workspace.draft.version)?;
-                workspace.devices = rebuilt;
+                prepend_rebuilt(
+                    doc.devices.devices.clone(),
+                    &mut workspace.devices,
+                    "rebuilt-device",
+                    |x| &mut x.id,
+                );
+                hyprland_editor_core::device::validate(
+                    &workspace.devices,
+                    &workspace.draft.version,
+                )?;
                 if !doc.devices.devices.is_empty() {
                     legacy_projection_changed = true;
                 }
             }
             if workspace.legacy_gesture_origin_sha256.is_none() {
-                let mut rebuilt = doc.gestures.draft.declarations.clone();
-                for (n, spec) in rebuilt.iter_mut().enumerate() {
-                    let mut serial = n;
-                    while workspace
-                        .gestures
-                        .declarations
-                        .iter()
-                        .any(|s| s.id == spec.id)
-                    {
-                        spec.id = format!("rebuilt-gesture-{serial}");
-                        serial += 1;
-                    }
-                }
-                rebuilt.append(&mut workspace.gestures.declarations);
-                workspace.gestures.declarations = rebuilt;
+                prepend_rebuilt(
+                    doc.gestures.draft.declarations.clone(),
+                    &mut workspace.gestures.declarations,
+                    "rebuilt-gesture",
+                    |x| &mut x.id,
+                );
                 workspace.gestures.validate(&workspace.draft.version)?;
                 if !doc.gestures.draft.is_empty() {
                     legacy_projection_changed = true;
                 }
             }
             if workspace.legacy_animation_origin_sha256.is_none() {
-                let mut rebuilt = doc.animations.draft.declarations.clone();
-                for (n, d) in rebuilt.iter_mut().enumerate() {
-                    let mut serial = n;
-                    while workspace
-                        .animations
-                        .declarations
-                        .iter()
-                        .any(|old| old.id == d.id)
-                    {
-                        d.id = format!("rebuilt-animation-{serial}");
-                        serial += 1;
-                    }
-                }
-                rebuilt.append(&mut workspace.animations.declarations);
-                workspace.animations.declarations = rebuilt;
+                prepend_rebuilt(
+                    doc.animations.draft.declarations.clone(),
+                    &mut workspace.animations.declarations,
+                    "rebuilt-animation",
+                    |x| &mut x.id,
+                );
                 workspace.animations.validate(&workspace.draft.version)?;
                 if !doc.animations.draft.is_empty() {
                     legacy_projection_changed = true;
                 }
             }
             if workspace.legacy_workspace_origin_sha256.is_none() {
-                let mut rebuilt = doc.workspaces.rules.clone();
-                for (n, rule) in rebuilt.iter_mut().enumerate() {
-                    let mut serial = n;
-                    while workspace
-                        .workspace_rules
-                        .iter()
-                        .any(|old| old.id == rule.id)
-                    {
-                        rule.id = format!("rebuilt-workspace-{serial}");
-                        serial += 1;
-                    }
-                }
-                rebuilt.append(&mut workspace.workspace_rules);
-                hyprland_editor_core::workspace_rule::validate(&rebuilt, &workspace.draft.version)?;
-                workspace.workspace_rules = rebuilt;
+                prepend_rebuilt(
+                    doc.workspaces.rules.clone(),
+                    &mut workspace.workspace_rules,
+                    "rebuilt-workspace",
+                    |x| &mut x.id,
+                );
+                hyprland_editor_core::workspace_rule::validate(
+                    &workspace.workspace_rules,
+                    &workspace.draft.version,
+                )?;
                 if !doc.workspaces.rules.is_empty() {
                     legacy_projection_changed = true;
                 }
             }
             if workspace.legacy_monitor_origin_sha256.is_none() {
-                let mut rebuilt = doc.monitors.rules.clone();
-                for (n, rule) in rebuilt.iter_mut().enumerate() {
-                    let mut serial = n;
-                    while workspace.monitors.iter().any(|old| old.id == rule.id) {
-                        rule.id = format!("rebuilt-monitor-{serial}");
-                        serial += 1;
-                    }
-                }
-                rebuilt.append(&mut workspace.monitors);
-                hyprland_editor_core::monitor::validate(&rebuilt, &workspace.draft.version)?;
-                workspace.monitors = rebuilt;
+                prepend_rebuilt(
+                    doc.monitors.rules.clone(),
+                    &mut workspace.monitors,
+                    "rebuilt-monitor",
+                    |x| &mut x.id,
+                );
+                hyprland_editor_core::monitor::validate(
+                    &workspace.monitors,
+                    &workspace.draft.version,
+                )?;
                 legacy_projection_changed = true;
             }
             if workspace.legacy_monitor_origin_sha256.is_some()
