@@ -49,3 +49,19 @@ fn stock_native_example_imports_and_round_trips() {
     let copy = doc.edited_copy(&doc.report.draft, &catalogue()).unwrap();
     assert_eq!(copy, STOCK_CONF);
 }
+
+#[test]
+fn stock_native_session_edits_leave_no_trailing_spaces() {
+    use hyprland_editor_core::legacy_session;
+    let doc = legacy::Document::new(STOCK_CONF.into(), &catalogue()).unwrap();
+    let mut session = doc.session.draft.clone();
+    session.entries.remove(0);
+    let copy = legacy_session::edited_copy(STOCK_CONF, &session).unwrap();
+    assert!(!copy.lines().any(|line| line.ends_with(' ')), "{copy}");
+    // A space still separates a rewritten entry from its trailing comment.
+    let source = "env = A,1 # first\nenv = B,2\n";
+    let mut session = legacy_session::inspect(source).unwrap().draft;
+    session.entries.swap(0, 1);
+    let copy = legacy_session::edited_copy(source, &session).unwrap();
+    assert_eq!(copy, "env = B,2 # first\nenv = A,1\n");
+}

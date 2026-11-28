@@ -147,7 +147,9 @@ pub fn edited_copy(content: &str, target: &Draft) -> Result<String, String> {
             {
                 continue;
             }
-            format!("{} ", encode(entry)?)
+            // Keep a space before a trailing comment, as the other codecs do.
+            let comment = content.as_bytes().get(site.statement.end) == Some(&b'#');
+            format!("{}{}", encode(entry)?, if comment { " " } else { "" })
         } else {
             String::new()
         };

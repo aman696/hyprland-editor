@@ -35,7 +35,7 @@
     "crates/editor-core/src/legacy_monitor/blocks.rs": "628d328965b14d372065ff573dd91ed54537fc0904fd4ee670476fa0a64ba8e0",
     "crates/editor-core/src/legacy_monitor.rs": "26d84e87a84f5ae61d908b5861f797b6cda413708cd912fca7b092797176c7ae",
     "crates/editor-core/src/legacy_rule.rs": "b5d3c0cf44215911f8686f0d900ce90abf4e3e8dc720be0a59237948b5720922",
-    "crates/editor-core/src/legacy_session.rs": "540fb86f3813ce326ed001ee8d023be2a5a180a0386cdb91274f886cf8aa87a0",
+    "crates/editor-core/src/legacy_session.rs": "161ab80c199a0ee50bb2a6d734070f0c0d69c9aafe17f1d0c1788cc6b45997cd",
     "crates/editor-core/src/legacy_syntax.rs": "4d768f0f311825248f55aa048c885447ff4dd0d9f570c7e5af96a22f2578c310",
     "crates/editor-core/src/legacy_variables.rs": "c9ed13affdd215849a3f14d1b49832162f096f5edbaae756c173526418e853ee",
     "crates/editor-core/src/legacy_workspace.rs": "94ccbabc8ee4765f877a451ca347a8e4a46bacf70b8b7b6334af47f696ce3de3",

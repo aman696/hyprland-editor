@@ -145,7 +145,7 @@ const NUMBER_COLORS_MODEL: &str =
 const SHADOWING_FROM: &str = "d0de77eed080a73b0085d85f30e8bbc309a618773af3cae91f4df411f6815f45";
 const SHADOWING_MODEL: &str =
     include_str!("../../../data/migrations/graph-model-before-lua-shadowing.json");
-const TO: &str = "6e481abe50f8c84a71b668a9b47cdb0ca2e02963f26be196df9e6b9a483307ed";
+const TO: &str = "9495f8d73aad3638e071b0fbd3b13f89a98f920fb10efb4ab7226b9b6c0886de";
 const OLD: &str = include_str!("../../../data/migrations/graph-model-before-projection.json");
 const FROM_PROJECTION: &str = "046fb098cb5c1f38d6922f37274cfcba56818ec35c68dbcd5d78fc1e5e4d7371";
 const PROJECTION: &str = include_str!("../../../data/migrations/graph-model-projection.json");
@@ -2131,7 +2131,8 @@ fn before_shadowing_transition(from: &str) -> Result<(), String> {
     Ok(())
 }
 /// Lua loop variables and helper parameters named like API globals (`hl`,
-/// `ipairs`, `tostring`) leave the loop or helper opaque.
+/// `ipairs`, `tostring`) leave the loop or helper opaque; rewritten native
+/// session entries no longer end in a space unless a comment follows.
 fn transition(from: &str) -> Result<(), String> {
     if lua::source_hash(SHADOWING_MODEL) != SHADOWING_FROM || lua::source_hash(CURRENT) != TO {
         return Err("No reviewed Lua shadowing transition is available".into());
@@ -2152,7 +2153,11 @@ fn transition(from: &str) -> Result<(), String> {
     if old.len() != 126
         || new.len() != 126
         || new.keys().any(|k| !old.contains_key(k))
-        || changed != ["crates/editor-core/src/lua.rs"]
+        || changed
+            != [
+                "crates/editor-core/src/legacy_session.rs",
+                "crates/editor-core/src/lua.rs",
+            ]
     {
         return Err("The Lua shadowing model differs from its reviewed transition.".into());
     }
