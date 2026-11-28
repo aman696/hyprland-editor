@@ -115,6 +115,7 @@ pub fn menu_model() -> gtk::gio::Menu {
     let menu = gtk::gio::Menu::new();
     let files = gtk::gio::Menu::new();
     files.append(Some("Animation Studio"), Some("win.animation-studio"));
+    files.append(Some("Try Draft on Hyprland"), Some("win.try-live"));
     files.append(Some("Import Configuration…"), Some("win.import"));
     files.append(Some("Save Draft"), Some("win.save-draft"));
     files.append(Some("Save Project As…"), Some("win.save-project-as"));

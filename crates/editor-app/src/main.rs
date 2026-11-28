@@ -1272,10 +1272,10 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     status.add_css_class("dim-label");
     status.add_css_class("status-bar");
     content.append(&status);
-    theme::pane(&sidebar_box, 6);
-    sidebar_box.set_margin_end(3);
-    theme::pane(&content, 6);
-    content.set_margin_start(3);
+    theme::pane(&sidebar_box, 5);
+    sidebar_box.set_margin_end(2);
+    theme::pane(&content, 5);
+    content.set_margin_start(2);
     let sidebar_page = adw::NavigationPage::new(&sidebar_box, "Hyprland Editor");
     let content_page = adw::NavigationPage::new(&content, "Settings");
     let split = adw::NavigationSplitView::builder()
@@ -1325,6 +1325,10 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
         .build();
     header.pack_end(&try_live);
     breakpoint.add_setters(&[(&studio_label, "visible", false)]);
+    // Narrow windows: Back replaces Home, and Try live moves to the main menu.
+    breakpoint.add_setters(&[(&home_button, "visible", false)]);
+    breakpoint.add_setters(&[(&try_live, "visible", false)]);
+    presentation::bridge(&window, "try-live", &try_live);
     {
         let p = panel.clone();
         let sel = selection.clone();
