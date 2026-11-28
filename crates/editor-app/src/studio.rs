@@ -1393,16 +1393,7 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
     {
         let toasts = toasts.clone();
         revert.connect_clicked(move |_| {
-            let toasts = toasts.clone();
-            gtk::glib::spawn_future_local(async move {
-                let result = gtk::gio::spawn_blocking(hyprland_editor_discovery::live_reload)
-                    .await
-                    .unwrap_or_else(|_| Err("Live worker failed".into()));
-                toasts.add_toast(adw::Toast::new(&match result {
-                    Ok(_) => "Hyprland reloaded your config from disk".to_string(),
-                    Err(e) => e,
-                }));
-            });
+            revert_live(&toasts);
         });
     }
     let commit: Rc<dyn Fn() -> Result<bool, String>> = Rc::new({
@@ -1445,6 +1436,20 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
     }
     win.present();
     win
+}
+
+/// Reload Hyprland's on-disk configuration, discarding live trials, and report it.
+pub(super) fn revert_live(toasts: &adw::ToastOverlay) {
+    let toasts = toasts.clone();
+    gtk::glib::spawn_future_local(async move {
+        let result = gtk::gio::spawn_blocking(hyprland_editor_discovery::live_reload)
+            .await
+            .unwrap_or_else(|_| Err("Live worker failed".into()));
+        toasts.add_toast(adw::Toast::new(&match result {
+            Ok(_) => "Hyprland reloaded your config from disk".into(),
+            Err(e) => format!("Revert failed: {e}"),
+        }));
+    });
 }
 
 #[cfg(test)]
