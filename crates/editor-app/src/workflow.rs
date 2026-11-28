@@ -960,7 +960,7 @@ pub(super) fn connect_diagnostics(
         }else if let Some(doc)=s.sources.get(&s.draft.version){
             ("Static Lua import diagnostics",if doc.report.diagnostics.is_empty(){"No unresolved syntax was found in the supported static subset. This is not a runtime validation certificate.".into()}else{doc.report.diagnostics.iter().map(|d|format!("Line {}: {}",d.line,d.message)).collect::<Vec<_>>().join("\n")})
         }else{drop(s);notice(&win,"No import report","Import a .lua or .conf source file to inspect its line diagnostics.");return;};
-        drop(s);let dialog=adw::Window::builder().title(title).transient_for(&win).default_width(760).default_height(500).build();let view=gtk::TextView::builder().editable(false).wrap_mode(gtk::WrapMode::WordChar).left_margin(16).right_margin(16).top_margin(16).bottom_margin(16).build();view.buffer().set_text(&text);dialog.set_content(Some(&gtk::ScrolledWindow::builder().child(&view).build()));dialog.present();
+        drop(s);let dialog=adw::Window::builder().title(title).transient_for(&win).default_width(760).default_height(500).build();let view=gtk::TextView::builder().editable(false).wrap_mode(gtk::WrapMode::WordChar).left_margin(16).right_margin(16).top_margin(16).bottom_margin(16).build();view.buffer().set_text(&text);dialog.set_content(Some(&super::controls::titled(&gtk::ScrolledWindow::builder().child(&view).build())));dialog.present();
     });
 }
 
@@ -1474,6 +1474,43 @@ pub(super) fn test_stock_configs(window: &adw::ApplicationWindow) {
             "Retained 33 settings, 47 binds, 22 animations, 1 monitor, 1 device, 1 gesture and 2 session entries; 4 lines unresolved."
         };
         assert!(status.text().starts_with(summary), "{}", status.text());
+        // Every editor opens on the imported declarations without changing them.
+        let snapshot = |state: &Shared| {
+            let s = state.borrow();
+            super::project_save::Snapshot::capture(&s)
+                .unwrap()
+                .workspace
+                .to_json(&s.catalogue)
+                .unwrap()
+        };
+        let imported = snapshot(&state);
+        let editors: [fn(&adw::ApplicationWindow, &Shared, &gtk::Label) -> adw::Window; 8] = [
+            |w, s, l| super::bindings::show(w, s, l),
+            |w, s, l| super::animations::show(w, s, l),
+            |w, s, l| super::monitors::show(w, s, l),
+            |w, s, l| super::devices::show(w, s, l, None),
+            |w, s, l| super::workspaces::show(w, s, l),
+            |w, s, l| super::rules::show(w, s, l),
+            |w, s, l| super::gestures::show(w, s, l),
+            |w, s, l| super::session_editor::show(w, s, l),
+        ];
+        for (index, show) in editors.into_iter().enumerate() {
+            let editor = show(window, &state, &status);
+            let context = gtk::glib::MainContext::default();
+            for _ in 0..20 {
+                while context.pending() {
+                    context.iteration(false);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(editor.is_visible(), "{name}: editor {index} did not open");
+            super::test_support::capture(&editor, &format!(".stock-{name}-{index}.png"));
+            editor.destroy();
+            assert!(
+                snapshot(&state) == imported,
+                "{name}: opening editor {index} changed the draft"
+            );
+        }
         {
             let mut s = state.borrow_mut();
             s.remember("general:border_size").unwrap();

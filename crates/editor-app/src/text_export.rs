@@ -217,7 +217,7 @@ fn review_format(
             }
         });
     });
-    dialog.set_content(Some(&content));
+    dialog.set_content(Some(&super::controls::titled(&content)));
     dialog.present();
     dialog
 }

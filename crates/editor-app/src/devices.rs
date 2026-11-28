@@ -307,7 +307,7 @@ fn show_with_devices(
             let index = if selected.selected() == gtk::INVALID_LIST_POSITION {
                 0
             } else {
-                (selected.selected() as usize).min(specs.len().saturating_sub(1))
+                super::controls::shown_index(selected.selected(), specs.len())
             };
             let names: Vec<String> = specs
                 .iter()

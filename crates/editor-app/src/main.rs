@@ -1081,6 +1081,11 @@ fn initial_state() -> Shared {
     }))
 }
 fn build(app: &adw::Application) -> adw::ApplicationWindow {
+    // A selectable label that takes initial focus would otherwise show all of
+    // its text selected when a window opens.
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_label_select_on_focus(false);
+    }
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Hyprland Editor")

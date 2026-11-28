@@ -210,7 +210,7 @@ pub(super) fn show_lua(
                 return;
             }
             let draft = current(&state);
-            let index = (selected.selected() as usize).min(draft.order.len().saturating_sub(1));
+            let index = super::controls::shown_index(selected.selected(), draft.order.len());
             let bind_index = std::collections::BTreeMap::<_, _>::from_iter(
                 draft.binds.iter().map(|b| (b.id.as_str(), b)),
             );
@@ -371,7 +371,7 @@ pub(super) fn show_lua(
     let win_c = win.downgrade();
     let flush_c = flush.clone();
     let feedback_c = feedback.clone();
-    review.connect_clicked(move |_|{if let Err(e)=flush_c(){feedback_c.set_text(&e);return;}let mut lua_draft=current(&state_c);lua_draft.legacy=None;let text=match lua_draft.export_lua(&state_c.borrow().draft.version){Ok(t)=>t,Err(_)=>return};let Some(parent)=win_c.upgrade()else{return;};let review=adw::Window::builder().title("Review Binding Lua").transient_for(&parent).modal(true).default_width(720).default_height(560).build();let box_=gtk::Box::new(gtk::Orientation::Vertical,12);box_.append(&label("This is a binding draft fragment. It does not apply shortcuts and must not replace a full configuration."));let view=gtk::TextView::builder().editable(false).monospace(true).wrap_mode(gtk::WrapMode::WordChar).build();view.buffer().set_text(&text);box_.append(&gtk::ScrolledWindow::builder().child(&view).vexpand(true).build());let copy=gtk::Button::with_label("Copy Reviewed Binding Lua");box_.append(&copy);let w=review.downgrade();copy.connect_clicked(move |_|{if let Some(w)=w.upgrade(){w.clipboard().set_text(&text);}});review.set_content(Some(&box_));review.present();});
+    review.connect_clicked(move |_|{if let Err(e)=flush_c(){feedback_c.set_text(&e);return;}let mut lua_draft=current(&state_c);lua_draft.legacy=None;let text=match lua_draft.export_lua(&state_c.borrow().draft.version){Ok(t)=>t,Err(_)=>return};let Some(parent)=win_c.upgrade()else{return;};let review=adw::Window::builder().title("Review Binding Lua").transient_for(&parent).modal(true).default_width(720).default_height(560).build();let box_=gtk::Box::new(gtk::Orientation::Vertical,12);box_.append(&label("This is a binding draft fragment. It does not apply shortcuts and must not replace a full configuration."));let view=gtk::TextView::builder().editable(false).monospace(true).wrap_mode(gtk::WrapMode::WordChar).build();view.buffer().set_text(&text);box_.append(&gtk::ScrolledWindow::builder().child(&view).vexpand(true).build());let copy=gtk::Button::with_label("Copy Reviewed Binding Lua");box_.append(&copy);let w=review.downgrade();copy.connect_clicked(move |_|{if let Some(w)=w.upgrade(){w.clipboard().set_text(&text);}});review.set_content(Some(&super::controls::titled(&box_)));review.present();});
     super::controls::confirm_discard_on_close(&win, {
         let flush = flush.clone();
         move || flush()
@@ -679,7 +679,7 @@ fn edit_bind(
                 return;
             }
             let list = local.borrow();
-            let index = (pick.selected() as usize).min(list.len().saturating_sub(1));
+            let index = super::controls::shown_index(pick.selected(), list.len());
             model.splice(
                 0,
                 model.n_items(),

@@ -689,7 +689,7 @@ fn review_upgrade(
                     if let Some(window)=weak.upgrade() {window.destroy();}
                 }
             });
-            review.set_content(Some(&content));
+            review.set_content(Some(&super::controls::titled(&content)));
             review.present();
         },
     );

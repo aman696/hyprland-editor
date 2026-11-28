@@ -332,3 +332,23 @@ pub(super) fn confirm_discard_on_close(
         }
     });
 }
+
+/// The list index a dropdown shows: its selection clamped to `len`, or the
+/// first item while nothing is selected yet (GTK's `INVALID_LIST_POSITION`).
+pub(super) fn shown_index(selected: u32, len: usize) -> usize {
+    if selected == gtk::INVALID_LIST_POSITION {
+        0
+    } else {
+        (selected as usize).min(len.saturating_sub(1))
+    }
+}
+
+/// `content` under a header bar: adw::Window draws no title bar or close
+/// button of its own.
+pub(super) fn titled(content: &impl IsA<gtk::Widget>) -> gtk::Box {
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    root.append(&adw::HeaderBar::new());
+    content.set_vexpand(true);
+    root.append(content);
+    root
+}

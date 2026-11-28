@@ -758,7 +758,7 @@ fn show_with_outputs(
                 return;
             }
             let rules = current(&state);
-            let index = (selected.selected() as usize).min(rules.len().saturating_sub(1));
+            let index = super::controls::shown_index(selected.selected(), rules.len());
             let names: Vec<String> = rules
                 .iter()
                 .enumerate()

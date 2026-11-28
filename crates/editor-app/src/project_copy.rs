@@ -158,7 +158,7 @@ pub(super) fn show(parent: &adw::ApplicationWindow, state: &Shared) -> adw::Wind
     review_page.append(&actions);
     stack.add_named(&review_page, Some("review"));
     content.append(&stack);
-    window.set_content(Some(&content));
+    window.set_content(Some(&super::controls::titled(&content)));
     let prepared = Rc::new(RefCell::new(None::<Rc<Prepared>>));
     let reviewed_generation = Rc::new(std::cell::Cell::new(0u64));
     let snapshot = prepared.clone();
@@ -306,7 +306,7 @@ pub(super) fn export_dialog(
     content.append(&choose);
     let status = label("");
     content.append(&status);
-    dialog.set_content(Some(&content));
+    dialog.set_content(Some(&super::controls::titled(&content)));
     let win = dialog.downgrade();
     let feedback = feedback.downgrade();
     let save = Arc::new(save);

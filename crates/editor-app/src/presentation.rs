@@ -206,7 +206,7 @@ pub fn connect_compatibility(window: &adw::ApplicationWindow, version: &gtk::Dro
             }
         });
         b.append(&done);
-        dialog.set_content(Some(&b));
+        dialog.set_content(Some(&super::controls::titled(&b)));
         dialog.present();
     });
     window.add_action(&action);

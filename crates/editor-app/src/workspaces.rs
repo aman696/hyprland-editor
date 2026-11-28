@@ -363,7 +363,7 @@ pub(super) fn show(
             let index = if pick.selected() == gtk::INVALID_LIST_POSITION {
                 0
             } else {
-                (pick.selected() as usize).min(rules.len().saturating_sub(1))
+                super::controls::shown_index(pick.selected(), rules.len())
             };
             let names = rules
                 .iter()

@@ -434,7 +434,7 @@ pub(super) fn show(
     let feedback = label("");
     feedback.set_widget_name("session-editor-status");
     content.append(&feedback);
-    window.set_content(Some(&content));
+    window.set_content(Some(&super::controls::titled(&content)));
     let add_weak = add.downgrade();
     kind.connect_selected_notify(move |kind| {
         if let Some(add) = add_weak.upgrade() {

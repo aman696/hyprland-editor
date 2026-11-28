@@ -534,7 +534,7 @@ fn editor(
                 );
                 field.set_selected(0);
             }
-            let index = (field.selected() as usize).min(keys.len() - 1);
+            let index = super::controls::shown_index(field.selected(), keys.len());
             let key = &keys[index];
             *active.borrow_mut() = Some((effect, key.clone()));
             while let Some(child) = body.first_child() {
@@ -784,7 +784,7 @@ pub(super) fn show(
             let index = if pick.selected() == gtk::INVALID_LIST_POSITION {
                 0
             } else {
-                (pick.selected() as usize).min(rules.len().saturating_sub(1))
+                super::controls::shown_index(pick.selected(), rules.len())
             };
             let names = rules
                 .iter()
