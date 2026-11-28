@@ -56,21 +56,29 @@ fn read_import(
 ) -> Result<Imported, String> {
     read_import_for_review(path, catalogue, version, false)
 }
-/// Put declarations rebuilt from retained source ahead of the kept drafts,
-/// renaming rebuilt ids that collide with kept ones to `{prefix}-{serial}`.
-fn prepend_rebuilt<T>(
-    mut rebuilt: Vec<T>,
-    kept: &mut Vec<T>,
+/// Rename `added` ids that collide with `kept` ones to `{prefix}-{serial}`.
+fn rename_colliding<T>(
+    added: &mut [T],
+    kept: &mut [T],
     prefix: &str,
     id: impl Fn(&mut T) -> &mut String,
 ) {
-    for (n, item) in rebuilt.iter_mut().enumerate() {
+    for (n, item) in added.iter_mut().enumerate() {
         let mut serial = n;
         while kept.iter_mut().any(|old| *id(old) == *id(item)) {
             *id(item) = format!("{prefix}-{serial}");
             serial += 1;
         }
     }
+}
+/// Put declarations rebuilt from retained source ahead of the kept drafts.
+fn prepend_rebuilt<T>(
+    mut rebuilt: Vec<T>,
+    kept: &mut Vec<T>,
+    prefix: &str,
+    id: impl Fn(&mut T) -> &mut String,
+) {
+    rename_colliding(&mut rebuilt, kept, prefix, id);
     rebuilt.append(kept);
     *kept = rebuilt;
 }
@@ -275,13 +283,9 @@ fn read_import_for_review(
                     })
                     .cloned()
                     .collect();
-                for (index, rule) in added.iter_mut().enumerate() {
-                    let mut serial = index;
-                    while workspace.monitors.iter().any(|old| old.id == rule.id) {
-                        rule.id = format!("rebuilt-block-{serial}");
-                        serial += 1;
-                    }
-                }
+                rename_colliding(&mut added, &mut workspace.monitors, "rebuilt-block", |x| {
+                    &mut x.id
+                });
                 workspace.monitors.extend(added);
                 hyprland_editor_core::monitor::validate(
                     &workspace.monitors,
