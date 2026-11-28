@@ -917,7 +917,11 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
         .build();
     lua_view.add_css_class("lua-view");
     let lua_expander = gtk::Expander::builder()
-        .label("Generated Lua")
+        .label(if legacy {
+            "Generated config"
+        } else {
+            "Generated Lua"
+        })
         .child(
             &gtk::ScrolledWindow::builder()
                 .child(&lua_view)
@@ -1121,10 +1125,15 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
             );
             style_row.set_sensitive(editable && e.enabled);
             scenario_label.set_text(Scenario::for_node(&leaf).title());
-            match draft.export_lua(&studio.version) {
+            let generated = if studio.legacy {
+                hyprland_editor_core::legacy_animation::export(&draft)
+            } else {
+                draft.export_lua(&studio.version)
+            };
+            match generated {
                 Ok(lua) => {
                     lua_view.buffer().set_text(if lua.is_empty() {
-                        "-- No animation overrides yet. Hyprland defaults apply."
+                        "No animation overrides yet. Hyprland defaults apply."
                     } else {
                         &lua
                     });
@@ -1157,7 +1166,13 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
                 if studio.live_generation.get() != generation {
                     return;
                 }
-                let Ok(lua) = studio.draft.borrow().export_lua(&studio.version) else {
+                let legacy = studio.legacy;
+                let text = if legacy {
+                    hyprland_editor_core::legacy_animation::export(&studio.draft.borrow())
+                } else {
+                    studio.draft.borrow().export_lua(&studio.version)
+                };
+                let Ok(lua) = text else {
                     return;
                 };
                 if lua.is_empty() {
@@ -1166,12 +1181,21 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
                 let toasts = toasts.clone();
                 gtk::glib::spawn_future_local(async move {
                     let result = gtk::gio::spawn_blocking(move || {
-                        hyprland_editor_discovery::live_eval(&lua)
+                        if legacy {
+                            hyprland_editor_discovery::live_keywords(&lua)
+                        } else {
+                            hyprland_editor_discovery::live_eval(&lua)
+                        }
                     })
                     .await
                     .unwrap_or_else(|_| Err("Live worker failed".into()));
                     match result {
-                        Ok(reply) if reply.is_empty() || reply == "ok" => {}
+                        Ok(reply)
+                            if reply
+                                .lines()
+                                .map(str::trim)
+                                .filter(|l| !l.is_empty())
+                                .all(|l| l == "ok") => {}
                         Ok(reply) => toasts.add_toast(adw::Toast::new(&format!(
                             "Hyprland replied: {}",
                             reply.lines().next().unwrap_or_default()
@@ -1432,6 +1456,18 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
 mod tests {
     use super::*;
     use hyprland_editor_core::{AUDITED_MAIN, BASELINE};
+    #[test]
+    fn legacy_mode_converts_springs_and_exports_native_lines() {
+        let mut d = profile("Bouncy");
+        to_mode(&mut d, true);
+        assert!(d.declarations.iter().all(|x| x.legacy));
+        d.validate(BASELINE).unwrap();
+        let text = hyprland_editor_core::legacy_animation::export(&d).unwrap();
+        assert!(text.contains("bezier = overshot"));
+        assert!(text.contains("animation = windowsIn,1,6,overshot,popin 60%"));
+        assert!(!text.contains("spring"));
+        d.resolve(BASELINE).unwrap();
+    }
     #[test]
     fn profiles_validate_on_both_snapshots() {
         for version in [BASELINE, AUDITED_MAIN] {

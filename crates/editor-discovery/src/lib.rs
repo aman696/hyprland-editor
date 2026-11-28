@@ -617,6 +617,41 @@ pub fn live_eval(lua: &str) -> Result<String, String> {
     }
     live_send(format!("eval {lua}").as_bytes())
 }
+/// Live trial for native `hyprland.conf` drafts: each generated `key = value` line is
+/// sent as `keyword key value` in one IPC batch. Lines come from typed encoders only.
+pub fn live_keywords(lines: &str) -> Result<String, String> {
+    let wire = keyword_batch(lines)?;
+    if wire.is_empty() {
+        return Ok(String::new());
+    }
+    live_send(wire.as_bytes())
+}
+fn keyword_batch(lines: &str) -> Result<String, String> {
+    let mut commands = vec![];
+    for line in lines.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let (key, value) = line
+            .split_once('=')
+            .ok_or("Generated native line has no '='")?;
+        let (key, value) = (key.trim(), value.trim());
+        if key.is_empty()
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+            || value.contains([';', '\n', '\0'])
+        {
+            return Err(format!("Cannot send '{key}' as a live keyword"));
+        }
+        commands.push(format!("keyword {key} {value}"));
+    }
+    if commands.len() > 4096 {
+        return Err("Too many live keywords".into());
+    }
+    Ok(if commands.is_empty() {
+        String::new()
+    } else {
+        format!("[[BATCH]]{}", commands.join(";"))
+    })
+}
 /// Reload the compositor's on-disk configuration, discarding live trials.
 pub fn live_reload() -> Result<String, String> {
     live_send(b"reload")
@@ -760,6 +795,17 @@ mod tests {
         .unwrap();
         let listener = UnixListener::bind(root.join("hypr/test/.socket.sock")).unwrap();
         (root, listener)
+    }
+    #[test]
+    fn native_lines_become_one_keyword_batch() {
+        assert_eq!(
+            keyword_batch("bezier = o,0.05,0.9,0.1,1.05\nanimation = windowsIn,1,4,o,popin 80%\n")
+                .unwrap(),
+            "[[BATCH]]keyword bezier o,0.05,0.9,0.1,1.05;keyword animation windowsIn,1,4,o,popin 80%"
+        );
+        assert!(keyword_batch("animation = a;dispatch exec x").is_err());
+        assert!(keyword_batch("bad key = 1").is_err());
+        assert_eq!(keyword_batch("").unwrap(), "");
     }
     #[test]
     fn wrapped_hyprland_executables_are_recognised() {
