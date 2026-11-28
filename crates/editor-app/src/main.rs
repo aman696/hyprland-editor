@@ -1894,17 +1894,8 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    use super::test_support::descendants;
     use super::*;
-    fn descendants(widget: &gtk::Widget) -> Vec<gtk::Widget> {
-        let mut out = vec![];
-        let mut child = widget.first_child();
-        while let Some(w) = child {
-            out.push(w.clone());
-            out.extend(descendants(&w));
-            child = w.next_sibling();
-        }
-        out
-    }
     fn click(window: &adw::ApplicationWindow, text: &str) {
         let button = descendants(window.upcast_ref())
             .into_iter()

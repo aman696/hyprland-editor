@@ -776,16 +776,7 @@ pub(super) fn test_detected_devices(parent: &adw::ApplicationWindow) {
 
 #[cfg(test)]
 pub(super) fn test_editor(window: &adw::ApplicationWindow) {
-    fn descendants(w: &gtk::Widget) -> Vec<gtk::Widget> {
-        let mut all = vec![];
-        let mut child = w.first_child();
-        while let Some(w) = child {
-            all.push(w.clone());
-            all.extend(descendants(&w));
-            child = w.next_sibling();
-        }
-        all
-    }
+    use super::test_support::descendants;
     fn click(win: &adw::Window, text: &str) {
         descendants(win.upcast_ref())
             .into_iter()

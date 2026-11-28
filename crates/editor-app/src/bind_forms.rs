@@ -697,16 +697,7 @@ pub(super) fn test_field(
 
 #[cfg(test)]
 pub(super) fn test_recording() {
-    fn descendants(w: &gtk::Widget) -> Vec<gtk::Widget> {
-        let mut out = vec![];
-        let mut child = w.first_child();
-        while let Some(w) = child {
-            out.push(w.clone());
-            out.extend(descendants(&w));
-            child = w.next_sibling();
-        }
-        out
-    }
+    use super::test_support::descendants;
     for (version, text) in [
         (hyprland_editor_core::BASELINE, "CONTROL + code:030"),
         (hyprland_editor_core::BASELINE, "mouse:0272"),

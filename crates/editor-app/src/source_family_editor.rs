@@ -370,16 +370,7 @@ fn editor(
 
 #[cfg(test)]
 pub(super) fn test_workflow(parent: &adw::ApplicationWindow, state: &Shared) {
-    fn descendants(root: &gtk::Widget) -> Vec<gtk::Widget> {
-        let mut result = vec![];
-        let mut child = root.first_child();
-        while let Some(widget) = child {
-            result.push(widget.clone());
-            result.extend(descendants(&widget));
-            child = widget.next_sibling();
-        }
-        result
-    }
+    use super::test_support::descendants;
     fn named<T: gtk::glib::object::IsA<gtk::Widget> + gtk::glib::object::IsClass>(
         root: &gtk::Widget,
         name: &str,

@@ -54,3 +54,16 @@ pub(super) fn capture(window: &impl gtk::prelude::IsA<gtk::Native>, suffix: &str
         .save_to_png(format!("{path}{suffix}"))
         .unwrap();
 }
+
+/// Every widget under `root`, depth first, in sibling order.
+pub(super) fn descendants(root: &gtk::Widget) -> Vec<gtk::Widget> {
+    use gtk::prelude::*;
+    let mut out = vec![];
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        out.push(widget.clone());
+        out.extend(descendants(&widget));
+        child = widget.next_sibling();
+    }
+    out
+}

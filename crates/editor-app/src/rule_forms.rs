@@ -604,16 +604,7 @@ pub(super) fn string(parent: &gtk::Box, key: &str, raw: Option<String>) -> Optio
 
 #[cfg(test)]
 pub(super) fn test_forms() {
-    fn descendants(w: &gtk::Widget) -> Vec<gtk::Widget> {
-        let mut out = vec![];
-        let mut child = w.first_child();
-        while let Some(w) = child {
-            out.push(w.clone());
-            out.extend(descendants(&w));
-            child = w.next_sibling();
-        }
-        out
-    }
+    use super::test_support::descendants;
     for (key, raw) in [
         ("opacity", "opacity 0.5 override"),
         ("opacity", "unmodeled value"),

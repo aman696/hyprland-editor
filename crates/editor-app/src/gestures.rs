@@ -1172,16 +1172,7 @@ pub(super) fn show(
 }
 #[cfg(test)]
 pub(super) fn test_editor(parent: &adw::ApplicationWindow) {
-    fn descendants(w: &gtk::Widget) -> Vec<gtk::Widget> {
-        let mut out = vec![];
-        let mut child = w.first_child();
-        while let Some(w) = child {
-            out.push(w.clone());
-            out.extend(descendants(&w));
-            child = w.next_sibling();
-        }
-        out
-    }
+    use super::test_support::descendants;
     fn widget<T: IsA<gtk::Widget> + gtk::glib::object::ObjectType>(
         win: &adw::Window,
         name: &str,

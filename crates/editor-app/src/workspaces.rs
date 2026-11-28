@@ -545,16 +545,7 @@ pub(super) fn show(
 
 #[cfg(test)]
 pub(super) fn test_editor(parent: &adw::ApplicationWindow) {
-    fn descendants(w: &gtk::Widget) -> Vec<gtk::Widget> {
-        let mut out = vec![];
-        let mut child = w.first_child();
-        while let Some(w) = child {
-            out.push(w.clone());
-            out.extend(descendants(&w));
-            child = w.next_sibling();
-        }
-        out
-    }
+    use super::test_support::descendants;
     fn click(win: &adw::Window, text: &str) {
         for e in descendants(win.upcast_ref())
             .into_iter()

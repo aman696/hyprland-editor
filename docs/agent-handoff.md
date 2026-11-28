@@ -13,7 +13,7 @@ Read this first when continuing work in a new Claude Code session. Keep it curre
 - Verification before pushing: `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace`, and the GUI smoke test under Xvfb (see `.github/workflows/ci.yml`). Changing files under `crates/editor-core/src` or the pinned data requires `python3 scripts/generate_graph_model.py`.
 - Local builds need `liblua5.4-dev` in addition to the README's GTK dependencies. `scripts/runtime_path_probe.py --check` records host library paths and fails outside CI; that is expected.
 
-## State (2026-11-28, about 17:45 UTC)
+## State (2026-11-28, about 18:05 UTC)
 
 Done:
 - Animation Studio (`crates/editor-app/src/studio.rs`, `preview.rs`): every animation node, a simulated preview, curve presets, whole-tree presets, live trial on Hyprland (`eval` for Lua drafts, a `[[BATCH]]` of `keyword` commands for native `hyprland.conf` drafts) and revert with `reload`.
@@ -22,7 +22,10 @@ Done:
 - Engine review fixes: wrapped executables (Nix), legacy import robustness, 3-value gaps, a cached live session.
 - Merged `codex/source-graph` (107 commits). All `codex/*` branches are contained in this branch.
 
+- Simplification pass (behaviour unchanged, all checks green): shared helpers for dirty tracking (`family_changed`), live reply checks and Revert, retained-source rebuilds (`prepend_rebuilt`), editor windows and the discard-on-close dialog (`controls.rs`), and test helpers (`test_support::{capture, descendants}`).
+
 Pending:
+- Owner's overnight request (2026-11-28): get the app into the best working condition possible. Drive every editor under Xvfb (open, edit, save, reopen, export), check Lua and hyprland.conf round trips, and fix what breaks. Functional fixes come before more simplification.
 - `main` was fast-forwarded to 5656197. Deleting the nine merged `codex/*` branches was refused (HTTP 403 from the session's git proxy); the owner deletes them on GitHub.
 - The header "Try live" button now handles native drafts (`live_native.rs`): settings, animations and monitors go as a keyword batch, other families are held back. The IPC replies were checked against Hyprland 0.55.4 and 0.57.2 source: see `docs/live-mode-wire-format.md`. Hyprland can't run in the cloud container (no `/dev/dri`); don't retry.
 - Non-studio editors still use the older modal forms. That is UI work, so it comes last.

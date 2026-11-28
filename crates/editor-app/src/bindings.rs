@@ -860,17 +860,8 @@ fn edit_bind(
 
 #[cfg(test)]
 pub(super) fn test_editor(window: &adw::ApplicationWindow) {
+    use super::test_support::descendants;
     use hyprland_editor_core::{Value, BASELINE};
-    fn descendants(w: &gtk::Widget) -> Vec<gtk::Widget> {
-        let mut out = vec![];
-        let mut child = w.first_child();
-        while let Some(w) = child {
-            out.push(w.clone());
-            out.extend(descendants(&w));
-            child = w.next_sibling();
-        }
-        out
-    }
     fn click(win: &adw::Window, text: &str) {
         for e in descendants(win.upcast_ref())
             .into_iter()
