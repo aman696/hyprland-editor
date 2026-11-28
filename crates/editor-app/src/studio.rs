@@ -289,6 +289,7 @@ fn ensure_preset(draft: &mut Draft, preset: &Preset) {
         draft.declarations.insert(
             0,
             Declaration {
+                legacy: false,
                 id,
                 operation: Operation::Curve(Curve {
                     name: preset.name.into(),
@@ -336,6 +337,7 @@ fn edit_node(draft: &mut Draft, version: &str, leaf: &str, change: impl FnOnce(&
             }
             let id = unique_id(draft, &format!("anim-{leaf}"));
             draft.declarations.push(Declaration {
+                legacy: false,
                 id,
                 operation: Operation::Node(node),
             });
@@ -347,6 +349,35 @@ fn edit_node(draft: &mut Draft, version: &str, leaf: &str, change: impl FnOnce(&
         if n.speed.is_none() {
             n.speed = Some(Value::Float(8.));
         }
+    }
+}
+
+/// Put every declaration in the draft's source mode. A native `hyprland.conf` draft has
+/// no spring codec, so spring references become the `overshot` Bézier there.
+pub fn to_mode(draft: &mut Draft, legacy: bool) {
+    if legacy {
+        let springs = draft.declarations.iter().any(|d| match &d.operation {
+            Operation::Node(n) => n.spring.is_some(),
+            Operation::Curve(c) => matches!(c.shape, CurveKind::Spring { .. }),
+        });
+        if springs {
+            draft
+                .declarations
+                .retain(|d| !matches!(&d.operation, Operation::Curve(c) if matches!(c.shape, CurveKind::Spring { .. })));
+            if let Some(p) = presets().into_iter().find(|p| p.name == "overshot") {
+                ensure_preset(draft, &p);
+            }
+            for d in &mut draft.declarations {
+                if let Operation::Node(n) = &mut d.operation {
+                    if n.spring.take().is_some() {
+                        n.bezier = Some("overshot".into());
+                    }
+                }
+            }
+        }
+    }
+    for d in &mut draft.declarations {
+        d.legacy = legacy;
     }
 }
 
@@ -371,6 +402,7 @@ pub fn profile(name: &str) -> Draft {
         };
         let id = unique_id(d, &format!("anim-{leaf}"));
         d.declarations.push(Declaration {
+            legacy: false,
             id,
             operation: Operation::Node(node),
         });
@@ -444,6 +476,7 @@ pub fn profile(name: &str) -> Draft {
 pub const PROFILES: [&str; 5] = ["Smooth", "Snappy", "Bouncy", "Slide", "Off"];
 
 struct Studio {
+    legacy: bool,
     draft: RefCell<Draft>,
     committed: RefCell<Draft>,
     version: String,
@@ -524,6 +557,7 @@ pub fn scenario_anims(draft: &Draft, version: &str, scenario: Scenario) -> Optio
 
 pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label) -> adw::Window {
     let version = state.borrow().draft.version.clone();
+    let legacy = state.borrow().legacy_sources.contains_key(&version);
     let initial = {
         let s = state.borrow();
         s.animations.get(&version).cloned().unwrap_or_default()
@@ -531,6 +565,7 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
     let studio = Rc::new(Studio {
         draft: RefCell::new(initial.clone()),
         committed: RefCell::new(initial),
+        legacy,
         version: version.clone(),
         node: RefCell::new("windowsIn".into()),
         anims: RefCell::new(vec![]),
@@ -1021,9 +1056,14 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
             // curve list: defined curves then presets not yet defined
             let c = curves(&draft);
             let mut names: Vec<String> = c.beziers.keys().cloned().collect();
-            names.extend(c.springs.keys().map(|n| curve_label(true, n)));
+            if !studio.legacy {
+                names.extend(c.springs.keys().map(|n| curve_label(true, n)));
+            }
             let defined = names.clone();
-            for p in presets() {
+            for p in presets()
+                .into_iter()
+                .filter(|p| !(studio.legacy && matches!(p.curve, CurveKind::Spring { .. })))
+            {
                 let l = curve_label(matches!(p.curve, CurveKind::Spring { .. }), p.name);
                 if !defined.contains(&l) {
                     names.push(l);
@@ -1148,6 +1188,7 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
         let sync = sync.clone();
         let push_live = push_live.clone();
         move || {
+            to_mode(&mut studio.draft.borrow_mut(), studio.legacy);
             studio.recompute();
             sync();
             push_live();
