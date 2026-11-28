@@ -319,11 +319,13 @@ fn read_import_for_review(
     };
     match path.extension().and_then(|s|s.to_str()) {
         Some("json")=>Draft::from_json(&captured.content,&catalogue).map(|draft|Imported{migration:None,graph:None,draft,source:None,legacy:None,legacy_include_files:None,origin:None,monitors:vec![],devices:vec![],bindings:Default::default(),workspace_rules:vec![],rules:vec![],animations:Default::default(),gestures:Default::default(),session:Default::default(),message:"Validated value-only draft loaded".into(),saved_json:true}),
-        Some("conf")=>super::legacy_source::Document::new(captured.content,&catalogue).map(|doc|Imported{migration:None,graph:None,message:format!("Retained {}; {}. Known local shortcut values are projected; includes and other variable uses remain unresolved. Review Source Copy includes supported scalar, session, monitor, workspace, animation, gesture, device, rule and binding edits.",counted(&[(doc.report.draft.values.len(),"setting","settings"),(doc.bindings.draft.entries.len(),"bind","binds"),(doc.animations.draft.declarations.len(),"animation","animations"),(doc.rules.rules.len()+doc.workspaces.rules.len(),"rule","rules"),(doc.monitors.rules.len(),"monitor","monitors"),(doc.devices.devices.len(),"device","devices"),(doc.gestures.draft.declarations.len(),"gesture","gestures"),(doc.session.draft.entries.len(),"session entry","session entries")]),counted(&[(doc.report.skipped.len(),"line unresolved","lines unresolved"),(doc.report.duplicate_keys.len(),"repeated key","repeated keys")]).replace("nothing","no lines unresolved")),draft:doc.report.draft.clone(),session:doc.session.draft.clone(),monitors:doc.monitors.rules.clone(),source:None,origin:Some(captured.identity),devices:doc.devices.devices.clone(),bindings:hyprland_editor_core::binding::Draft{legacy:Some(doc.bindings.draft.clone()),..Default::default()},workspace_rules:doc.workspaces.rules.clone(),rules:doc.rules.rules.clone(),animations:doc.animations.draft.clone(),gestures:doc.gestures.draft.clone(),saved_json:false,legacy:Some(doc),legacy_include_files:None}),
+        Some("conf")=>super::legacy_source::Document::new(captured.content,&catalogue).map(|doc|Imported{migration:None,graph:None,message:format!("Retained {}; {}. Known local shortcut values are projected; includes and other variable uses remain unresolved.{} Review Source Copy includes supported scalar, session, monitor, workspace, animation, gesture, device, rule and binding edits.",counted(&[(doc.report.draft.values.len(),"setting","settings"),(doc.bindings.draft.entries.len(),"bind","binds"),(doc.animations.draft.declarations.len(),"animation","animations"),(doc.rules.rules.len()+doc.workspaces.rules.len(),"rule","rules"),(doc.monitors.rules.len(),"monitor","monitors"),(doc.devices.devices.len(),"device","devices"),(doc.gestures.draft.declarations.len(),"gesture","gestures"),(doc.session.draft.entries.len(),"session entry","session entries")]),counted(&[(doc.report.skipped.len(),"line unresolved","lines unresolved"),(doc.report.duplicate_keys.len(),"repeated key","repeated keys")]).replace("nothing","no lines unresolved"),if doc.content.lines().any(|l|l.trim_start().strip_prefix("source").is_some_and(|r|r.trim_start().starts_with('='))){" Use Included Files to read the files it sources."}else{""}),draft:doc.report.draft.clone(),session:doc.session.draft.clone(),monitors:doc.monitors.rules.clone(),source:None,origin:Some(captured.identity),devices:doc.devices.devices.clone(),bindings:hyprland_editor_core::binding::Draft{legacy:Some(doc.bindings.draft.clone()),..Default::default()},workspace_rules:doc.workspaces.rules.clone(),rules:doc.rules.rules.clone(),animations:doc.animations.draft.clone(),gestures:doc.gestures.draft.clone(),saved_json:false,legacy:Some(doc),legacy_include_files:None}),
         Some("lua")=>{
             let doc=parse_source(captured.content,version,&catalogue)?;
             let r=&doc.report;let mut message=format!("Imported {}; {}. Effective values are not inferred by executing Lua.",counted(&[(r.draft.values.len(),"setting","settings"),(r.bindings.binds.len(),"bind","binds"),(r.animations.declarations.len(),"animation","animations"),(r.rules.len()+r.workspace_rules.len(),"rule","rules"),(r.monitors.len(),"monitor","monitors"),(r.devices.len(),"device","devices"),(r.gestures.declarations.len(),"gesture","gestures"),(r.session.entries.len(),"session entry","session entries")]),counted(&[(r.diagnostics.len(),"diagnostic","diagnostics")]).replace("nothing","no diagnostics"));
             if doc.report.opaque_effects{message.push_str(" Opaque code remains in the source; this is a partial projection.");}
+            let lines:Vec<&str>=doc.source.lines().collect();
+            if doc.report.diagnostics.iter().any(|d|lines.get(d.line.wrapping_sub(1)).is_some_and(|l|l.contains("require"))){message.push_str(" This file loads other modules with require: use Inspect Source Modules to allow their folder.");}
             Ok(Imported{migration:None,graph:None,draft:doc.report.draft.clone(),monitors:doc.report.monitors.clone(),devices:doc.report.devices.clone(),bindings:doc.report.bindings.clone(),workspace_rules:doc.report.workspace_rules.clone(),rules:doc.report.rules.clone(),animations:doc.report.animations.clone(),gestures:doc.report.gestures.clone(),session:doc.report.session.clone(),source:Some(doc),legacy:None,legacy_include_files:None,origin:Some(captured.identity),message,saved_json:false})
         },_=>Err("Select saved .hye workspace, draft JSON, legacy .conf or Lua .lua source".into()),
     }
@@ -1560,6 +1562,32 @@ pub(super) fn test_stock_configs(window: &adw::ApplicationWindow) {
         assert_eq!(text.lines().count(), source.lines().count(), "{name}");
         assert_eq!(changed.len(), 1, "{name}: {changed:?}");
         assert_eq!(changed[0].1.trim().trim_end_matches(','), "border_size = 6");
+    }
+    // Imports that stop at another file point to where that file can be read.
+    for (name, source, hint) in [
+        (
+            "modules.lua",
+            "require('colors')\nhl.config({general={border_size=2}})\n",
+            "Inspect Source Modules",
+        ),
+        (
+            "included.conf",
+            "source = colors.conf\ngeneral {\n  border_size = 2\n}\n",
+            "Included Files",
+        ),
+        ("plain.conf", "general {\n  border_size = 2\n}\n", ""),
+    ] {
+        let root = super::test_support::TempDir::new("hint");
+        let path = root.path().join(name);
+        std::fs::write(&path, source).unwrap();
+        let message = read_import(path, catalogue.clone(), BASELINE.into())
+            .unwrap()
+            .message;
+        if hint.is_empty() {
+            assert!(!message.contains("Included Files"), "{message}");
+        } else {
+            assert!(message.contains(hint), "{message}");
+        }
     }
 }
 
