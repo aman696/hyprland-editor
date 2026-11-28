@@ -455,6 +455,9 @@ fn integer(v: &Expr) -> Option<i64> {
         _ => None,
     }
 }
+/// Names that, bound as a loop variable, helper or helper parameter, would hide
+/// the Hyprland API or the globals the projection reads.
+const SHADOWING: [&str; 5] = ["hl", "_ENV", "_G", "ipairs", "tostring"];
 /// Declarations without source spans, which loops and helpers may repeat.
 const REPEATABLE: [&str; 4] = [
     "hl.bind",
@@ -1706,6 +1709,9 @@ impl Projection<'_> {
                     .and_then(integer)
             };
             let name = text(clause.child_by_field_name("name")?, self.source).to_string();
+            if SHADOWING.contains(&name.as_str()) {
+                return None;
+            }
             let (start, end) = (bound("start")?, bound("end")?);
             let step = match clause.child_by_field_name("step") {
                 Some(_) => bound("step").filter(|step| *step != 0)?,
@@ -1739,9 +1745,7 @@ impl Projection<'_> {
             || self.env.contains_key("ipairs")
             || names.is_empty()
             || names.len() > 2
-            || names
-                .iter()
-                .any(|n| ["hl", "_ENV", "_G"].contains(&n.as_str()))
+            || names.iter().any(|n| SHADOWING.contains(&n.as_str()))
         {
             return None;
         }
@@ -1783,7 +1787,7 @@ impl Projection<'_> {
         else {
             return false;
         };
-        if ["hl", "_ENV", "_G", "ipairs"].contains(&name.as_str()) {
+        if SHADOWING.contains(&name.as_str()) {
             return false;
         }
         self.env.remove(&name);
@@ -1798,6 +1802,8 @@ impl Projection<'_> {
             .child_by_field_name("body")
             .map(named)
             .unwrap_or_default();
+        // A parameter named like an API global would shadow it inside the body.
+        let params = params.filter(|p| !p.iter().any(|p| SHADOWING.contains(&p.as_str())));
         if let Some(params) = params.filter(|_| self.repeatable_only(&body, false)) {
             self.helpers.insert(
                 name,
@@ -2493,6 +2499,9 @@ hl.config({general={gaps_out=8}})"#;
             "local function b(k) hl.bind(k, hl.dsp.window.close()) end\nlocal b = 1\nb('A')",
             "local function b(k) hl.bind(k, hl.dsp.window.close()) end\nb(os.getenv('K'))",
             "local function c(v) hl.config({general={border_size=v}}) end\nc(2)",
+            "for hl = 1, 2 do hl.bind('SUPER + A', hl.dsp.window.close()) end",
+            "for _, hl in ipairs({1}) do hl.bind('SUPER + A', hl.dsp.window.close()) end",
+            "local function b(hl) hl.bind('SUPER + A', hl.dsp.window.close()) end\nb(1)",
         ] {
             let report = parse(opaque, BASELINE, &catalogue()).unwrap();
             assert!(report.opaque_effects, "{opaque}");
