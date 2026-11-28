@@ -7,13 +7,13 @@ Read this first when continuing work in a new Claude Code session. Keep it curre
 - Branch: `claude/friendly-dirac-wbty95`. Commit and push at every working checkpoint.
 - Priority: make the app functionally complete first; UI polish comes last. The owner reviews only the UI, using the CI `ui-review` artifact (screenshots, GIFs and contact sheets).
 - Order of work: (1) make features work, (2) UI polish once the owner's review is in. If the technical work is done, the owner hasn't sent a UI review yet and usage remains, simplify over-complex code. Keep behaviour identical and keep checks green. Build first, make it efficient later.
-- Schedule for the night of 2026-11-28: use the current window to 100%, then the 23:51 IST window to 100%, then the morning window (around 06:05 IST) only to 50%. Use Opus 5.5 at medium effort for the morning session, without ultracode. After the morning 50% stop, start NO further sessions or scheduled wake-ups, and wait for the owner.
+- Schedule for the night of 2026-11-28 (in UTC): the night window started 18:20 UTC and resets at 23:20 UTC; use it up to 100%. The owner expected the next reset around 00:35 UTC (06:05 IST), but it is 23:20 UTC, so the window starting at 23:20 UTC is treated as the morning window (cautious reading): use it ONLY up to 50%, then stop. After that morning stop, start NO further sessions or scheduled wake-ups, and wait for the owner. If usage runs out in the night window, schedule `send_later` for just after 23:20 UTC. Use Opus 5.5 at medium effort, without ultracode. Don't stop to ask for permission.
 - Plan usage caps apply. Check five_hour utilization through this session's `rate_limit_event` entries (`list_events`) and stop at the cap the owner set for the current window.
 - Hand off to a fresh session at a clean checkpoint once a session's context reaches about 50% of its window (about 500k tokens of a 1M window), or once its context has been compressed: push, update this file, start the new session on this repo and branch, point it here. The new session recreates any scheduled wake-ups, and the old session's ones are deleted.
 - Verification before pushing: `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace`, and the GUI smoke test under Xvfb (see `.github/workflows/ci.yml`). Changing files under `crates/editor-core/src` or the pinned data requires `python3 scripts/generate_graph_model.py`.
 - Local builds need `liblua5.4-dev` in addition to the README's GTK dependencies. `scripts/runtime_path_probe.py --check` records host library paths and fails outside CI; that is expected.
 
-## State (2026-11-28, about 21:00 UTC)
+## State (2026-11-28, about 21:10 UTC; night window at 52%)
 
 Done:
 - Animation Studio (`crates/editor-app/src/studio.rs`, `preview.rs`): every animation node, a simulated preview, curve presets, whole-tree presets, live trial on Hyprland (`eval` for Lua drafts, a `[[BATCH]]` of `keyword` commands for native `hyprland.conf` drafts) and revert with `reload`.
