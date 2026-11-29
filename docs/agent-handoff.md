@@ -13,7 +13,7 @@ Read this first when continuing work in a new Claude Code session. Keep it curre
 - Verification before pushing: `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace`, and the GUI smoke test under Xvfb (see `.github/workflows/ci.yml`). Changing files under `crates/editor-core/src` or the pinned data requires `python3 scripts/generate_graph_model.py`.
 - Local builds need `liblua5.4-dev` in addition to the README's GTK dependencies. `scripts/runtime_path_probe.py --check` records host library paths and fails outside CI; that is expected.
 
-## State (2026-11-29, about 07:40 UTC; stopped near 50% of the five_hour window, which resets ~10:20 UTC)
+## State (2026-11-29, about 08:20 UTC; stopped near 54% of the five_hour window, which resets ~10:20 UTC)
 
 Done:
 - Animation Studio (`crates/editor-app/src/studio.rs`, `preview.rs`): every animation node, a simulated preview, curve presets, whole-tree presets, live trial on Hyprland (`eval` for Lua drafts, a `[[BATCH]]` of `keyword` commands for native `hyprland.conf` drafts) and revert with `reload`.
@@ -31,7 +31,7 @@ Done:
   - Pinned files changed: `import.rs`, `lua.rs`, `lua/workspace_copy.rs`, `action.rs`, `binding.rs`, `lib.rs`, `rule.rs`, `workspace_rule.rs`. One reviewed transition (`graph-model-before-lua-number-colors.json`, `transition()` in `graph_migration.rs`) lists exactly these. This has landed on main, so a further pinned-core change needs a new reviewed transition (save the current model under `data/migrations/`, as the previous transitions do).
 - Loop variables, helper names and helper parameters named like API globals (`hl`, `_ENV`, `_G`, `ipairs`, `tostring`) stay opaque; new reviewed transition `graph-model-before-lua-shadowing.json` (`lua.rs` and `legacy_session.rs` changed; widen it while main is still at 41dfc89). The next pinned-core change after this lands on main needs another new transition.
 - CI `ui-review` now also uploads `real-configs/`: every editor captured on both stock configs (stock GUI test run in release with `HYPRLAND_EDITOR_TEST_CAPTURE`).
-- `main` was fast-forwarded to cfdb8a6 (green; includes Replace My Config, settings previews and What Changes).
+- `main` was fast-forwarded to 7701f51 (green; includes Replace My Config, settings, layout and rule previews, and What Changes).
 - Native session entries (`exec-once = $terminal`, `env = X,$value`) now expand preceding `$name = value` locals like binds; an include or computed keyword drops them, and ambient names (`$PATH`) stay unresolved. New reviewed transition `graph-model-before-session-variables.json` (`legacy_binding.rs`, `legacy_binding/variables.rs`, `legacy_session.rs`). Landed on main with 53c5afc.
 - Lua `string.format` (`%s`, `%d`/`%i`, `%x`/`%X`, `%%`, `-`/`0` flags, width; `string` as a local or loop/helper name stays opaque). Lua source copies no longer refuse a top-level loop, `if` block or helper call that declares the changed family and also an unchanged one: the unchanged family's declarations it produced are written after the expansion, also inside `do` blocks. New reviewed transition `graph-model-before-lua-format.json` (`lua.rs`, `lua/workspace_copy.rs`). It has landed on main (43f4767): the next pinned-core change needs a new reviewed transition.
 
@@ -44,7 +44,7 @@ Done:
 Tools in this container (a new session must reinstall them): Nix single-user (`sh <(curl -L https://nixos.org/nix/install) --no-daemon` after `sudo mkdir -m 0755 /nix && sudo chown $(id -u) /nix`, then `. ~/.nix-profile/etc/profile.d/nix.sh`). Hyprland and hyprlang sources: `nix-build -E '(import (fetchTarball "https://channels.nixos.org/nixos-26.05/nixexprs.tar.xz") {}).hyprland.src' --no-out-link` (0.55.4, its `example/hyprland.lua`); `nixos-25.11` gives 0.52.2 with `example/hyprland.conf`; `nixpkgs-unstable` gives 0.57.2. GitHub downloads are blocked. A throwaway probe that imports a config and prints coverage: write a test under `crates/editor-core/tests/` that calls `legacy::Document::new` and `lua::parse`, run it with `--ignored --nocapture`, and never commit it.
 
 Pending (owner's overnight request: get the app into the best working condition possible; functional fixes first):
-1. When the newest branch commit (after cfdb8a6) is green, fast-forward `main` to it (`git push origin <sha>:main`). If only the 26.04 jobs fail at apt, that is the runner; check the next run.
+1. When the newest branch commit (after 7701f51) is green, fast-forward `main` to it (`git push origin <sha>:main`). If only the 26.04 jobs fail at apt, that is the runner; check the next run.
 2. Settings previews request (owner, 2026-11-29): done except workspace-rule effects; see State.
 3. Smaller gaps left: a copy is still refused when two changed families share one loop/branch/helper call, or when a loop/branch also sets scalar values (`hl.config`). Leave `require`, `os.getenv`, `pairs` (unordered) and assignments opaque.
 4. Non-studio editors still use the older modal forms. That's UI work, so it comes last.
