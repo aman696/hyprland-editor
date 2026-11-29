@@ -1967,6 +1967,58 @@ impl Projection<'_> {
         }
         Ok(true)
     }
+    /// `hl.unbind("<keys>")` removes binds registered earlier, by keys compared
+    /// without case or spaces. One that would remove a bind declared earlier in
+    /// this file is left unresolved instead of guessed.
+    fn unbind(&mut self, node: Node<'_>) -> Result<(), String> {
+        let args = node
+            .child_by_field_name("arguments")
+            .map(named)
+            .unwrap_or_default();
+        let chord = match args[..] {
+            [arg] => match evaluate(arg, self.source, &self.env, 0) {
+                Some(Expr::Text(keys)) if keys.trim() != "all" => {
+                    Some(crate::binding::Chord::parse(&keys))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+        .filter(|chord| chord.validate_unbind().is_ok());
+        let Some(chord) = chord else {
+            self.report.opaque_effects = true;
+            self.diagnostic(node, "hl.unbind needs one static key string (not \"all\")");
+            return Ok(());
+        };
+        let key = chord.display_key();
+        if self
+            .report
+            .bindings
+            .binds
+            .iter()
+            .any(|b| b.chord.display_key() == key)
+        {
+            self.report.opaque_effects = true;
+            self.diagnostic(
+                node,
+                "hl.unbind removes a bind declared earlier in this file",
+            );
+            return Ok(());
+        }
+        if self.report.bindings.unbinds.len() >= 10000 {
+            return Err("Too many unbind declarations".into());
+        }
+        if !self
+            .report
+            .bindings
+            .unbinds
+            .iter()
+            .any(|u| u.display_key() == key)
+        {
+            self.report.bindings.unbinds.push(chord);
+        }
+        Ok(())
+    }
     fn binding(&mut self, node: Node<'_>) -> Result<(), String> {
         let parsed = (|| -> Result<crate::binding::Bind, String> {
             let args = node
@@ -2221,6 +2273,8 @@ impl Projection<'_> {
                 };
                 if text(name, self.source) == "hl.bind" && self.api_available {
                     self.binding(node)?;
+                } else if text(name, self.source) == "hl.unbind" && self.api_available {
+                    self.unbind(node)?;
                 } else if text(name, self.source) == "hl.define_submap" && self.api_available {
                     self.submap(node)?;
                 } else if text(name, self.source) == "hl.curve" && self.api_available {

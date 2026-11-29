@@ -112,6 +112,7 @@ fn actual_staging_preserves_inputs_maps_private_hardware_and_keeps_commands_iner
                 }],
                 submaps: vec![],
                 order: vec!["command".into()],
+                unbinds: vec![],
             });
         workspace
             .draft

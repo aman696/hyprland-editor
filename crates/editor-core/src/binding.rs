@@ -84,6 +84,29 @@ impl Chord {
                 .collect(),
         }
     }
+    /// The key Hyprland's `hl.unbind` and bind registry compare: lowercase, no
+    /// whitespace (`CRegistry::normalizeDisplayKey`).
+    pub fn display_key(&self) -> String {
+        self.text()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .flat_map(char::to_lowercase)
+            .collect()
+    }
+    /// Keys for `hl.unbind`. Hyprland compares them without case or spaces, and
+    /// keys that match nothing are a no-op, so only the shape is checked here.
+    pub fn validate_unbind(&self) -> Result<(), String> {
+        if self.tokens.is_empty()
+            || self.tokens.len() > 32
+            || self.text() == "all"
+            || self.tokens.iter().any(|t| {
+                t.is_empty() || t.len() > 256 || t.contains('+') || t.chars().any(char::is_control)
+            })
+        {
+            return Err("Unbind needs 1–32 key names (not \"all\")".into());
+        }
+        Ok(())
+    }
     pub fn validate(&self, version: &str, in_submap: bool) -> Result<(), String> {
         if ![BASELINE, AUDITED_MAIN].contains(&version)
             || self.tokens.is_empty()
@@ -192,6 +215,10 @@ pub struct Draft {
     pub submaps: Vec<Submap>,
     #[serde(default)]
     pub order: Vec<String>,
+    /// Keys whose binds from earlier files are removed with `hl.unbind` before
+    /// this draft's own binds (an overrides file loaded last).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unbinds: Vec<Chord>,
 }
 fn identity(id: &str) -> bool {
     !id.is_empty()
@@ -316,6 +343,7 @@ impl Bind {
 impl Draft {
     pub fn is_empty(&self) -> bool {
         self.binds.is_empty()
+            && self.unbinds.is_empty()
             && self.submaps.is_empty()
             && self.order.is_empty()
             && self
@@ -327,8 +355,15 @@ impl Draft {
         if let Some(legacy) = &self.legacy {
             legacy.validate(version)?;
         }
-        if self.binds.len() > 10000 || self.submaps.len() > 128 {
-            return Err("Binding draft exceeds 10,000 binds / 128 submaps".into());
+        if self.binds.len() > 10000 || self.submaps.len() > 128 || self.unbinds.len() > 10000 {
+            return Err("Binding draft exceeds 10,000 binds or unbinds / 128 submaps".into());
+        }
+        let mut unbound = BTreeSet::new();
+        for chord in &self.unbinds {
+            chord.validate_unbind()?;
+            if !unbound.insert(chord.display_key()) {
+                return Err("Each unbind names one distinct key combination".into());
+            }
         }
         let mut ids = BTreeSet::new();
         for m in &self.submaps {
@@ -431,7 +466,12 @@ impl Draft {
             }
             Ok(text)
         }
-        scope(&scopes, None, version)
+        let unbinds: String = self
+            .unbinds
+            .iter()
+            .map(|chord| format!("hl.unbind({})\n", quote_lua(&chord.text())))
+            .collect();
+        Ok(unbinds + &scope(&scopes, None, version)?)
     }
 }
 
@@ -780,6 +820,7 @@ mod tests {
             binds: vec![b],
             submaps: vec![],
             order: vec!["b".into()],
+            unbinds: vec![],
         };
         let source = draft.export_lua(BASELINE).unwrap();
         let report = lua::parse(&source, BASELINE, &catalogue()).unwrap();
@@ -1021,6 +1062,7 @@ mod tests {
             binds: vec![bind()],
             submaps: vec![],
             order: vec!["b".into()],
+            unbinds: vec![],
         };
         let mut b = a.clone();
         b.binds[0].id = "renamed-id".into();
@@ -1038,6 +1080,7 @@ mod tests {
             binds: vec![bind()],
             submaps: vec![],
             order: vec!["b".into()],
+            unbinds: vec![],
         };
         assert!(d.validate(BASELINE).is_ok());
         d.order.clear();

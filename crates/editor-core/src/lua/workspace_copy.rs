@@ -29,7 +29,7 @@ fn families(report: &LuaReport) -> Result<Vec<Family>, String> {
             canonical: crate::device::export_lua(&report.devices, version)?,
         },
         Family {
-            names: &["hl.bind", "hl.define_submap"],
+            names: &["hl.bind", "hl.define_submap", "hl.unbind"],
             canonical: report.bindings.export_lua(version)?,
         },
         Family {
@@ -753,6 +753,65 @@ mod loop_tests {
             reparsed.draft.values["general:border_size"],
             crate::Value::Int(2)
         );
+    }
+    #[test]
+    fn unbinds_export_first_reimport_and_copy_into_an_overrides_file() {
+        let source =
+            "-- Managed by Hyprland Editor.\nhl.bind(\"SUPER + T\", hl.dsp.exec_cmd(\"foot\"))\n";
+        // Unbinding Caelestia's SUPER + Q and binding it anew, in the overrides file.
+        let target = format!(
+            "hl.unbind(\"Super+q\")\n{}hl.bind(\"SUPER + Q\", hl.dsp.exec_cmd(\"kitty\"))\n",
+            &source[source.find('\n').unwrap() + 1..]
+        );
+        let parsed = parse(&target, BASELINE, &catalogue()).unwrap();
+        assert!(
+            parsed.diagnostics.is_empty() && !parsed.opaque_effects,
+            "{:?}",
+            parsed.diagnostics
+        );
+        assert_eq!(parsed.bindings.unbinds.len(), 1);
+        assert!(parsed
+            .bindings
+            .export_lua(BASELINE)
+            .unwrap()
+            .starts_with("hl.unbind(\"Super + q\")\nhl.bind("));
+        let copy = prepare(&workspace(source, &target, BASELINE), &catalogue()).unwrap();
+        assert!(
+            copy.starts_with("-- Managed by Hyprland Editor.\n"),
+            "{copy}"
+        );
+        let reparsed = parse(&copy, BASELINE, &catalogue()).unwrap();
+        assert_eq!(reparsed.bindings.unbinds, parsed.bindings.unbinds, "{copy}");
+        assert_eq!(reparsed.bindings.binds.len(), 2, "{copy}");
+        assert!(
+            copy.find("hl.unbind").unwrap() < copy.find("SUPER + Q").unwrap(),
+            "{copy}"
+        );
+        // Removing every override leaves an empty overrides file.
+        let empty = prepare(&workspace(&copy, "", BASELINE), &catalogue()).unwrap();
+        assert!(
+            !empty.contains("hl.unbind") && !empty.contains("hl.bind"),
+            "{empty}"
+        );
+        // An unbind that would remove a bind from this same file is not guessed.
+        for opaque in [
+            "hl.bind(\"SUPER + Q\", hl.dsp.exec_cmd(\"kitty\"))\nhl.unbind(\"super+q\")\n",
+            "hl.unbind(\"all\")\n",
+            "hl.unbind(keys)\n",
+        ] {
+            let report = parse(opaque, BASELINE, &catalogue()).unwrap();
+            assert!(report.opaque_effects, "{opaque}");
+            assert!(report.bindings.unbinds.is_empty(), "{opaque}");
+        }
+        // Duplicate unbinds collapse; distinct keys stay in order.
+        let report = parse(
+            "hl.unbind(\"SUPER + Q\")\nhl.unbind(\"super+q\")\nhl.unbind(\"SUPER + E\")\n",
+            BASELINE,
+            &catalogue(),
+        )
+        .unwrap();
+        let keys: Vec<_> = report.bindings.unbinds.iter().map(|c| c.text()).collect();
+        assert_eq!(keys, ["SUPER + Q", "SUPER + E"]);
     }
     #[test]
     fn stock_lua_bind_edits_copy_for_the_development_snapshot() {

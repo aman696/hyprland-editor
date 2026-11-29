@@ -29,6 +29,7 @@ fn bind(action: action::Action) -> binding::Draft {
         }],
         submaps: vec![],
         order: vec!["bind".into()],
+        unbinds: vec![],
     }
 }
 #[test]

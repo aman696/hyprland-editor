@@ -39,6 +39,7 @@ fn validate(version: &str, name: &str, reset: &Option<String>) -> Result<(), Str
             reset: reset.clone(),
         }],
         order: vec!["header".into()],
+        unbinds: vec![],
     }
     .validate(version)
 }
