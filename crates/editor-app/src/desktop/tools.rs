@@ -138,6 +138,19 @@ pub(crate) const WLEAVE: Tool = Tool {
         nix: Some("wleave"),
     },
 };
+pub(crate) const MATUGEN: Tool = Tool {
+    id: "matugen",
+    name: "matugen",
+    binary: "matugen",
+    summary: "Takes a colour scheme from an image (for Theme From Wallpaper)",
+    packages: Packages {
+        pacman: Some("matugen"),
+        apt: None,
+        dnf: None,
+        zypper: None,
+        nix: Some("matugen"),
+    },
+};
 pub(crate) const SWWW: Tool = Tool {
     id: "swww",
     name: "swww",

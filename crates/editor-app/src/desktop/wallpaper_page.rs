@@ -6,6 +6,7 @@
 use super::{run, theme, toast, tools};
 use adw::prelude::*;
 use serde_json::{json, Value};
+use std::{cell::RefCell, rc::Rc};
 
 const PART: &str = "wallpaper";
 pub(crate) const TRANSITIONS: [&str; 14] = [
@@ -22,7 +23,10 @@ pub(crate) const RESIZE: [(&str, &str); 4] = [
 /// The wallpaper options: image path, transition, duration, resize, fill colour.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Options {
+    /// The image on every monitor without its own.
     pub image: String,
+    /// Monitor name → its own image.
+    pub outputs: std::collections::BTreeMap<String, String>,
     pub transition: String,
     pub duration: f64,
     pub resize: String,
@@ -41,11 +45,47 @@ impl Options {
         let s = |k: &str, d: &str| o.get(k).and_then(Value::as_str).unwrap_or(d).to_owned();
         Options {
             image: s("image", ""),
+            outputs: o
+                .get("outputs")
+                .and_then(Value::as_object)
+                .map(|m| {
+                    m.iter()
+                        .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                        .collect()
+                })
+                .unwrap_or_default(),
             transition: s("transition", "fade"),
             duration: o.get("duration").and_then(Value::as_f64).unwrap_or(1.5),
             resize: s("resize", "crop"),
             fill: s("fill", "#000000"),
         }
+    }
+    /// The image shown for `scope` (a monitor, or `None` for all of them).
+    pub fn image_for(&self, scope: Option<&str>) -> &str {
+        scope
+            .and_then(|m| self.outputs.get(m))
+            .map_or(self.image.as_str(), String::as_str)
+    }
+    /// Set the image for `scope`; an empty path removes a monitor's own image.
+    fn set_image(scope: Option<&str>, path: &str) {
+        match scope {
+            None => Options::write("image", json!(path)),
+            Some(monitor) => theme::with(|c| {
+                let options = &mut c.design.part(PART).options;
+                let outputs = options.entry("outputs").or_insert_with(|| json!({}));
+                if !outputs.is_object() {
+                    *outputs = json!({});
+                }
+                if let Some(map) = outputs.as_object_mut() {
+                    if path.is_empty() {
+                        map.remove(monitor);
+                    } else {
+                        map.insert(monitor.into(), json!(path));
+                    }
+                }
+            }),
+        }
+        theme::save_later();
     }
     fn write(key: &str, value: Value) {
         theme::with(|c| {
@@ -64,12 +104,15 @@ fn client() -> Option<&'static str> {
         .map(|t| t.binary)
 }
 
-/// `<client> img …` arguments for `o`.
-pub(crate) fn img_args(o: &Options) -> Vec<String> {
+/// `<client> img …` arguments for `image` on `output` (every monitor when `None`).
+pub(crate) fn img_args(o: &Options, image: &str, output: Option<&str>) -> Vec<String> {
     let fill = theme::hex(&o.fill).map_or_else(|| "000000".into(), |(h, _)| h[1..].to_owned());
-    vec![
-        "img".into(),
-        o.image.clone(),
+    let mut args: Vec<String> = vec!["img".into(), image.to_owned()];
+    if let Some(output) = output {
+        args.push("--outputs".into());
+        args.push(output.to_owned());
+    }
+    args.extend([
         "--transition-type".into(),
         o.transition.clone(),
         "--transition-duration".into(),
@@ -78,13 +121,27 @@ pub(crate) fn img_args(o: &Options) -> Vec<String> {
         o.resize.clone(),
         "--fill-color".into(),
         format!("{fill}ff"),
-    ]
+    ]);
+    args
+}
+
+/// Every `img` call for `o`: the shared image first, then each monitor's own.
+pub(crate) fn img_calls(o: &Options) -> Vec<Vec<String>> {
+    let mut calls = Vec::new();
+    if !o.image.is_empty() {
+        calls.push(img_args(o, &o.image, None));
+    }
+    for (monitor, image) in &o.outputs {
+        calls.push(img_args(o, image, Some(monitor)));
+    }
+    calls
 }
 
 /// Set the wallpaper now, starting the daemon first if it isn't running.
 fn set_now(o: &Options) -> Result<(), String> {
     let client = client().ok_or("Install awww to set the wallpaper")?;
-    if o.image.is_empty() {
+    let calls = img_calls(o);
+    if calls.is_empty() {
         return Err("Choose an image first".into());
     }
     let daemon = format!("{client}-daemon");
@@ -93,9 +150,58 @@ fn set_now(o: &Options) -> Result<(), String> {
         // The daemon needs a moment to create its socket.
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
-    let args = img_args(o);
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    run::spawn_once(client, &args)
+    for args in calls {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        run::spawn_once(client, &args)?;
+    }
+    Ok(())
+}
+
+/// The theme's nine colours from a matugen 4 `--json hex` result, for its
+/// dark or light scheme: background, surface, text, muted, accent, text on
+/// accent, urgent, success, border.
+pub(crate) fn matugen_colours(json: &Value, dark: bool) -> Option<[String; 9]> {
+    let scheme = if dark { "dark" } else { "light" };
+    let get = |role: &str| -> Option<String> {
+        json.get("colors")?
+            .get(role)?
+            .get(scheme)?
+            .get("color")?
+            .as_str()
+            .map(str::to_owned)
+    };
+    Some([
+        get("surface")?,
+        get("surface_container_high")?,
+        get("on_surface")?,
+        get("on_surface_variant")?,
+        get("primary")?,
+        get("on_primary")?,
+        get("error")?,
+        get("tertiary")?,
+        get("outline_variant")?,
+    ])
+}
+
+/// Run matugen on `image` (first source colour, nothing written).
+fn matugen(image: &str) -> Result<Value, String> {
+    let out = std::process::Command::new("matugen")
+        .args([
+            "image",
+            image,
+            "--json",
+            "hex",
+            "--dry-run",
+            "--source-color-index",
+            "0",
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("Cannot run matugen: {e}"))?;
+    if !out.status.success() {
+        return Err("matugen could not read the image".into());
+    }
+    serde_json::from_slice(&out.stdout).map_err(|e| format!("matugen gave no colours: {e}"))
 }
 
 fn draw(
@@ -152,6 +258,11 @@ pub(crate) fn show(host: &gtk::Box) {
     let section = super::section(PART).expect("wallpaper section");
     page.add(&super::tools_group(section));
     let options = Options::read();
+    // Which monitor the image row edits: None is every monitor.
+    let monitors: Vec<String> = hyprland_editor_discovery::current_session_monitors()
+        .map(|s| s.monitors.into_iter().map(|m| m.name).collect())
+        .unwrap_or_default();
+    let scope: Rc<RefCell<Option<String>>> = Rc::default();
     // The image is decoded once at the preview's size, not at full resolution.
     let image: std::rc::Rc<std::cell::RefCell<Option<gtk::gdk_pixbuf::Pixbuf>>> =
         Default::default();
@@ -163,7 +274,7 @@ pub(crate) fn show(host: &gtk::Box) {
                 .flatten();
         }
     };
-    load(&options.image);
+    load(options.image_for(None));
     let area = gtk::DrawingArea::builder()
         .content_height(260)
         .hexpand(true)
@@ -186,6 +297,21 @@ pub(crate) fn show(host: &gtk::Box) {
     page.add(&preview);
 
     let group = adw::PreferencesGroup::builder().title("Wallpaper").build();
+    let monitor_row = adw::ComboRow::builder()
+        .title("Monitor")
+        .subtitle(if monitors.is_empty() {
+            "Hyprland isn't running here, so only one image for every monitor"
+        } else {
+            "A monitor without its own image shows the one for all monitors"
+        })
+        .build();
+    let mut names = vec!["All Monitors".to_owned()];
+    names.extend(monitors.iter().cloned());
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    monitor_row.set_model(Some(&gtk::StringList::new(&refs)));
+    monitor_row.set_sensitive(!monitors.is_empty());
+    monitor_row.set_widget_name("wallpaper-monitor");
+    group.add(&monitor_row);
     let file = adw::ActionRow::builder()
         .title("Image")
         .subtitle(if options.image.is_empty() {
@@ -200,9 +326,64 @@ pub(crate) fn show(host: &gtk::Box) {
         .valign(gtk::Align::Center)
         .build();
     file.add_suffix(&choose);
+    let clear = gtk::Button::builder()
+        .icon_name("edit-undo-symbolic")
+        .tooltip_text("Use the image for all monitors on this one")
+        .valign(gtk::Align::Center)
+        .visible(false)
+        .build();
+    clear.add_css_class("flat");
+    file.add_suffix(&clear);
     group.add(&file);
+    // Show the chosen scope's image in the row and the preview.
+    let refresh: Rc<dyn Fn()> = {
+        let (file, area, clear, scope, load) = (
+            file.downgrade(),
+            area.downgrade(),
+            clear.downgrade(),
+            scope.clone(),
+            load.clone(),
+        );
+        Rc::new(move || {
+            let o = Options::read();
+            let scope = scope.borrow().clone();
+            let own = scope.as_ref().is_some_and(|m| o.outputs.contains_key(m));
+            let shown = o.image_for(scope.as_deref()).to_owned();
+            load(&shown);
+            if let Some(f) = file.upgrade() {
+                f.set_subtitle(&match (shown.is_empty(), &scope, own) {
+                    (true, _, _) => "None chosen".to_owned(),
+                    (false, Some(_), false) => format!("{shown} (the one for all monitors)"),
+                    _ => shown.clone(),
+                });
+            }
+            if let Some(c) = clear.upgrade() {
+                c.set_visible(own);
+            }
+            if let Some(a) = area.upgrade() {
+                a.queue_draw();
+            }
+        })
+    };
+    refresh();
     {
-        let (file, area) = (file.downgrade(), area.downgrade());
+        let (scope, refresh, monitors) = (scope.clone(), refresh.clone(), monitors.clone());
+        monitor_row.connect_selected_notify(move |r| {
+            *scope.borrow_mut() = (r.selected() as usize)
+                .checked_sub(1)
+                .and_then(|i| monitors.get(i).cloned());
+            refresh();
+        });
+    }
+    {
+        let (scope, refresh) = (scope.clone(), refresh.clone());
+        clear.connect_clicked(move |_| {
+            Options::set_image(scope.borrow().as_deref(), "");
+            refresh();
+        });
+    }
+    {
+        let (scope, refresh) = (scope.clone(), refresh.clone());
         choose.connect_clicked(move |b| {
             let filter = gtk::FileFilter::new();
             filter.set_name(Some("Images"));
@@ -213,7 +394,7 @@ pub(crate) fn show(host: &gtk::Box) {
                 .title("Choose a Wallpaper")
                 .filters(&filters)
                 .build();
-            let (file, area, load) = (file.clone(), area.clone(), load.clone());
+            let (scope, refresh) = (scope.clone(), refresh.clone());
             dialog.open(
                 b.root().and_downcast::<gtk::Window>().as_ref(),
                 gtk::gio::Cancellable::NONE,
@@ -221,15 +402,8 @@ pub(crate) fn show(host: &gtk::Box) {
                     let Some(path) = picked.ok().and_then(|f| f.path()) else {
                         return;
                     };
-                    let path = path.display().to_string();
-                    Options::write("image", json!(path));
-                    load(&path);
-                    if let Some(f) = file.upgrade() {
-                        f.set_subtitle(&path);
-                    }
-                    if let Some(a) = area.upgrade() {
-                        a.queue_draw();
-                    }
+                    Options::set_image(scope.borrow().as_deref(), &path.display().to_string());
+                    refresh();
                 },
             );
         });
@@ -335,6 +509,80 @@ pub(crate) fn show(host: &gtk::Box) {
     row.add_suffix(&set);
     actions.add(&row);
     page.add(&actions);
+    // Colours from the wallpaper (matugen): into the shared theme.
+    let matugen_installed = tools::installed(&tools::MATUGEN);
+    let colours = adw::ActionRow::builder()
+        .title("Theme From Wallpaper")
+        .subtitle(if matugen_installed {
+            "Replace the desktop theme's colours with ones taken from this image (matugen)"
+        } else {
+            "Install matugen to take the desktop theme's colours from the wallpaper"
+        })
+        .build();
+    let take = gtk::Button::builder()
+        .label("Use Colours")
+        .valign(gtk::Align::Center)
+        .sensitive(matugen_installed)
+        .build();
+    take.set_widget_name("wallpaper-colours");
+    colours.add_suffix(&take);
+    actions.add(&colours);
+    {
+        let scope = scope.clone();
+        take.connect_clicked(move |b| {
+            let image = Options::read()
+                .image_for(scope.borrow().as_deref())
+                .to_owned();
+            if image.is_empty() {
+                toast(b, "Choose an image first");
+                return;
+            }
+            // Keep the theme light or dark as it is now.
+            let dark = theme::with(|c| {
+                gtk::gdk::RGBA::parse(&c.design.theme.background).map_or(true, |c| {
+                    0.2126 * c.red() + 0.7152 * c.green() + 0.0722 * c.blue() < 0.5
+                })
+            });
+            let anchor = b.downgrade();
+            b.set_sensitive(false);
+            gtk::glib::spawn_future_local(async move {
+                let result = gtk::gio::spawn_blocking(move || matugen(&image))
+                    .await
+                    .unwrap_or_else(|_| Err("matugen failed".into()));
+                let text = match result.map(|json| matugen_colours(&json, dark)) {
+                    Ok(Some(c)) => {
+                        theme::with(|cur| {
+                            let t = &mut cur.design.theme;
+                            for (field, value) in [
+                                &mut t.background,
+                                &mut t.surface,
+                                &mut t.text,
+                                &mut t.muted,
+                                &mut t.accent,
+                                &mut t.accent_text,
+                                &mut t.urgent,
+                                &mut t.success,
+                                &mut t.border,
+                            ]
+                            .into_iter()
+                            .zip(c)
+                            {
+                                *field = value;
+                            }
+                        });
+                        theme::save_later();
+                        "The desktop theme's colours now come from the wallpaper".to_owned()
+                    }
+                    Ok(None) => "matugen's output had no colour scheme".to_owned(),
+                    Err(e) => e,
+                };
+                if let Some(b) = anchor.upgrade() {
+                    b.set_sensitive(true);
+                    toast(&b, &text);
+                }
+            });
+        });
+    }
     set.connect_clicked(|b| {
         let text = match set_now(&Options::read()) {
             Ok(()) => "Wallpaper set".to_owned(),
@@ -348,16 +596,60 @@ pub(crate) fn show(host: &gtk::Box) {
 mod tests {
     use super::*;
     #[test]
+    fn monitors_get_their_own_img_call_after_the_shared_one() {
+        let mut o = Options {
+            image: "/all.png".into(),
+            outputs: Default::default(),
+            transition: "fade".into(),
+            duration: 1.,
+            resize: "crop".into(),
+            fill: "#000000".into(),
+        };
+        o.outputs.insert("DP-1".into(), "/left.png".into());
+        let calls = img_calls(&o);
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0][1], "/all.png");
+        assert!(!calls[0].contains(&"--outputs".to_owned()));
+        assert_eq!(calls[1][..4], ["img", "/left.png", "--outputs", "DP-1"]);
+        assert_eq!(o.image_for(Some("DP-1")), "/left.png");
+        assert_eq!(o.image_for(Some("HDMI-A-1")), "/all.png");
+    }
+    #[test]
+    fn matugen_schemes_become_theme_colours() {
+        let role =
+            |d: &str, l: &str| serde_json::json!({"dark": {"color": d}, "light": {"color": l}});
+        let mut colors = serde_json::Map::new();
+        for r in [
+            "surface",
+            "surface_container_high",
+            "on_surface",
+            "on_surface_variant",
+            "primary",
+            "on_primary",
+            "error",
+            "tertiary",
+            "outline_variant",
+        ] {
+            colors.insert(r.into(), role("#111111", "#eeeeee"));
+        }
+        colors.insert("primary".into(), role("#b6c4ff", "#4d5c92"));
+        let json = serde_json::json!({ "colors": colors });
+        assert_eq!(matugen_colours(&json, true).unwrap()[4], "#b6c4ff");
+        assert_eq!(matugen_colours(&json, false).unwrap()[4], "#4d5c92");
+        assert!(matugen_colours(&serde_json::json!({}), true).is_none());
+    }
+    #[test]
     fn img_arguments_follow_awwws_cli() {
         let o = Options {
             image: "/w/a b.png".into(),
+            outputs: Default::default(),
             transition: "wave".into(),
             duration: 1.5,
             resize: "fit".into(),
             fill: "#102030".into(),
         };
         assert_eq!(
-            img_args(&o),
+            img_args(&o, &o.image, None),
             [
                 "img",
                 "/w/a b.png",
@@ -383,6 +675,7 @@ mod tests {
         for resize in RESIZE {
             let o = Options {
                 image: String::new(),
+                outputs: Default::default(),
                 transition: "fade".into(),
                 duration: 1.,
                 resize: resize.0.into(),

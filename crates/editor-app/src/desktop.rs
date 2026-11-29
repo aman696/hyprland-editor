@@ -67,7 +67,7 @@ pub(super) const SECTIONS: [Section; 7] = [
         title: "Wallpaper",
         icon: "preferences-desktop-wallpaper-symbolic",
         description: "The program that draws the desktop background on each monitor.",
-        tools: &[tools::AWWW, tools::SWWW, tools::HYPRPAPER],
+        tools: &[tools::AWWW, tools::SWWW, tools::MATUGEN, tools::HYPRPAPER],
     },
     Section {
         name: "lockscreen",
