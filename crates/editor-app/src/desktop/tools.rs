@@ -65,7 +65,8 @@ pub(crate) const ROFI: Tool = Tool {
     binary: "rofi",
     summary: "Launcher and menu with themes (Wayland support since rofi 2.0)",
     packages: Packages {
-        pacman: Some("rofi-wayland"),
+        // Arch merged rofi-wayland back into rofi with 2.0.
+        pacman: Some("rofi"),
         apt: Some("rofi"),
         dnf: Some("rofi-wayland"),
         zypper: Some("rofi-wayland"),
@@ -131,7 +132,8 @@ pub(crate) const WLEAVE: Tool = Tool {
     binary: "wleave",
     summary: "Power menu (GTK4 fork of wlogout): a JSON layout and CSS",
     packages: Packages {
-        pacman: Some("wleave"),
+        // Not in Arch's repositories: the AUR (checked 2026-11-29).
+        pacman: None,
         apt: None,
         dnf: None,
         zypper: None,
@@ -156,7 +158,11 @@ pub(crate) const SWWW: Tool = Tool {
     name: "swww",
     binary: "swww",
     summary: "The same wallpaper daemon under its old name (before 0.12)",
-    packages: everywhere("swww"),
+    packages: Packages {
+        // Arch's awww replaces swww.
+        pacman: Some("awww"),
+        ..everywhere("swww")
+    },
 };
 pub(crate) const HYPRLOCK: Tool = Tool {
     id: "hyprlock",
@@ -285,6 +291,23 @@ mod tests {
         assert_eq!(
             install_command(&WLOGOUT, Distro::Arch).unwrap(),
             "yay -S wlogout  # from the AUR"
+        );
+        // Checked against archlinux.org and the AUR on 2026-11-29.
+        assert_eq!(
+            install_command(&WLEAVE, Distro::Arch).unwrap(),
+            "yay -S wleave  # from the AUR"
+        );
+        assert_eq!(
+            install_command(&ROFI, Distro::Arch).unwrap(),
+            "sudo pacman -S rofi"
+        );
+        assert_eq!(
+            install_command(&AWWW, Distro::Arch).unwrap(),
+            "sudo pacman -S awww"
+        );
+        assert_eq!(
+            install_command(&MATUGEN, Distro::Arch).unwrap(),
+            "sudo pacman -S matugen"
         );
         assert!(install_command(&WAYBAR, Distro::Unknown).is_none());
     }

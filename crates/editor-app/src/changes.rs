@@ -164,6 +164,45 @@ pub(super) fn rule_preview(
     Some((name, before, after))
 }
 
+/// The first changed workspace rule as a preview: its selector and the draft's
+/// look on that workspace before and after.
+pub(super) fn workspace_preview(
+    s: &State,
+) -> Option<(
+    String,
+    super::settings_preview::Look,
+    super::settings_preview::Look,
+)> {
+    use super::settings_preview::Look;
+    let v = s.draft.version.clone();
+    let old = baseline(s, &v).workspace_rules;
+    let new = s.workspace_rules.get(&v).cloned().unwrap_or_default();
+    let changed = new
+        .iter()
+        .find(|r| old.iter().find(|o| o.id == r.id) != Some(*r))
+        .map(|r| (old.iter().find(|o| o.id == r.id).cloned(), Some(r.clone())))
+        .or_else(|| {
+            old.iter()
+                .find(|o| !new.iter().any(|r| r.id == o.id))
+                .map(|o| (Some(o.clone()), None))
+        })?;
+    let look = Look::of(&s.draft.values, &s.catalogue, &v);
+    let (before, after) = (
+        look.on_workspace(changed.0.as_ref()),
+        look.on_workspace(changed.1.as_ref()),
+    );
+    if before == after {
+        return None;
+    }
+    let selector = changed
+        .1
+        .as_ref()
+        .or(changed.0.as_ref())
+        .map(|r| r.selector.clone())
+        .unwrap_or_default();
+    Some((selector, before, after))
+}
+
 fn baseline(s: &State, v: &str) -> Baseline {
     s.imported.get(v).cloned().unwrap_or_else(|| Baseline {
         values: s.saved.get(v).cloned().unwrap_or_default(),
@@ -271,8 +310,19 @@ pub(super) fn show(
     });
     intro.add_css_class("dim-label");
     content.append(&intro);
-    if let Some((name, before, after)) = rule_preview(&state.borrow()) {
-        let heading = super::label(&format!("Window rule effect: {name} (simulation)"));
+    let previews = [
+        rule_preview(&state.borrow())
+            .map(|(name, b, a)| (format!("Window rule effect: {name} (simulation)"), b, a)),
+        workspace_preview(&state.borrow()).map(|(selector, b, a)| {
+            (
+                format!("Workspace rule effect: workspace {selector} (simulation)"),
+                b,
+                a,
+            )
+        }),
+    ];
+    for (title, before, after) in previews.into_iter().flatten() {
+        let heading = super::label(&title);
         heading.add_css_class("heading");
         content.append(&heading);
         let frame = gtk::Frame::new(None);

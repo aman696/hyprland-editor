@@ -187,38 +187,110 @@ const ESTIMATES: [(&str, u64); 5] = [
     ("hypridle", 5),
 ];
 
-/// (part title, binary) for what keeps running in this design.
-fn resident() -> Vec<(&'static str, String)> {
-    let mut out = vec![("Bar", super::bar_page::program_tool().binary.to_owned())];
-    out.push(("Notifications", "swaync".into()));
-    out.push((
-        "Wallpaper",
-        format!(
-            "{}-daemon",
-            super::wallpaper_page::client().unwrap_or("awww")
+/// (part title, design part key, binary) for what keeps running in this design.
+fn resident() -> Vec<(&'static str, &'static str, String)> {
+    vec![
+        (
+            "Bar",
+            "bar",
+            super::bar_page::program_tool().binary.to_owned(),
         ),
-    ));
-    out.push(("Idle", "hypridle".into()));
-    out
+        ("Notifications", "notifications", "swaync".into()),
+        (
+            "Wallpaper",
+            "wallpaper",
+            format!(
+                "{}-daemon",
+                super::wallpaper_page::client().unwrap_or("awww")
+            ),
+        ),
+        ("Idle", "idle", "hypridle".into()),
+    ]
 }
 
-/// Measured memory of `binary` in MB, or the estimate; and whether it was measured.
-fn memory(binary: &str) -> (u64, bool) {
-    match super::run::running_rss_kb(binary) {
-        Some(kb) => ((kb + 512) / 1024, true),
-        None => (
-            ESTIMATES
-                .iter()
-                .find(|e| e.0 == binary || (binary == "swww-daemon" && e.0 == "awww-daemon"))
-                .map_or(20, |e| e.1),
-            false,
-        ),
+/// Where a memory figure comes from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Source {
+    /// Measured from the running program just now.
+    Running,
+    /// The last measurement stored in the design file.
+    Last,
+    /// The rough table.
+    Estimate,
+}
+
+/// The design file keys for a part's last measured memory and the program measured.
+const MEASURED_MB: &str = "measured_mb";
+const MEASURED_WITH: &str = "measured_with";
+
+/// Store `mb` as `part`'s last measured memory of `binary` (saved shortly when it changed).
+pub(crate) fn remember(part: &str, binary: &str, mb: u64) {
+    let changed = theme::with(|c| {
+        let options = &mut c.design.part(part).options;
+        let same = options.get(MEASURED_MB).and_then(serde_json::Value::as_u64) == Some(mb)
+            && options
+                .get(MEASURED_WITH)
+                .and_then(serde_json::Value::as_str)
+                == Some(binary);
+        if !same {
+            options.insert(MEASURED_MB.into(), mb.into());
+            options.insert(MEASURED_WITH.into(), binary.into());
+        }
+        !same
+    });
+    if changed {
+        theme::save_later();
     }
+}
+
+/// `part`'s last stored measurement of `binary` in `design`, if any.
+fn last_measured(design: &Design, part: &str, binary: &str) -> Option<u64> {
+    let options = &design.parts.get(part)?.options;
+    (options.get(MEASURED_WITH)?.as_str()? == binary).then_some(())?;
+    options.get(MEASURED_MB)?.as_u64()
+}
+
+/// Whether `part` holds a choice of the user's, not only a stored measurement.
+pub(crate) fn chosen(part: &theme::Part) -> bool {
+    part.design.is_some()
+        || part.program.is_some()
+        || !part.overrides.is_empty()
+        || part
+            .options
+            .keys()
+            .any(|k| k != MEASURED_MB && k != MEASURED_WITH)
+}
+
+/// Memory of `binary` in MB: measured now (and stored for `part`), the last
+/// measurement in the design, or the estimate.
+fn memory(part: &str, binary: &str) -> (u64, Source) {
+    if let Some(kb) = super::run::running_rss_kb(binary) {
+        let mb = (kb + 512) / 1024;
+        remember(part, binary, mb);
+        return (mb, Source::Running);
+    }
+    if let Some(mb) = theme::with(|c| last_measured(&c.design, part, binary)) {
+        return (mb, Source::Last);
+    }
+    (
+        ESTIMATES
+            .iter()
+            .find(|e| e.0 == binary || (binary == "swww-daemon" && e.0 == "awww-daemon"))
+            .map_or(20, |e| e.1),
+        Source::Estimate,
+    )
 }
 
 /// The parts Apply Whole Desktop writes: chosen in this design and installed.
 fn applicable() -> Vec<&'static str> {
-    let chosen = theme::with(|c| c.design.parts.keys().cloned().collect::<Vec<_>>());
+    let chosen = theme::with(|c| {
+        c.design
+            .parts
+            .iter()
+            .filter(|(_, p)| chosen(p))
+            .map(|(k, _)| k.clone())
+            .collect::<Vec<_>>()
+    });
     let has = |p: &str| chosen.iter().any(|c| c == p);
     let mut parts = Vec::new();
     if has("bar") && super::tools::installed(&super::bar_page::program_tool()) {
@@ -283,25 +355,29 @@ fn whole_group() -> adw::PreferencesGroup {
         .build();
     let mut total = 0;
     let mut all_measured = true;
-    for (part, binary) in resident() {
-        let (mb, measured) = memory(&binary);
+    for (title, part, binary) in resident() {
+        let (mb, source) = memory(part, &binary);
         total += mb;
-        all_measured &= measured;
+        all_measured &= source != Source::Estimate;
         let row = adw::ActionRow::builder()
-            .title(part)
+            .title(title)
             .subtitle(&binary)
             .build();
-        let label = gtk::Label::new(Some(&if measured {
-            format!("{mb} MB")
-        } else {
-            format!("about {mb} MB")
+        let label = gtk::Label::new(Some(&match source {
+            Source::Running => format!("{mb} MB"),
+            Source::Last => format!("last measured {mb} MB"),
+            Source::Estimate => format!("about {mb} MB"),
         }));
-        label.set_tooltip_text(Some(if measured {
-            "Measured from the running program"
-        } else {
-            "A rough estimate: the program isn't running here to measure"
+        label.set_tooltip_text(Some(match source {
+            Source::Running => "Measured from the running program",
+            Source::Last => "Not running now: the last measurement, kept in the design file",
+            Source::Estimate => "A rough estimate: the program hasn't run here to measure",
         }));
-        label.add_css_class(if measured { "numeric" } else { "dim-label" });
+        label.add_css_class(if source == Source::Running {
+            "numeric"
+        } else {
+            "dim-label"
+        });
         row.add_suffix(&label);
         group.add(&row);
     }
@@ -851,14 +927,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
-    fn memory_falls_back_to_the_estimate() {
-        assert_eq!(memory("hye-not-running-anywhere"), (20, false));
+    fn memory_falls_back_to_the_last_measurement_then_the_estimate() {
+        theme::replace(Design::default(), None);
         assert_eq!(
-            memory("swww-daemon"),
-            (25, false),
+            memory("bar", "hye-not-running-anywhere"),
+            (20, Source::Estimate)
+        );
+        assert_eq!(
+            memory("wallpaper", "swww-daemon"),
+            (25, Source::Estimate),
             "the old name uses the same estimate"
         );
+        remember("bar", "hye-not-running-anywhere", 61);
+        assert_eq!(
+            memory("bar", "hye-not-running-anywhere"),
+            (61, Source::Last)
+        );
+        assert_eq!(
+            memory("bar", "hye-other-program"),
+            (20, Source::Estimate),
+            "a measurement of another program doesn't count"
+        );
+        let part = theme::with(|c| c.design.parts["bar"].clone());
+        assert_eq!(part.options[MEASURED_MB], 61);
+        assert!(!chosen(&part), "a measurement alone is no design choice");
+        assert!(
+            Design::parse(&theme::with(|c| c.design.text()))
+                .unwrap()
+                .parts["bar"]
+                .options[MEASURED_WITH]
+                == "hye-not-running-anywhere",
+            "the measurement is kept in the design file"
+        );
         assert!(apply_parts(&["Nonsense"]).0.is_empty());
+        theme::forget();
     }
     #[test]
     fn file_names_come_from_design_names() {

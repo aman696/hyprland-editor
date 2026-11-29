@@ -1971,10 +1971,29 @@ fn test_settings_previews(window: &adw::ApplicationWindow) {
     state.borrow_mut().rules.insert(BASELINE.into(), vec![rule]);
     let (_, before, after) = changes::rule_preview(&state.borrow()).expect("a rule preview");
     assert_ne!(before, after);
+    // A workspace rule that drops decoration shows its effect too.
+    let mut workspace = hyprland_editor_core::workspace_rule::Rule::new("bare-two");
+    workspace.selector = "2".into();
+    workspace
+        .fields
+        .insert("decorate".into(), Value::Bool(false));
+    state
+        .borrow_mut()
+        .workspace_rules
+        .insert(BASELINE.into(), vec![workspace]);
+    let (selector, before, after) =
+        changes::workspace_preview(&state.borrow()).expect("a workspace preview");
+    assert_eq!(selector, "2");
+    assert_ne!(before, after);
     let changes = changes::show(window, &state, &status, None);
-    assert!(test_support::descendants(changes.upcast_ref())
-        .into_iter()
-        .any(|w| w.is::<gtk::DrawingArea>()));
+    assert_eq!(
+        test_support::descendants(changes.upcast_ref())
+            .into_iter()
+            .filter(|w| w.is::<gtk::DrawingArea>())
+            .count(),
+        2,
+        "a window rule and a workspace rule preview"
+    );
     changes.destroy();
 }
 fn initial_state() -> Shared {

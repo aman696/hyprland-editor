@@ -193,7 +193,11 @@ fn load() -> Session {
 /// Take `style` as the bar's overrides, unless the design already has a bar.
 fn adopt(style: &Style) {
     theme::with(|c| {
-        if c.design.parts.contains_key("bar") {
+        if c.design
+            .parts
+            .get("bar")
+            .is_some_and(super::theme_page::chosen)
+        {
             return;
         }
         c.design.part("bar").program = Some("waybar".into());
@@ -397,7 +401,9 @@ fn program_row(host: &gtk::Box, program: Program) -> adw::ComboRow {
 
 /// The resident memory of `binary`'s running trial, as text.
 fn trial_memory(binary: &str) -> Option<String> {
-    run::trial_rss_kb(binary).map(|kb| format!("Trial uses {} MB of memory", (kb + 512) / 1024))
+    let mb = (run::trial_rss_kb(binary)? + 512) / 1024;
+    super::theme_page::remember("bar", binary, mb);
+    Some(format!("Trial uses {mb} MB of memory"))
 }
 
 /// Fill `host` with the Bar page.

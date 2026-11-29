@@ -238,6 +238,51 @@ impl Look {
     }
 }
 
+impl Look {
+    /// This look on a workspace that `rule` applies to: its gaps, border size,
+    /// layout, and the no-border/rounding/shadow and decorate switches.
+    /// Other fields (monitor, persistence, names) change nothing drawn here.
+    pub fn on_workspace(&self, rule: Option<&hyprland_editor_core::workspace_rule::Rule>) -> Look {
+        let mut look = self.clone();
+        let Some(rule) = rule.filter(|r| r.is_enabled()) else {
+            return look;
+        };
+        let on = |key: &str| rule.fields.get(key) == Some(&Value::Bool(true));
+        let gap = |key: &str| match rule.fields.get(key) {
+            Some(Value::CssGap(g)) => Some(g.map(|v| v as f64)),
+            Some(v) => number(v).map(|n| [n; 4]),
+            None => None,
+        };
+        if let Some(g) = gap("gaps_in") {
+            look.gaps_in = g[0];
+        }
+        if let Some(g) = gap("gaps_out") {
+            look.gaps_out = g;
+        }
+        if let Some(b) = rule.fields.get("border_size").and_then(number) {
+            look.border = b;
+        }
+        if let Some(Value::String(layout)) = rule.fields.get("layout") {
+            match layout.as_str() {
+                "dwindle" => look.master = 0.,
+                "master" => look.master = 1.,
+                _ => {}
+            }
+        }
+        let bare = rule.fields.get("decorate") == Some(&Value::Bool(false));
+        if on("no_border") || bare {
+            look.border = 0.;
+        }
+        if on("no_rounding") || bare {
+            look.rounding = 0.;
+        }
+        if on("no_shadow") || bare {
+            look.shadow = 0.;
+        }
+        look
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Rect {
     x: f64,
@@ -812,5 +857,28 @@ mod tests {
         rule.enabled = Some(false);
         assert_eq!(Target::of(Some(&rule)), Target::default());
         assert_eq!(phase(2.5), (1., "after"));
+    }
+    #[test]
+    fn workspace_rules_change_gaps_borders_layout_and_decoration() {
+        use hyprland_editor_core::workspace_rule::Rule;
+        let look = Look::of(&BTreeMap::new(), &[], "none");
+        assert_eq!(look.on_workspace(None), look);
+        let mut rule = Rule::new("ws");
+        rule.fields.insert("gaps_in".into(), Value::CssGap([2; 4]));
+        rule.fields.insert("gaps_out".into(), Value::Int(40));
+        rule.fields.insert("border_size".into(), Value::Int(4));
+        rule.fields
+            .insert("layout".into(), Value::String("master".into()));
+        rule.fields.insert("persistent".into(), Value::Bool(true));
+        let on = look.on_workspace(Some(&rule));
+        assert_eq!(
+            (on.gaps_in, on.gaps_out, on.border, on.master),
+            (2., [40.; 4], 4., 1.)
+        );
+        rule.fields.insert("decorate".into(), Value::Bool(false));
+        let bare = look.on_workspace(Some(&rule));
+        assert_eq!((bare.border, bare.rounding, bare.shadow), (0., 0., 0.));
+        rule.enabled = Some(false);
+        assert_eq!(look.on_workspace(Some(&rule)), look);
     }
 }
