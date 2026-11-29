@@ -1028,7 +1028,12 @@ fn apply_import(
     if let Some(spec) = spec {
         detail(state, panel, &spec, status);
     } else {
-        super::theme::home(panel, &super::overview(&state.borrow()));
+        super::presentation::empty(
+            panel,
+            "Choose a Setting",
+            "Search or pick a section on the left.",
+        );
+        super::refresh_home(state);
     }
     status.set_text(&imported.message);
 }
@@ -1606,6 +1611,7 @@ pub(super) fn test_stock_configs(window: &adw::ApplicationWindow) {
         let version = gtk::DropDown::from_strings(&[BASELINE, "audited-main"]);
         let selection = gtk::SingleSelection::new(Some(gtk::StringList::new(&[])));
         let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        state.borrow_mut().home = panel.downgrade();
         apply_import(imported, &state, &status, &version, &selection, &panel);
         let counts = |s: &super::State| {
             (
@@ -1887,6 +1893,7 @@ pub(super) fn test_stock_configs(window: &adw::ApplicationWindow) {
             let version = gtk::DropDown::from_strings(&[BASELINE, "audited-main"]);
             let selection = gtk::SingleSelection::new(Some(gtk::StringList::new(&[])));
             let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            state.borrow_mut().home = panel.downgrade();
             apply_import(imported, &state, &status, &version, &selection, &panel);
             assert!(super::test_support::descendants(panel.upcast_ref())
                 .into_iter()

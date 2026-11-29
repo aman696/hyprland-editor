@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Write data/setting-choices.json: the named choices of settings whose values
-are a fixed set rather than a quantity, for dropdowns in the editor.
+are a fixed set rather than a quantity, for dropdowns in the editor; and
+data/setting-descriptions.json: Hyprland's one-line description of each
+catalogued setting, shown as row subtitles.
 
 Sources:
 - Hyprland's own option table (src/config/values/ConfigValues.cpp): integer
@@ -23,6 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "data" / "setting-choices.json"
+DESCRIPTIONS = ROOT / "data" / "setting-descriptions.json"
 
 TRANSFORMS = [[0, "Normal"], [1, "90°"], [2, "180°"], [3, "270°"], [4, "Flipped"],
               [5, "Flipped 90°"], [6, "Flipped 180°"], [7, "Flipped 270°"]]
@@ -133,11 +136,24 @@ def main():
                     sys.exit(f"{OUT.name}: {version} {id_} differs from CURATED")
         if render(data) != OUT.read_text():
             sys.exit(f"{OUT.name} is not in canonical form")
+        descriptions = json.loads(DESCRIPTIONS.read_text())
+        if render(descriptions) != DESCRIPTIONS.read_text() or not all(
+            isinstance(v, str) and v for v in descriptions.values()
+        ):
+            sys.exit(f"{DESCRIPTIONS.name} is not in canonical form")
         print(f"{OUT.name}: {sum(len(v) for v in data.values())} entries checked")
         return
     source = Path(sys.argv[1]).read_text()
     data = filtered({**extracted(source), **CURATED})
     OUT.write_text(render(data))
+    ids = {s["id"] for s in json.loads((ROOT / "data" / "scalars.json").read_text())}
+    descriptions = {
+        id_: re.sub(r"\\(.)", r"\1", description).strip()
+        for _, id_, description, _ in entries(source)
+        if id_ in ids and description.strip()
+    }
+    DESCRIPTIONS.write_text(render(descriptions))
+    print(f"wrote {DESCRIPTIONS.name}: {len(descriptions)} descriptions")
     print(f"wrote {OUT.name}: " + ", ".join(f"{v} {len(e)}" for v, e in sorted(data.items())))
 
 

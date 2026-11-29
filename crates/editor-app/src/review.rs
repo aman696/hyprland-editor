@@ -96,6 +96,21 @@ pub fn tour(dir: PathBuf) {
         glib::spawn_future_local(async move {
             settle(900).await;
             capture(&win, dir.join("01-home.png"));
+            // The grouped settings pages.
+            if let Some(stack) = find(&win, |w| w.is::<adw::ViewStack>()) {
+                let stack = stack.downcast::<adw::ViewStack>().unwrap();
+                for (name, file) in [
+                    ("appearance", "01a-appearance.png"),
+                    ("layout", "01b-layout.png"),
+                    ("input", "01c-input.png"),
+                ] {
+                    stack.set_visible_child_name(name);
+                    settle(700).await;
+                    capture(&win, dir.join(file));
+                }
+                stack.set_visible_child_name("overview");
+                settle(300).await;
+            }
 
             if let Some(search) = find(&win, |w| w.widget_name() == "settings-search") {
                 search

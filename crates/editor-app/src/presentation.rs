@@ -84,8 +84,30 @@ pub fn help(setting: &Setting) -> &'static str {
         "animations:enabled" => "Enable window and workspace animations.",
         "general:layout" => "Tiling layout used for windows.",
         "input:kb_layout" => "Keyboard layout codes, such as us or gb.",
-        _ => "Choose a value for this setting in the draft.",
+        id => described(id),
     }
+}
+/// Hyprland's own description of a setting (data/setting-descriptions.json),
+/// capitalized; empty when it has none.
+fn described(id: &str) -> &'static str {
+    static ALL: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =
+        std::sync::OnceLock::new();
+    ALL.get_or_init(|| {
+        let raw: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(include_str!("../../../data/setting-descriptions.json"))
+                .expect("checked setting descriptions");
+        raw.into_iter()
+            .map(|(k, v)| {
+                let mut chars = v.chars();
+                let text = chars.next().map_or_else(String::new, |c| {
+                    c.to_uppercase().collect::<String>() + chars.as_str()
+                });
+                (k, text)
+            })
+            .collect()
+    })
+    .get(id)
+    .map_or("", String::as_str)
 }
 pub fn empty(panel: &gtk::Box, title: &str, description: &str) {
     while let Some(w) = panel.first_child() {

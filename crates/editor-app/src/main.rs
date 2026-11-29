@@ -32,6 +32,7 @@ mod live_native;
 mod monitors;
 mod native_build;
 mod overrides;
+mod pages;
 mod presentation;
 mod preview;
 mod preview_layers;
@@ -82,6 +83,8 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
 type Shared = Rc<RefCell<State>>;
 struct State {
     main_status: gtk::glib::WeakRef<gtk::Label>,
+    /// The Overview page, refreshed after imports and page switches.
+    home: gtk::glib::WeakRef<gtk::Box>,
     catalogue: Vec<Setting>,
     draft: Draft,
     undo: history::History,
@@ -795,6 +798,13 @@ fn notice(window: &impl IsA<gtk::Window>, title: &str, body: &str) {
     dialog.present();
 }
 
+/// Redraw the Overview page from the current state.
+fn refresh_home(state: &Shared) {
+    let home = state.borrow().home.upgrade();
+    if let Some(home) = home {
+        theme::home(&home, &overview(&state.borrow()));
+    }
+}
 /// What the home page shows: the imported file, entries per editor, changes.
 fn overview(s: &State) -> theme::Overview {
     let v = &s.draft.version;
@@ -1230,6 +1240,58 @@ fn refill(
         model.splice(0, model.n_items(), &labels);
     }
 }
+/// Grouped pages: rows change the draft at once and reset removes the override.
+#[cfg(test)]
+fn test_pages() {
+    let state = initial_state();
+    let status = gtk::Label::new(None);
+    for (name, _, _, groups) in pages::PAGES {
+        let page = pages::build(&state, &status, name, groups);
+        let rows = test_support::descendants(page.upcast_ref())
+            .into_iter()
+            .filter(|w| w.is::<adw::PreferencesRow>())
+            .count();
+        assert!(rows >= 10, "{name}: {rows} rows");
+    }
+    let (name, _, _, groups) = pages::PAGES[0];
+    let page = pages::build(&state, &status, name, groups);
+    let widgets = test_support::descendants(page.upcast_ref());
+    let border = widgets
+        .iter()
+        .find(|w| w.widget_name() == "general:border_size")
+        .and_then(|w| w.clone().downcast::<adw::SpinRow>().ok())
+        .expect("border size row");
+    border.set_value(4.);
+    assert_eq!(
+        state.borrow().draft.values.get("general:border_size"),
+        Some(&Value::Int(4))
+    );
+    let reset = test_support::descendants(border.upcast_ref())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .find(|b| b.icon_name().as_deref() == Some("edit-undo-symbolic"))
+        .expect("reset button");
+    assert!(reset.is_visible());
+    reset.emit_clicked();
+    assert!(!state
+        .borrow()
+        .draft
+        .values
+        .contains_key("general:border_size"));
+    assert!(!reset.is_visible());
+    let (name, _, _, groups) = pages::PAGES[1];
+    let page = pages::build(&state, &status, name, groups);
+    let layout = test_support::descendants(page.upcast_ref())
+        .into_iter()
+        .find(|w| w.widget_name() == "general:layout")
+        .and_then(|w| w.downcast::<adw::ComboRow>().ok())
+        .expect("layout row");
+    layout.set_selected(1);
+    assert_eq!(
+        state.borrow().draft.values.get("general:layout"),
+        Some(&Value::String("master".into()))
+    );
+}
 /// Your Shortcuts: Disable, Restore and Replace… on binds read from Hyprland.
 #[cfg(test)]
 fn test_live_binds(window: &adw::ApplicationWindow) {
@@ -1417,6 +1479,7 @@ fn test_settings_previews(window: &adw::ApplicationWindow) {
 fn initial_state() -> Shared {
     Rc::new(RefCell::new(State {
         main_status: gtk::glib::WeakRef::new(),
+        home: gtk::glib::WeakRef::new(),
         catalogue: catalogue(),
         draft: Draft::new(BASELINE),
         undo: history::History::default(),
@@ -1504,31 +1567,11 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     categories.dedup();
     let mut names = vec!["All Settings".into()];
     names.extend(categories.iter().map(|c| presentation::category_name(c)));
-    {
-        let st = state.borrow();
-        let version = st.draft.version.clone();
-        theme::set_categories(
-            categories
-                .iter()
-                .map(|c| {
-                    let count = st
-                        .catalogue
-                        .iter()
-                        .filter(|s| s.version == version && s.id.split(':').next() == Some(c))
-                        .count();
-                    (presentation::category_name(c), count)
-                })
-                .collect(),
-        );
-    }
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let category = gtk::DropDown::from_strings(&refs);
     category.set_widget_name("category-filter");
     category.set_tooltip_text(Some("Filter by Category"));
     let sidebar_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let sidebar_header = adw::HeaderBar::new();
-    sidebar_header.pack_start(&open);
-    sidebar_box.append(&sidebar_header);
     let filters = gtk::Box::new(gtk::Orientation::Vertical, 8);
     filters.set_margin_start(12);
     filters.set_margin_end(12);
@@ -1613,18 +1656,28 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     scope.add_css_class("caption");
     scope.add_css_class("dim-label");
     sidebar_box.append(&scope);
+    // All Settings: the full catalogue as a searchable list beside the
+    // selected setting's details. The inner header only shows Back when narrow.
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let header = adw::HeaderBar::new();
+    let header = adw::HeaderBar::builder()
+        .show_start_title_buttons(false)
+        .show_end_title_buttons(false)
+        .visible(false)
+        .build();
     content.append(&header);
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 24);
     panel.set_margin_start(24);
     panel.set_margin_end(24);
-    panel.set_margin_top(32);
-    panel.set_margin_bottom(32);
-    theme::home(&panel, &overview(&state.borrow()));
+    panel.set_margin_top(24);
+    panel.set_margin_bottom(24);
+    presentation::empty(
+        &panel,
+        "Choose a Setting",
+        "Search or pick a section on the left. Common settings are grouped on the Appearance, Layout and Input pages.",
+    );
     let clamp = adw::Clamp::builder()
         .child(&panel)
-        .maximum_size(880)
+        .maximum_size(760)
         .tightening_threshold(500)
         .build();
     let detail_scroll = gtk::ScrolledWindow::builder()
@@ -1635,93 +1688,137 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     content.append(&detail_scroll);
     let status = gtk::Label::builder()
         .xalign(0.)
-        .margin_start(24)
-        .margin_end(24)
-        .margin_top(10)
-        .margin_bottom(10)
+        .margin_start(18)
+        .margin_end(18)
+        .margin_top(8)
+        .margin_bottom(8)
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .build();
     status.add_css_class("caption");
     state.borrow_mut().main_status = status.downgrade();
     status.add_css_class("dim-label");
-    status.add_css_class("status-bar");
-    content.append(&status);
-    theme::pane(&sidebar_box, 5);
-    sidebar_box.set_margin_end(2);
-    theme::pane(&content, 5);
-    content.set_margin_start(2);
-    let sidebar_page = adw::NavigationPage::new(&sidebar_box, "Hyprland Editor");
-    let content_page = adw::NavigationPage::new(&content, "Settings");
+    let sidebar_page = adw::NavigationPage::new(&sidebar_box, "All Settings");
+    let content_page = adw::NavigationPage::new(&content, "Setting");
     let split = adw::NavigationSplitView::builder()
         .sidebar(&sidebar_page)
         .content(&content_page)
-        .min_sidebar_width(250.)
+        .min_sidebar_width(240.)
         .max_sidebar_width(300.)
-        .sidebar_width_fraction(0.28)
+        .sidebar_width_fraction(0.3)
         .show_content(false)
         .build();
+
+    // Top-level pages, switched from the header.
+    let stack = adw::ViewStack::new();
+    let home_box = gtk::Box::new(gtk::Orientation::Vertical, 24);
+    home_box.set_margin_start(24);
+    home_box.set_margin_end(24);
+    home_box.set_margin_top(24);
+    home_box.set_margin_bottom(24);
+    state.borrow_mut().home = home_box.downgrade();
+    theme::home(&home_box, &overview(&state.borrow()));
+    let home_scroll = gtk::ScrolledWindow::builder()
+        .child(
+            &adw::Clamp::builder()
+                .child(&home_box)
+                .maximum_size(760)
+                .build(),
+        )
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .build();
+    stack.add_titled_with_icon(
+        &home_scroll,
+        Some("overview"),
+        "Overview",
+        "go-home-symbolic",
+    );
+    // Grouped pages are rebuilt when shown after the draft changed elsewhere.
+    let built = std::rc::Rc::new(std::cell::RefCell::new(BTreeMap::<&'static str, u64>::new()));
+    for (name, title, icon, _) in pages::PAGES {
+        let host = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        host.set_widget_name(&format!("page-{name}"));
+        stack.add_titled_with_icon(&host, Some(name), title, icon);
+    }
+    stack.add_titled_with_icon(&split, Some("all"), "All Settings", "view-list-symbolic");
+    {
+        let (state, status, built) = (state.clone(), status.clone(), built.clone());
+        stack.connect_visible_child_name_notify(move |stack| {
+            let Some(name) = stack.visible_child_name() else {
+                return;
+            };
+            if name == "overview" {
+                refresh_home(&state);
+            }
+            let Some((key, _, _, groups)) = pages::PAGES.iter().find(|p| p.0 == name.as_str())
+            else {
+                return;
+            };
+            let generation = state.borrow().generation;
+            if built.borrow().get(key) == Some(&generation) {
+                return;
+            }
+            let Some(host) = stack.visible_child().and_downcast::<gtk::Box>() else {
+                return;
+            };
+            while let Some(child) = host.first_child() {
+                host.remove(&child);
+            }
+            let page = pages::build(&state, &status, key, groups);
+            page.set_vexpand(true);
+            host.append(&page);
+            built.borrow_mut().insert(key, state.borrow().generation);
+        });
+    }
+    let switcher = adw::ViewSwitcher::builder()
+        .stack(&stack)
+        .policy(adw::ViewSwitcherPolicy::Wide)
+        .build();
+    let switcher_bar = adw::ViewSwitcherBar::builder().stack(&stack).build();
+    let top = adw::HeaderBar::builder().title_widget(&switcher).build();
+    top.pack_start(&open);
+    let root = adw::ToolbarView::new();
+    root.add_top_bar(&top);
+    root.set_content(Some(&stack));
+    root.add_bottom_bar(&switcher_bar);
+    root.add_bottom_bar(&status);
     let menu = presentation::menu_model();
     let menu_button = presentation::menu_button(&menu);
-    header.pack_end(&menu_button);
-    header.pack_end(&review);
-    let sidebar_menu = presentation::menu_button(&menu);
-    sidebar_menu.set_visible(false);
-    sidebar_header.pack_end(&sidebar_menu);
+    top.pack_end(&menu_button);
+    top.pack_end(&review);
     let breakpoint =
         adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 700sp").unwrap());
     breakpoint.add_setters(&[(&split, "collapsed", true)]);
-    breakpoint.add_setters(&[(&sidebar_menu, "visible", true)]);
+    breakpoint.add_setters(&[(&header, "visible", true)]);
     breakpoint.add_setters(&[(&review_label, "visible", false)]);
+    breakpoint.add_setters(&[(&switcher_bar, "reveal", true)]);
+    breakpoint.add_setters(&[(&switcher, "visible", false)]);
     window.add_breakpoint(breakpoint.clone());
     window.set_size_request(360, 480);
     let toasts = adw::ToastOverlay::new();
-    toasts.set_child(Some(&split));
+    toasts.set_child(Some(&root));
     window.set_content(Some(&toasts));
-    // Studio entry points and a way back to the dashboard.
-    let home_button = gtk::Button::builder()
-        .icon_name("go-home-symbolic")
-        .tooltip_text("Home")
-        .build();
-    let studio_button = gtk::Button::builder()
-        .tooltip_text("Animation Studio: preview every animation live")
-        .build();
-    let studio_child = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    studio_child.append(&gtk::Image::from_icon_name("media-playback-start-symbolic"));
-    let studio_label = gtk::Label::new(Some("Animation Studio"));
-    studio_child.append(&studio_label);
-    studio_button.set_child(Some(&studio_child));
-    studio_button.update_property(&[gtk::accessible::Property::Label("Animation Studio")]);
-    header.pack_start(&home_button);
-    header.pack_start(&studio_button);
+    // Try the whole draft live, and go back to the config on disk.
     let try_live = gtk::Button::builder()
-        .icon_name("system-run-symbolic")
-        .tooltip_text("Try the whole draft on the running Hyprland (config files untouched)")
+        .icon_name("media-playback-start-symbolic")
+        .tooltip_text(
+            "Try on Hyprland: apply the whole draft to your running Hyprland (files untouched)",
+        )
         .build();
-    header.pack_end(&try_live);
-    breakpoint.add_setters(&[(&studio_label, "visible", false)]);
-    // Narrow windows: Back replaces Home, and Try live moves to the main menu.
-    breakpoint.add_setters(&[(&home_button, "visible", false)]);
+    try_live.add_css_class("suggested-action");
+    let revert_live = gtk::Button::builder()
+        .icon_name("edit-undo-symbolic")
+        .tooltip_text("Revert: reload your config from disk (hyprctl reload)")
+        .build();
+    top.pack_end(&try_live);
+    top.pack_end(&revert_live);
+    {
+        let t = toasts.clone();
+        revert_live.connect_clicked(move |_| studio::revert_live(&t));
+    }
     breakpoint.add_setters(&[(&try_live, "visible", false)]);
+    breakpoint.add_setters(&[(&revert_live, "visible", false)]);
     presentation::bridge(&window, "try-live", &try_live);
-    {
-        let p = panel.clone();
-        let sel = selection.clone();
-        let state = state.clone();
-        home_button.connect_clicked(move |_| {
-            sel.set_selected(gtk::INVALID_LIST_POSITION);
-            theme::home(&p, &overview(&state.borrow()));
-        });
-    }
-    {
-        let s = state.clone();
-        let st = status.clone();
-        let w = window.downgrade();
-        studio_button.connect_clicked(move |_| {
-            if let Some(w) = w.upgrade() {
-                studio::open(&w, &s, &st);
-            }
-        });
-    }
     {
         let s = state.clone();
         let t = toasts.clone();
@@ -1797,10 +1894,14 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
         let c = category.downgrade();
         let nav = split.downgrade();
         let q = search.downgrade();
+        let pages = stack.downgrade();
         category_action.connect_activate(move |_, value| {
             let (Some(c), Some(value)) = (c.upgrade(), value.and_then(|v| v.get::<u32>())) else {
                 return;
             };
+            if let Some(pages) = pages.upgrade() {
+                pages.set_visible_child_name("all");
+            }
             c.set_selected(value);
             if let Some(nav) = nav.upgrade() {
                 nav.set_show_content(false);
@@ -1813,10 +1914,10 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     window.add_action(&category_action);
     let studio_action = gtk::gio::SimpleAction::new("animation-studio", None);
     {
-        let b = studio_button.downgrade();
+        let (s, st, w) = (state.clone(), status.clone(), window.downgrade());
         studio_action.connect_activate(move |_, _| {
-            if let Some(b) = b.upgrade() {
-                b.emit_clicked();
+            if let Some(w) = w.upgrade() {
+                studio::open(&w, &s, &st);
             }
         });
     }
@@ -1843,6 +1944,7 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     let p = panel.clone();
     let st = status.clone();
     let nav = split.downgrade();
+    let pages = stack.downgrade();
     selection.connect_selected_notify(move |selection| {
         let setting = s
             .borrow()
@@ -1851,6 +1953,9 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
             .cloned();
         if let Some(setting) = setting {
             detail(&s, &p, &setting, &st);
+            if let Some(pages) = pages.upgrade() {
+                pages.set_visible_child_name("all");
+            }
             if let Some(nav) = nav.upgrade() {
                 nav.set_show_content(true);
             }
@@ -1861,7 +1966,11 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
                 "Try another search or category.",
             );
         } else {
-            theme::home(&p, &overview(&s.borrow()));
+            presentation::empty(
+                &p,
+                "Choose a Setting",
+                "Search or pick a section on the left.",
+            );
         }
     });
     // Reopening the selected row after Back must not depend on selection changing.
@@ -1913,7 +2022,8 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
         if let Some(search) = search_c.upgrade() {
             refill(&s, &m, &search, v);
         }
-        theme::home(&p, &overview(&s.borrow()));
+        let _ = &p;
+        refresh_home(&s);
         summary(&s, &st);
     });
     let s = state.clone();
@@ -2034,7 +2144,11 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     let focus = gtk::gio::SimpleAction::new("search", None);
     let search_focus = search.downgrade();
     let nav = split.downgrade();
+    let pages = stack.downgrade();
     focus.connect_activate(move |_, _| {
+        if let Some(pages) = pages.upgrade() {
+            pages.set_visible_child_name("all");
+        }
         if let Some(nav) = nav.upgrade() {
             nav.set_show_content(false);
         }
@@ -2342,6 +2456,7 @@ mod tests {
         if std::env::var("HYE_STOCK_ONLY").as_deref() == Ok("1") {
             workflow::test_stock_configs(&window);
             test_live_binds(&window);
+            test_pages();
             window.destroy();
             return;
         }
@@ -2445,11 +2560,9 @@ mod tests {
             })
             .unwrap();
         selection.set_selected(border);
-        let split = window
-            .content()
-            .and_downcast::<adw::ToastOverlay>()
-            .and_then(|overlay| overlay.child())
-            .and_downcast::<adw::NavigationSplitView>()
+        let split = test_support::descendants(window.upcast_ref())
+            .into_iter()
+            .find_map(|w| w.downcast::<adw::NavigationSplitView>().ok())
             .unwrap();
         let context = gtk::glib::MainContext::default();
         let settle = || {
