@@ -1,9 +1,5 @@
 //! Focused private rule declarations; no compositor mutation or expression execution.
-use super::{
-    label,
-    monitors::{choices, compact},
-    Shared,
-};
+use super::{label, monitors::choices, Shared};
 use adw::prelude::*;
 use hyprland_editor_core::{
     rule::{self, Effect, EffectValue, Geometry, Kind, MatchKind, Predicate, Rule},
@@ -350,53 +346,246 @@ fn properties(kind: Kind) -> Vec<&'static str> {
         Kind::Layer => vec!["namespace"],
     }
 }
-fn editor(
-    panel: &gtk::Box,
+
+/// Short text for a value shown in a row subtitle.
+fn short(text: String) -> String {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(40).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+fn effect_text(value: &EffectValue) -> String {
+    use super::presentation::value_text;
+    short(match value {
+        EffectValue::Literal(v) => value_text(v),
+        EffectValue::Geometry(Geometry::Text(s)) if s.is_empty() => "cleared".into(),
+        EffectValue::Geometry(Geometry::Text(s)) | EffectValue::BorderText(s) => s.clone(),
+        EffectValue::Geometry(Geometry::Axes([x, y])) => {
+            format!("{} {}", value_text(x), value_text(y))
+        }
+    })
+}
+fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Window => "Window",
+        Kind::Layer => "Layer",
+    }
+}
+/// The list title of a rule: its name, or what it is.
+fn title(rule: &Rule) -> String {
+    match rule.name.as_deref().filter(|n| !n.is_empty()) {
+        Some(name) => format!("{} Rule {name}", kind_name(rule.kind)),
+        None => format!("Unnamed {} Rule", kind_name(rule.kind)),
+    }
+}
+/// What a rule matches and does, for its list row.
+fn summary(rule: &Rule) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if rule.legacy.is_some() {
+        parts.push("Imported".into());
+    }
+    if rule.enabled == Some(false) {
+        parts.push("Disabled".into());
+    }
+    if rule.predicates.is_empty() {
+        parts.push(format!("Every {}", kind_name(rule.kind).to_lowercase()));
+    } else {
+        parts.extend(rule.predicates.iter().map(|p| {
+            format!(
+                "{} {}",
+                super::human_name(&p.property).to_lowercase(),
+                short(super::presentation::value_text(&p.value))
+            )
+        }));
+    }
+    if rule.effects.is_empty() {
+        parts.push("Changes nothing yet".into());
+    } else {
+        parts.push(format!(
+            "→ {}",
+            rule.effects
+                .iter()
+                .map(|e| super::human_name(&e.key).to_lowercase())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    parts.join(" · ")
+}
+/// The value a new effect starts with: what its form shows untouched.
+fn default_effect(setting: &Setting, native: bool, version: &str) -> Result<EffectValue, String> {
+    let scratch = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    if native {
+        native::effect(&scratch, setting, None, version)()
+    } else {
+        effect_form(&scratch, setting, None, version)()
+    }
+}
+/// The value a new condition starts with: what its form shows untouched.
+fn default_predicate(kind: Kind, property: &str, native: bool) -> Result<Value, String> {
+    let scratch = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    if native {
+        match native::predicate(&scratch, kind, property, None)()? {
+            EffectValue::Literal(v) => Ok(v),
+            _ => Err("Native condition needs literal text".into()),
+        }
+    } else {
+        predicate_form(&scratch, kind, property, None)()
+    }
+}
+/// Split a named rule into one declaration per effect, in the shown order.
+fn split_effects(rules: &mut Vec<Rule>, index: usize) -> Result<(), String> {
+    let mut first = rules.get(index).cloned().ok_or("Rule was removed")?;
+    if first.legacy.is_some() {
+        return Err("Native block effect order is determined by the loader; inline effects already retain their written order.".into());
+    }
+    if first.name.as_ref().is_none_or(|n| n.is_empty()) {
+        return Err("Give the rule a name before ordering its effects.".into());
+    }
+    if first.effects.len() < 2 {
+        return Err("This rule has at most one effect.".into());
+    }
+    let effects = std::mem::take(&mut first.effects);
+    let (name, kind, enabled) = (first.name.clone(), first.kind, first.enabled);
+    first.effects.push(effects[0].clone());
+    rules[index] = first;
+    for (n, effect) in effects.into_iter().enumerate().skip(1) {
+        let mut next = Rule::new(&unique(rules), kind);
+        next.name = name.clone();
+        next.enabled = enabled;
+        next.effects.push(effect);
+        rules.insert(index + n, next);
+    }
+    Ok(())
+}
+/// A small flat icon button.
+fn icon(name: &str, tip: &str, enabled: bool) -> gtk::Button {
+    let b = gtk::Button::builder()
+        .icon_name(name)
+        .tooltip_text(tip)
+        .valign(gtk::Align::Center)
+        .sensitive(enabled)
+        .build();
+    b.add_css_class("flat");
+    b
+}
+/// A box with the usual padding inside an expander row.
+fn inset() -> gtk::Box {
+    let b = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    b.set_margin_top(10);
+    b.set_margin_bottom(12);
+    b.set_margin_start(12);
+    b.set_margin_end(12);
+    b
+}
+fn apply_button(name: &str) -> gtk::Button {
+    let b = gtk::Button::with_label("Apply");
+    b.set_widget_name(name);
+    b.set_halign(gtk::Align::End);
+    b.add_css_class("suggested-action");
+    b.set_tooltip_text(Some("Put these values into the draft"));
+    b
+}
+/// The page's own buttons (Apply, remove, move), not those inside forms.
+fn page_buttons(host: &gtk::Box) -> Vec<gtk::Button> {
+    let mut out = Vec::new();
+    let mut stack: Vec<gtk::Widget> = vec![host.clone().upcast()];
+    while let Some(w) = stack.pop() {
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            if let Ok(b) = c.clone().downcast::<gtk::Button>() {
+                if b.widget_name().starts_with("rule-") {
+                    out.push(b);
+                    continue;
+                }
+            }
+            stack.push(c);
+        }
+    }
+    out
+}
+type PredicateGetter = Box<dyn Fn() -> Result<Value, String>>;
+type Change<'a> = &'a dyn Fn(&mut Rule) -> Result<(), String>;
+type Edit = Rc<dyn Fn(Change) -> Result<(), String>>;
+/// The page for one rule: name and enabled state, its conditions and its
+/// effects, each a row with its form. The forms have no change signals, so
+/// every Apply (and switching rules or closing) commits all of them together.
+fn details(
+    host: &gtk::Box,
     state: &Shared,
     rule: &Rule,
     status: &gtk::Label,
     feedback: &gtk::Label,
+    list_changed: &Rc<dyn Fn()>,
+    rebuild: &Rc<dyn Fn()>,
 ) -> Getter {
-    if rule.legacy.is_some() {
-        panel.append(&label("Imported native rule. Review Source Copy includes these edits. Repeated block names can supply earlier values; inline effects keep their order."));
-    }
-    let metadata = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    panel.append(
-        &gtk::Expander::builder()
-            .label("Name and Enabled State")
-            .child(&metadata)
-            .build(),
-    );
-    let named = gtk::CheckButton::with_label("Named Rule");
-    named.set_widget_name("rule-named");
-    named.set_active(rule.name.is_some());
-    metadata.append(&named);
-    let name_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    metadata.append(&name_box);
-    name_box.set_visible(named.is_active());
-    let name = text(&name_box, "Rule Name", rule.name.as_deref().unwrap_or(""));
-    name.set_widget_name("rule-name");
-    let weak = name_box.downgrade();
-    named.connect_toggled(move |b| {
-        if let Some(e) = weak.upgrade() {
-            e.set_visible(b.is_active());
+    let version = state.borrow().draft.version.clone();
+    let id = rule.id.clone();
+    let kind = rule.kind;
+    let native_rule = rule.legacy.is_some();
+    let report = {
+        let feedback = feedback.clone();
+        move |r: Result<(), String>| match r {
+            Ok(()) => feedback.set_text(""),
+            Err(e) => feedback.set_text(&e),
         }
-    });
-    let enabled = choices(
-        &metadata,
-        &["Default Enabled", "Enabled", "Disabled"],
-        match rule.enabled {
+    };
+    let group = adw::PreferencesGroup::builder()
+        .title(gtk::glib::markup_escape_text(&title(rule)))
+        .build();
+    group.set_widget_name("rule-details");
+    if native_rule {
+        group.set_description(Some("Imported .conf rule. Review Source Copy includes these edits. Repeated block names can supply earlier values; inline effects keep their order."));
+    }
+    host.append(&group);
+    let name = adw::EntryRow::builder()
+        .title(if native_rule {
+            "Name (named rules are written as blocks)"
+        } else {
+            "Name (optional)"
+        })
+        .text(rule.name.as_deref().unwrap_or(""))
+        .show_apply_button(true)
+        .build();
+    name.set_widget_name("rule-name");
+    group.add(&name);
+    let enabled = adw::ComboRow::builder()
+        .title("Rule")
+        .model(&gtk::StringList::new(&[
+            "Enabled (Default)",
+            "Explicitly Enabled",
+            "Disabled",
+        ]))
+        .selected(match rule.enabled {
             None => 0,
             Some(true) => 1,
             Some(false) => 2,
-        },
-    );
+        })
+        .visible(!native_rule)
+        .build();
     enabled.set_widget_name("rule-enabled");
-    let native_enable = if let Some(n) = &rule.legacy {
-        enabled.set_visible(false);
-        metadata.append(&label("Named native block enable: the pinned loader disables window blocks on 0, but layer blocks on nonzero. Inline rules have no enable field."));
+    group.add(&enabled);
+    // A named native block's enable integer: the pinned loader disables
+    // window blocks on 0, but layer blocks on nonzero.
+    let native_enable = rule.legacy.as_ref().filter(|n| n.block).map(|n| {
+        let row = adw::ExpanderRow::builder()
+            .title("Block Enable")
+            .subtitle(match n.enable {
+                None => "Not written".to_owned(),
+                Some(v) => format!("enable = {v}"),
+            })
+            .build();
+        row.set_widget_name("rule-native-enable-row");
+        let body = inset();
+        let hint = label("Window blocks are disabled on 0, layer blocks on nonzero.");
+        hint.add_css_class("dim-label");
+        body.append(&hint);
         let mode = choices(
-            &metadata,
+            &body,
             &[
                 "Unspecified",
                 "Enabled by loader",
@@ -406,8 +595,7 @@ fn editor(
             match n.enable {
                 None => 0,
                 Some(v) if v == 0 || v == 1 => {
-                    if (rule.kind == Kind::Window && v != 0) || (rule.kind == Kind::Layer && v == 0)
-                    {
+                    if (kind == Kind::Window && v != 0) || (kind == Kind::Layer && v == 0) {
                         1
                     } else {
                         2
@@ -418,262 +606,383 @@ fn editor(
         );
         mode.set_widget_name("rule-native-enable-mode");
         let raw = text(
-            &metadata,
+            &body,
             "Native enable integer",
             &n.enable.unwrap_or(1).to_string(),
         );
         raw.set_widget_name("rule-native-enable");
-        Some((mode, raw))
+        let apply = apply_button("rule-native-enable-apply");
+        body.append(&apply);
+        row.add_row(&body);
+        group.add(&row);
+        (mode, raw)
+    });
+
+    // Conditions: one row per set property, with its form.
+    let matches = adw::PreferencesGroup::builder()
+        .title("Applies To")
+        .description(if rule.predicates.is_empty() {
+            format!(
+                "No conditions: every {} matches.",
+                kind_name(kind).to_lowercase()
+            )
+        } else {
+            format!("{}s matching every condition.", kind_name(kind))
+        })
+        .build();
+    matches.set_widget_name("rule-conditions");
+    host.append(&matches);
+    let predicates: Rc<RefCell<Vec<(String, PredicateGetter)>>> = Rc::default();
+    for (i, p) in rule.predicates.iter().enumerate() {
+        let row = adw::ExpanderRow::builder()
+            .title(gtk::glib::markup_escape_text(&super::human_name(
+                &p.property,
+            )))
+            .subtitle(gtk::glib::markup_escape_text(&short(
+                super::presentation::value_text(&p.value),
+            )))
+            .build();
+        row.set_widget_name(&format!("rule-condition-{i}"));
+        row.add_suffix(&{
+            let b = icon("user-trash-symbolic", "Remove condition", true);
+            b.set_widget_name(&format!("rule-condition-remove-{i}"));
+            b
+        });
+        let body = inset();
+        let get: PredicateGetter = if native_rule {
+            let get = native::predicate(&body, kind, &p.property, Some(p.value.clone()));
+            Box::new(move || match get()? {
+                EffectValue::Literal(v) => Ok(v),
+                _ => Err("Native condition needs literal text".into()),
+            })
+        } else {
+            predicate_form(&body, kind, &p.property, Some(p.value.clone()))
+        };
+        body.append(&apply_button(&format!("rule-condition-apply-{i}")));
+        row.add_row(&body);
+        matches.add(&row);
+        predicates.borrow_mut().push((p.property.clone(), get));
+    }
+    let available: Vec<String> = if native_rule {
+        hyprland_editor_core::legacy_rule::properties()
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect::<Vec<_>>()
     } else {
-        None
-    };
-    let selection = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    panel.append(&selection);
-    let section = choices(&selection, &["Conditions", "Effects"], 0);
-    section.set_hexpand(true);
-    section.set_widget_name("rule-section");
-    let model = gtk::StringList::new(&[]);
-    let field = gtk::DropDown::builder().model(&model).build();
-    compact(&field);
-    field.set_widget_name("rule-field");
-    field.set_hexpand(true);
-    selection.append(&field);
-    let set = gtk::CheckButton::with_label("Set This Field");
-    set.set_widget_name("rule-field-enabled");
-    panel.append(&set);
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    body.set_widget_name("rule-field-body");
-    panel.append(&body);
-    let draft = Rc::new(RefCell::new(rule.clone()));
-    let get = Rc::new(RefCell::new(None::<ValueGetter>));
-    let active = Rc::new(RefCell::new(None::<(bool, String)>));
-    let busy = Rc::new(Cell::new(false));
-    let version = state.borrow().draft.version.clone();
-    let fields = rule::catalogue(rule.kind, &version);
-    let kind = rule.kind;
-    let flush: Getter = Rc::new({
-        let draft = draft.clone();
-        let get = get.clone();
-        let active = active.clone();
-        let set = set.clone();
-        let version = version.clone();
-        move || {
-            if let Some((effect, key)) = active.borrow().as_ref() {
-                let value = if set.is_active() {
-                    Some(get.borrow().as_ref().ok_or("No field form")?()?)
-                } else {
-                    None
+        properties(kind).iter().map(|s| (*s).to_owned()).collect()
+    }
+    .into_iter()
+    .filter(|k| rule.predicates.iter().all(|p| p.property != *k))
+    .collect();
+    let mut names = vec!["Choose…".to_owned()];
+    names.extend(available.iter().map(|k| super::human_name(k)));
+    let add_condition = adw::ComboRow::builder()
+        .title("Add Condition")
+        .model(&gtk::StringList::new(
+            &names.iter().map(String::as_str).collect::<Vec<_>>(),
+        ))
+        .visible(!available.is_empty())
+        .build();
+    add_condition.set_widget_name("rule-add-condition");
+    matches.add(&add_condition);
+
+    // Effects, by position: they may repeat and their order matters.
+    let fields = rule::catalogue(kind, &version);
+    let effects_group = adw::PreferencesGroup::builder()
+        .title("Does")
+        .description(if rule.effects.is_empty() {
+            "No effects yet."
+        } else if native_rule || rule.name.is_none() {
+            "Effects apply in the order shown."
+        } else {
+            "A named rule's effects apply in no fixed order; Order Effects Explicitly fixes it."
+        })
+        .build();
+    effects_group.set_widget_name("rule-effects");
+    host.append(&effects_group);
+    let effects: Rc<RefCell<Vec<(String, ValueGetter)>>> = Rc::default();
+    let count = rule.effects.len();
+    for (i, e) in rule.effects.iter().enumerate() {
+        let Some(setting) = fields.iter().find(|s| s.lua_key == e.key) else {
+            continue;
+        };
+        let row = adw::ExpanderRow::builder()
+            .title(gtk::glib::markup_escape_text(&super::human_name(&e.key)))
+            .subtitle(gtk::glib::markup_escape_text(&effect_text(&e.value)))
+            .build();
+        row.set_widget_name(&format!("rule-effect-{i}"));
+        // An expander row stacks suffixes right to left, so add them reversed.
+        for (code, icon_name, tip, on) in [
+            (2u8, "user-trash-symbolic", "Remove effect", true),
+            (1, "go-down-symbolic", "Apply later", i + 1 < count),
+            (0, "go-up-symbolic", "Apply earlier", i > 0),
+        ] {
+            let b = icon(icon_name, tip, on);
+            b.set_widget_name(&format!("rule-effect-op-{code}-{i}"));
+            row.add_suffix(&b);
+        }
+        let body = inset();
+        let get = if native_rule {
+            native::effect(&body, setting, Some(e.value.clone()), &version)
+        } else {
+            effect_form(&body, setting, Some(e.value.clone()), &version)
+        };
+        body.append(&apply_button(&format!("rule-effect-apply-{i}")));
+        row.add_row(&body);
+        effects_group.add(&row);
+        effects.borrow_mut().push((e.key.clone(), get));
+    }
+    let mut names = vec!["Choose…".to_owned()];
+    names.extend(fields.iter().map(|s| super::human_name(&s.lua_key)));
+    let add_effect = adw::ComboRow::builder()
+        .title("Add Effect")
+        .model(&gtk::StringList::new(
+            &names.iter().map(String::as_str).collect::<Vec<_>>(),
+        ))
+        .build();
+    add_effect.set_widget_name("rule-add-effect");
+    effects_group.add(&add_effect);
+    let order = adw::ActionRow::builder()
+        .title("Order Effects Explicitly")
+        .subtitle("Splits this rule into one rule per effect, in the order shown")
+        .activatable(true)
+        .visible(!native_rule && rule.name.as_ref().is_some_and(|n| !n.is_empty()) && count > 1)
+        .build();
+    order.set_widget_name("rule-order-effects");
+    effects_group.add(&order);
+
+    // Read every form into the rule, change it with `f`, and put it in the draft.
+    let edit: Edit = {
+        let (state, status, id, version, name, predicates, effects) = (
+            state.clone(),
+            status.clone(),
+            id.clone(),
+            version.clone(),
+            name.clone(),
+            predicates.clone(),
+            effects.clone(),
+        );
+        Rc::new(move |f| {
+            let mut rules = current(&state);
+            let index = rules
+                .iter()
+                .position(|r| r.id == id)
+                .ok_or("Rule was removed")?;
+            let mut updated = rules[index].clone();
+            let typed = name.text().to_string();
+            updated.name = (!typed.is_empty()).then_some(typed);
+            updated.predicates = predicates
+                .borrow()
+                .iter()
+                .map(|(property, get)| {
+                    Ok(Predicate {
+                        property: property.clone(),
+                        value: get()?,
+                    })
+                })
+                .collect::<Result<_, String>>()?;
+            updated.effects = effects
+                .borrow()
+                .iter()
+                .map(|(key, get)| {
+                    Ok(Effect {
+                        key: key.clone(),
+                        value: get()?,
+                    })
+                })
+                .collect::<Result<_, String>>()?;
+            if let Some(n) = &updated.legacy {
+                let block = updated.name.is_some();
+                let enable = match (&native_enable, block) {
+                    (_, false) => None,
+                    (None, true) => n.enable,
+                    (Some((mode, raw)), true) => match mode.selected() {
+                        0 => None,
+                        1 => Some(i64::from(updated.kind == Kind::Window)),
+                        2 => Some(i64::from(updated.kind != Kind::Window)),
+                        _ => Some(
+                            raw.text()
+                                .parse::<i64>()
+                                .map_err(|_| "Enter a native signed enable integer")?,
+                        ),
+                    },
                 };
-                let mut d = draft.borrow().clone();
-                if *effect {
-                    if let Some(value) = value {
-                        if let Some(effect) = d.effects.iter_mut().rev().find(|e| e.key == *key) {
-                            effect.value = value;
-                        } else {
-                            d.effects.push(Effect {
-                                key: key.clone(),
-                                value,
-                            });
-                        }
-                    } else {
-                        d.effects.retain(|e| e.key != *key);
-                    }
-                } else if let Some(EffectValue::Literal(value)) = value {
-                    if let Some(predicate) = d.predicates.iter_mut().find(|p| p.property == *key) {
-                        predicate.value = value;
-                    } else {
-                        d.predicates.push(Predicate {
-                            property: key.clone(),
-                            value,
-                        });
-                    }
-                } else {
-                    d.predicates.retain(|p| p.property != *key);
-                }
-                d.validate(&version)?;
-                *draft.borrow_mut() = d;
+                updated.legacy = Some(hyprland_editor_core::legacy_rule::Native { block, enable });
+                updated.enabled = None;
             }
+            f(&mut updated)?;
+            updated.validate(&version)?;
+            rules[index] = updated;
+            state.borrow_mut().replace_rules(rules)?;
+            super::summary(&state, &status);
             Ok(())
-        }
-    });
-    let render: Rc<dyn Fn(bool)> = Rc::new({
-        let version = version.clone();
-        let draft = draft.clone();
-        let get = get.clone();
-        let active = active.clone();
-        let section = section.clone();
-        let model = model.clone();
-        let field = field.clone();
-        let set = set.clone();
-        let body = body.clone();
-        let busy = busy.clone();
-        move |reset| {
-            busy.set(true);
-            let effect = section.selected() == 1;
-            let keys = if effect {
-                fields.iter().map(|s| s.lua_key.clone()).collect::<Vec<_>>()
-            } else if draft.borrow().legacy.is_some() {
-                hyprland_editor_core::legacy_rule::properties()
-                    .iter()
-                    .map(|s| (*s).into())
-                    .collect()
-            } else {
-                properties(kind).iter().map(|s| (*s).into()).collect()
-            };
-            if reset {
-                model.splice(
-                    0,
-                    model.n_items(),
-                    &keys
-                        .iter()
-                        .map(|k| super::human_name(k))
-                        .collect::<Vec<_>>()
-                        .iter()
-                        .map(String::as_str)
-                        .collect::<Vec<_>>(),
-                );
-                field.set_selected(0);
+        })
+    };
+    // Edit, report, and redraw the page when it worked.
+    let act: Rc<dyn Fn(Change)> = {
+        let (edit, report, rebuild) = (edit.clone(), report.clone(), rebuild.clone());
+        Rc::new(move |f| {
+            let result = edit(f);
+            let ok = result.is_ok();
+            report(result);
+            if ok {
+                rebuild();
             }
-            let index = super::controls::shown_index(field.selected(), keys.len());
-            let key = &keys[index];
-            *active.borrow_mut() = Some((effect, key.clone()));
-            while let Some(child) = body.first_child() {
-                body.remove(&child);
-            }
-            let d = draft.borrow();
-            let getter: ValueGetter = if effect {
-                let value = d
-                    .effects
-                    .iter()
-                    .rev()
-                    .find(|e| e.key == *key)
-                    .map(|e| e.value.clone());
-                set.set_active(value.is_some());
-                body.append(&label(&super::human_name(key)));
-                if d.legacy.is_some() {
-                    native::effect(&body, &fields[index], value, &version)
-                } else {
-                    effect_form(&body, &fields[index], value, &version)
-                }
-            } else {
-                let value = d
-                    .predicates
-                    .iter()
-                    .find(|p| p.property == *key)
-                    .map(|p| p.value.clone());
-                set.set_active(value.is_some());
-                body.append(&label(&format!("Condition: {key}")));
-                if d.legacy.is_some() {
-                    native::predicate(&body, kind, key, value)
-                } else {
-                    let predicate = predicate_form(&body, kind, key, value);
-                    Box::new(move || predicate().map(EffectValue::Literal))
-                }
+        })
+    };
+    {
+        let act = act.clone();
+        name.connect_apply(move |_| act(&|_| Ok(())));
+    }
+    {
+        let (state, status, id, report, list_changed) = (
+            state.clone(),
+            status.clone(),
+            id.clone(),
+            report.clone(),
+            list_changed.clone(),
+        );
+        enabled.connect_selected_notify(move |r| {
+            let value = match r.selected() {
+                0 => None,
+                1 => Some(true),
+                _ => Some(false),
             };
-            *get.borrow_mut() = Some(getter);
-            body.set_sensitive(set.is_active());
-            busy.set(false);
-        }
-    });
-    for (picker, reset) in [(&section, true), (&field, false)] {
-        let weak = Rc::downgrade(&render);
-        let flush = flush.clone();
-        let busy = busy.clone();
-        let active = active.clone();
-        let feedback = feedback.clone();
-        let model = model.clone();
-        picker.connect_selected_notify(move |picker| {
-            if busy.get() {
+            let mut rules = current(&state);
+            let Some(rule) = rules.iter_mut().find(|r| r.id == id) else {
                 return;
+            };
+            rule.enabled = value;
+            let result = state.borrow_mut().replace_rules(rules);
+            if result.is_ok() {
+                super::summary(&state, &status);
             }
-            if let Err(e) = flush() {
-                busy.set(true);
-                if let Some((effect, key)) = active.borrow().as_ref() {
-                    picker.set_selected(if reset {
-                        u32::from(*effect)
-                    } else {
-                        (0..model.n_items())
-                            .find(|i| {
-                                model.string(*i).as_deref() == Some(super::human_name(key).as_str())
-                            })
-                            .unwrap_or(0)
+            report(result);
+            list_changed();
+        });
+    }
+    for button in page_buttons(host) {
+        let n = button.widget_name().to_string();
+        let act = act.clone();
+        let op: Option<(u8, usize)> = n
+            .strip_prefix("rule-effect-op-")
+            .and_then(|s| s.split_once('-'))
+            .and_then(|(c, i)| Some((c.parse().ok()?, i.parse().ok()?)));
+        let removed: Option<usize> = n
+            .strip_prefix("rule-condition-remove-")
+            .and_then(|i| i.parse().ok());
+        button.connect_clicked(move |_| match (op, removed) {
+            (Some((code, i)), _) => act(&|r| {
+                match code {
+                    0 if i > 0 => r.effects.swap(i, i - 1),
+                    1 if i + 1 < r.effects.len() => r.effects.swap(i, i + 1),
+                    2 if i < r.effects.len() => {
+                        r.effects.remove(i);
+                    }
+                    _ => {}
+                }
+                Ok(())
+            }),
+            (None, Some(i)) => act(&|r| {
+                if i < r.predicates.len() {
+                    r.predicates.remove(i);
+                }
+                Ok(())
+            }),
+            _ => act(&|_| Ok(())),
+        });
+    }
+    {
+        let (act, report) = (act.clone(), report.clone());
+        add_condition.connect_selected_notify(move |row| {
+            let Some(key) = row
+                .selected()
+                .checked_sub(1)
+                .and_then(|i| available.get(i as usize))
+                .cloned()
+            else {
+                return;
+            };
+            match default_predicate(kind, &key, native_rule) {
+                Ok(value) => act(&|r| {
+                    r.predicates.push(Predicate {
+                        property: key.clone(),
+                        value: value.clone(),
                     });
-                }
-                busy.set(false);
-                feedback.set_text(&e);
-                return;
+                    Ok(())
+                }),
+                Err(e) => report(Err(e)),
             }
-            if let Some(r) = weak.upgrade() {
-                r(reset);
+            let row = row.downgrade();
+            gtk::glib::idle_add_local_once(move || {
+                if let Some(row) = row.upgrade() {
+                    row.set_selected(0);
+                }
+            });
+        });
+    }
+    {
+        let (act, report, version) = (act.clone(), report.clone(), version.clone());
+        add_effect.connect_selected_notify(move |row| {
+            let Some(setting) = row
+                .selected()
+                .checked_sub(1)
+                .and_then(|i| fields.get(i as usize))
+            else {
+                return;
+            };
+            match default_effect(setting, native_rule, &version) {
+                Ok(value) => act(&|r| {
+                    r.effects.push(Effect {
+                        key: setting.lua_key.clone(),
+                        value: value.clone(),
+                    });
+                    Ok(())
+                }),
+                Err(e) => report(Err(e)),
+            }
+            let row = row.downgrade();
+            gtk::glib::idle_add_local_once(move || {
+                if let Some(row) = row.upgrade() {
+                    row.set_selected(0);
+                }
+            });
+        });
+    }
+    {
+        let (edit, state, status, id, report, rebuild) = (
+            edit.clone(),
+            state.clone(),
+            status.clone(),
+            id.clone(),
+            report.clone(),
+            rebuild.clone(),
+        );
+        order.connect_activated(move |_| {
+            let result = edit(&|_| Ok(())).and_then(|()| {
+                let mut rules = current(&state);
+                let index = rules
+                    .iter()
+                    .position(|r| r.id == id)
+                    .ok_or("Rule was removed")?;
+                split_effects(&mut rules, index)?;
+                state.borrow_mut().replace_rules(rules)?;
+                super::summary(&state, &status);
+                Ok(())
+            });
+            let ok = result.is_ok();
+            report(result);
+            if ok {
+                rebuild();
             }
         });
     }
-    let weak = body.downgrade();
-    set.connect_toggled(move |set| {
-        if let Some(body) = weak.upgrade() {
-            body.set_sensitive(set.is_active());
-        }
-    });
-    render(true);
-    let id = rule.id.clone();
-    let state = state.clone();
-    let status = status.clone();
-    let submit: Getter = Rc::new(move || {
-        let _ = &render;
-        flush()?;
-        let mut updated = draft.borrow().clone();
-        updated.name = if named.is_active() {
-            Some(name.text().into())
-        } else {
-            None
-        };
-        updated.enabled = match enabled.selected() {
-            0 => None,
-            1 => Some(true),
-            _ => Some(false),
-        };
-        if let Some((mode, raw)) = &native_enable {
-            let block = named.is_active();
-            let enable = if !block {
-                None
-            } else {
-                match mode.selected() {
-                    0 => None,
-                    1 => Some(if updated.kind == Kind::Window { 1 } else { 0 }),
-                    2 => Some(if updated.kind == Kind::Window { 0 } else { 1 }),
-                    _ => Some(
-                        raw.text()
-                            .parse::<i64>()
-                            .map_err(|_| "Enter a native signed enable integer")?,
-                    ),
-                }
-            };
-            updated.legacy = Some(hyprland_editor_core::legacy_rule::Native { block, enable });
-            updated.enabled = None;
-        }
-        let mut rules = current(&state);
-        *rules
-            .iter_mut()
-            .find(|r| r.id == id)
-            .ok_or("Declaration removed")? = updated;
-        state.borrow_mut().replace_rules(rules)?;
-        super::summary(&state, &status);
+    let list_changed = list_changed.clone();
+    Rc::new(move || {
+        edit(&|_| Ok(()))?;
+        list_changed();
         Ok(())
-    });
-    let update = gtk::Button::with_label("Update Rule Draft");
-    update.add_css_class("suggested-action");
-    panel.append(&update);
-    let weak = Rc::downgrade(&submit);
-    let feedback = feedback.clone();
-    update.connect_clicked(move |_| {
-        if let Some(submit) = weak.upgrade() {
-            match submit() {
-                Ok(()) => feedback.set_text("Rule draft updated; desktop state is unchanged."),
-                Err(e) => feedback.set_text(&e),
-            }
-        }
-    });
-    submit
+    })
 }
 pub(super) fn connect(
     button: &gtk::Button,
@@ -697,469 +1006,510 @@ pub(super) fn show(
 ) -> adw::Window {
     let (win, root, content) =
         super::controls::editor_window(parent, "Window and Layer Rules", 700);
-    content.append(&label(
-        "Edit one condition or effect at a time. Changes stay in your private draft.",
-    ));
-    let model = gtk::StringList::new(&[]);
-    let pick = gtk::DropDown::builder().model(&model).build();
-    compact(&pick);
-    pick.set_widget_name("match-effect-rule");
-    content.append(&pick);
-    let row = gtk::FlowBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .min_children_per_line(1)
-        .max_children_per_line(4)
-        .column_spacing(6)
-        .row_spacing(6)
-        .homogeneous(false)
-        .build();
-    let add = gtk::Button::with_label("Add");
-    let layer = gtk::Button::with_label("Add Layer");
-    let duplicate = gtk::Button::with_label("Duplicate");
-    let remove = gtk::Button::with_label("Remove");
-    for b in [&add, &layer, &duplicate, &remove] {
-        row.insert(b, -1);
-    }
-    content.append(&row);
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let up = gtk::Button::with_label("↑");
-    let down = gtk::Button::with_label("↓");
-    let undo = gtk::Button::with_label("Undo");
-    for b in [&up, &down, &undo] {
-        row.append(b);
-    }
-    content.append(&row);
-    let panel = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    content.append(&panel);
+    let intro = label("Rules change how some windows or layers look and behave: float them, size them, make them see-through. Pick a rule to edit it; changes go into your draft.");
+    intro.add_css_class("dim-label");
+    content.append(&intro);
+    let list = adw::PreferencesGroup::builder().title("Rules").build();
+    list.set_widget_name("rule-list");
+    let undo = icon("edit-undo-symbolic", "Undo the last change", true);
+    undo.set_widget_name("rule-undo");
+    list.set_header_suffix(Some(&undo));
+    content.append(&list);
+    let host = gtk::Box::new(gtk::Orientation::Vertical, 18);
+    content.append(&host);
     let feedback = label("");
     feedback.set_widget_name("rule-feedback");
+    feedback.add_css_class("error");
     content.append(&feedback);
-    let split = gtk::Button::with_label("Order Named Effects Explicitly");
-    content.append(&label("Explicit ordering splits a named table into single-effect declarations in the displayed order. This changes previously unspecified ordering."));
-    content.append(&split);
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let check = gtk::Button::with_label("Check Rule Relationships");
-    content.append(&check);
+    check.set_widget_name("rule-check");
+    actions.append(&check);
     let save = gtk::Button::with_label("Save Draft");
     save.set_visible(
         parent
             .upcast_ref::<gtk::Window>()
             .is::<adw::ApplicationWindow>(),
     );
-    content.append(&save);
+    actions.append(&save);
+    content.append(&actions);
     root.append(
         &gtk::ScrolledWindow::builder()
-            .child(&content)
+            .child(
+                &adw::Clamp::builder()
+                    .maximum_size(760)
+                    .child(&content)
+                    .build(),
+            )
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
             .build(),
     );
     win.set_content(Some(&root));
-    let busy = Rc::new(Cell::new(false));
-    let active = Rc::new(Cell::new(gtk::INVALID_LIST_POSITION));
-    let submit = Rc::new(RefCell::new(None::<Getter>));
+
+    let selected = Rc::new(Cell::new(0usize));
+    let commit = Rc::new(RefCell::new(None::<Getter>));
     let flush: Getter = Rc::new({
-        let submit = submit.clone();
+        let commit = commit.clone();
         move || {
-            if let Some(submit) = submit.borrow().as_ref() {
-                submit()?;
+            let commit = commit.borrow().clone();
+            match commit {
+                Some(commit) => commit(),
+                None => Ok(()),
             }
-            Ok(())
         }
     });
-    let refresh: Rc<dyn Fn()> = Rc::new({
-        let state = state.clone();
-        let status = status.clone();
-        let feedback = feedback.clone();
-        let model = model.clone();
-        let pick = pick.clone();
-        let panel = panel.clone();
-        let submit = submit.clone();
-        let active = active.clone();
-        let busy = busy.clone();
-        move || {
-            if busy.replace(true) {
-                return;
+    let rows: Rc<RefCell<Vec<gtk::Widget>>> = Rc::default();
+    type Fill = Rc<RefCell<Option<Rc<dyn Fn(bool)>>>>;
+    let fill_cell: Fill = Rc::default();
+    // Rebuild the list; with `all`, the selected rule's page too.
+    let fill: Rc<dyn Fn(bool)> = {
+        let (state, status, feedback, list, host, selected, commit, rows, fill_cell, flush) = (
+            state.clone(),
+            status.clone(),
+            feedback.clone(),
+            list.clone(),
+            host.clone(),
+            selected.clone(),
+            commit.clone(),
+            rows.clone(),
+            fill_cell.clone(),
+            flush.clone(),
+        );
+        Rc::new(move |all| {
+            let again: Rc<dyn Fn(bool)> = {
+                let cell = fill_cell.clone();
+                Rc::new(move |all| {
+                    if let Some(f) = cell.borrow().clone() {
+                        f(all)
+                    }
+                })
+            };
+            for row in rows.borrow_mut().drain(..) {
+                list.remove(&row);
             }
             let rules = current(&state);
-            let index = if pick.selected() == gtk::INVALID_LIST_POSITION {
-                0
-            } else {
-                super::controls::shown_index(pick.selected(), rules.len())
-            };
-            let names = rules
-                .iter()
-                .map(|r| {
-                    format!(
-                        "{:?} · {}{}",
-                        r.kind,
-                        if r.enabled == Some(false) {
-                            "Disabled · "
-                        } else {
-                            ""
-                        },
-                        r.name.as_deref().filter(|n| !n.is_empty()).unwrap_or(&r.id)
-                    )
-                })
-                .collect::<Vec<_>>();
-            if model.n_items() as usize != names.len()
-                || names
-                    .iter()
-                    .enumerate()
-                    .any(|(i, n)| model.string(i as u32).as_deref() != Some(n))
-            {
-                model.splice(
-                    0,
-                    model.n_items(),
-                    &names.iter().map(String::as_str).collect::<Vec<_>>(),
+            if selected.get() >= rules.len() {
+                selected.set(rules.len().saturating_sub(1));
+            }
+            let len = rules.len();
+            // Change the rules list and select `target` afterwards.
+            let change = {
+                let (state, status, feedback, selected, again, flush) = (
+                    state.clone(),
+                    status.clone(),
+                    feedback.clone(),
+                    selected.clone(),
+                    again.clone(),
+                    flush.clone(),
                 );
-            }
-            pick.set_selected(if rules.is_empty() {
-                gtk::INVALID_LIST_POSITION
-            } else {
-                index as u32
-            });
-            active.set(pick.selected());
-            while let Some(child) = panel.first_child() {
-                panel.remove(&child);
-            }
-            *submit.borrow_mut() = rules
-                .get(index)
-                .map(|r| editor(&panel, &state, r, &status, &feedback));
-            busy.set(false);
-        }
-    });
-    let weak = Rc::downgrade(&refresh);
-    let flush_c = flush.clone();
-    let busy_c = busy.clone();
-    let active_c = active.clone();
-    let feedback_c = feedback.clone();
-    pick.connect_selected_notify(move |p| {
-        if busy_c.get() {
-            return;
-        }
-        if let Err(e) = flush_c() {
-            busy_c.set(true);
-            p.set_selected(active_c.get());
-            busy_c.set(false);
-            feedback_c.set_text(&e);
-            return;
-        }
-        if let Some(r) = weak.upgrade() {
-            r();
-        }
-    });
-    for (button, op) in [
-        (&add, 0),
-        (&layer, 5),
-        (&split, 6),
-        (&duplicate, 1),
-        (&remove, 2),
-        (&up, 3),
-        (&down, 4),
-    ] {
-        let state = state.clone();
-        let status = status.clone();
-        let feedback = feedback.clone();
-        let pick = pick.clone();
-        let flush = flush.clone();
-        let refresh = refresh.clone();
-        button.connect_clicked(move |_| {
-            if op != 2 {
-                if let Err(e) = flush() {
-                    feedback.set_text(&e);
-                    return;
-                }
-            }
-            let mut rules = current(&state);
-            let index = pick.selected() as usize;
-            let target = match op {
-                0 | 5 => {
-                    let mut r = Rule::new(
-                        &unique(&rules),
-                        if op == 5 { Kind::Layer } else { Kind::Window },
-                    );
-                    if state.borrow().legacy_sources.contains_key(&state.borrow().draft.version){r.legacy=Some(hyprland_editor_core::legacy_rule::Native{block:false,enable:None});}
-                    rules.push(r);
-                    rules.len() - 1
-                }
-                6 if index < rules.len() => {
-                    let mut first = rules[index].clone();
-                    if first.legacy.is_some(){feedback.set_text("Native block effect order is determined by the loader; inline effects already retain their written order. Conversion requires separate review.");return;}
-                    if first.name.as_ref().is_none_or(|n| n.is_empty()) {
-                        feedback
-                            .set_text("Choose a nonempty name before ordering effects explicitly.");
-                        return;
+                Rc::new(move |op: u8, index: usize| {
+                    if op != 2 {
+                        if let Err(e) = flush() {
+                            feedback.set_text(&e);
+                            return;
+                        }
                     }
-                    if first.effects.len() < 2 {
-                        feedback.set_text("This declaration already has at most one effect.");
-                        return;
-                    }
-                    let effects = std::mem::take(&mut first.effects);
-                    let name = first.name.clone();
-                    let kind = first.kind;
-                    let enabled = first.enabled;
-                    first.effects.push(effects[0].clone());
-                    rules[index] = first;
-                    for (n, effect) in effects.into_iter().enumerate().skip(1) {
-                        let mut next = Rule::new(&unique(&rules), kind);
-                        next.name = name.clone();
-                        next.enabled = enabled;
-                        next.effects.push(effect);
-                        rules.insert(index + n, next);
-                    }
-                    index
-                }
-                1 if index < rules.len() => {
-                    let mut r = rules[index].clone();
-                    r.id = unique(&rules);
-                    if r.name.as_ref().is_some_and(|n| !n.is_empty()) {
-                        let base = r.name.clone().unwrap();
-                        r.name = Some(
-                            (1..)
-                                .map(|n| format!("{base} copy {n}"))
-                                .find(|name| {
+                    let mut rules = current(&state);
+                    let target = match op {
+                        0 | 5 => {
+                            let mut r = Rule::new(
+                                &unique(&rules),
+                                if op == 5 { Kind::Layer } else { Kind::Window },
+                            );
+                            if state
+                                .borrow()
+                                .legacy_sources
+                                .contains_key(&state.borrow().draft.version)
+                            {
+                                r.legacy = Some(hyprland_editor_core::legacy_rule::Native {
+                                    block: false,
+                                    enable: None,
+                                });
+                            }
+                            rules.push(r);
+                            rules.len() - 1
+                        }
+                        1 if index < rules.len() => {
+                            let mut r = rules[index].clone();
+                            r.id = unique(&rules);
+                            if let Some(base) = r.name.clone().filter(|n| !n.is_empty()) {
+                                r.name = (1..).map(|n| format!("{base} copy {n}")).find(|name| {
                                     rules.iter().all(|other| {
                                         other.kind != r.kind || other.name.as_ref() != Some(name)
                                     })
-                                })
-                                .unwrap(),
-                        );
+                                });
+                            }
+                            rules.insert(index + 1, r);
+                            index + 1
+                        }
+                        2 if index < rules.len() => {
+                            rules.remove(index);
+                            index.min(rules.len().saturating_sub(1))
+                        }
+                        3 if index > 0 && index < rules.len() => {
+                            rules.swap(index, index - 1);
+                            index - 1
+                        }
+                        4 if index + 1 < rules.len() => {
+                            rules.swap(index, index + 1);
+                            index + 1
+                        }
+                        _ => return,
+                    };
+                    let result = state.borrow_mut().replace_rules(rules);
+                    match result {
+                        Ok(()) => {
+                            feedback.set_text("");
+                            super::summary(&state, &status);
+                            selected.set(target);
+                            let again = again.clone();
+                            // Not inside the clicked row's own signal.
+                            gtk::glib::idle_add_local_once(move || again(true));
+                        }
+                        Err(e) => feedback.set_text(&e),
                     }
-                    rules.push(r);
-                    rules.len() - 1
-                }
-                2 if index < rules.len() => {
-                    rules.remove(index);
-                    index.min(rules.len().saturating_sub(1))
-                }
-                3 if index > 0 && index < rules.len() => {
-                    rules.swap(index, index - 1);
-                    index - 1
-                }
-                4 if index + 1 < rules.len() => {
-                    rules.swap(index, index + 1);
-                    index + 1
-                }
-                _ => return,
+                })
             };
-            let result = state.borrow_mut().replace_rules(rules);
-            match result {
-                Ok(()) => {
-                    super::summary(&state, &status);
-                    refresh();
-                    pick.set_selected(target as u32);
+            for (i, rule) in rules.iter().enumerate() {
+                let row = adw::ActionRow::builder()
+                    .title(gtk::glib::markup_escape_text(&title(rule)))
+                    .subtitle(gtk::glib::markup_escape_text(&summary(rule)))
+                    .activatable(true)
+                    .build();
+                row.set_widget_name(&format!("rule-row-{i}"));
+                let mark = gtk::Image::from_icon_name("object-select-symbolic");
+                mark.set_opacity(if i == selected.get() { 1. } else { 0. });
+                row.add_prefix(&mark);
+                if i == selected.get() {
+                    row.add_css_class("selected-rule");
                 }
-                Err(e) => feedback.set_text(&e),
+                for (op, name, tip, enabled) in [
+                    (
+                        3u8,
+                        "go-up-symbolic",
+                        "Move up (earlier rules apply first)",
+                        i > 0,
+                    ),
+                    (4, "go-down-symbolic", "Move down", i + 1 < len),
+                    (1, "edit-copy-symbolic", "Duplicate", true),
+                    (2, "user-trash-symbolic", "Remove", true),
+                ] {
+                    let b = icon(name, tip, enabled);
+                    let change = change.clone();
+                    b.connect_clicked(move |_| change(op, i));
+                    row.add_suffix(&b);
+                }
+                {
+                    let (selected, feedback, again, flush) = (
+                        selected.clone(),
+                        feedback.clone(),
+                        again.clone(),
+                        flush.clone(),
+                    );
+                    row.connect_activated(move |_| {
+                        if selected.get() == i {
+                            return;
+                        }
+                        if let Err(e) = flush() {
+                            feedback.set_text(&e);
+                            return;
+                        }
+                        selected.set(i);
+                        let again = again.clone();
+                        gtk::glib::idle_add_local_once(move || again(true));
+                    });
+                }
+                list.add(&row);
+                rows.borrow_mut().push(row.upcast());
+            }
+            for (op, title, name) in [
+                (0u8, "Add Window Rule", "rule-add-window"),
+                (5, "Add Layer Rule", "rule-add-layer"),
+            ] {
+                let add = adw::ActionRow::builder()
+                    .title(title)
+                    .activatable(true)
+                    .build();
+                add.set_widget_name(name);
+                add.add_prefix(&gtk::Image::from_icon_name("list-add-symbolic"));
+                let change = change.clone();
+                add.connect_activated(move |_| change(op, 0));
+                list.add(&add);
+                rows.borrow_mut().push(add.upcast());
+            }
+            if !all {
+                return;
+            }
+            while let Some(child) = host.first_child() {
+                host.remove(&child);
+            }
+            let only_list: Rc<dyn Fn()> = {
+                let again = again.clone();
+                Rc::new(move || again(false))
+            };
+            let rebuild: Rc<dyn Fn()> = {
+                let again = again.clone();
+                Rc::new(move || {
+                    let again = again.clone();
+                    gtk::glib::idle_add_local_once(move || again(true));
+                })
+            };
+            *commit.borrow_mut() = rules
+                .get(selected.get())
+                .map(|r| details(&host, &state, r, &status, &feedback, &only_list, &rebuild));
+            if rules.is_empty() {
+                let empty = label("No rules yet. Add a window rule to float, size or style some windows, or a layer rule for bars and launchers.");
+                empty.add_css_class("dim-label");
+                host.append(&empty);
+            }
+        })
+    };
+    *fill_cell.borrow_mut() = Some(fill.clone());
+    {
+        let (state, status, cell) = (state.clone(), status.clone(), fill_cell.clone());
+        undo.connect_clicked(move |_| {
+            state.borrow_mut().undo_last();
+            super::summary(&state, &status);
+            if let Some(fill) = cell.borrow().clone() {
+                fill(true);
             }
         });
     }
-    let state_c = state.clone();
-    let status_c = status.clone();
-    let refresh_c = refresh.clone();
-    undo.connect_clicked(move |_| {
-        state_c.borrow_mut().undo_last();
-        super::summary(&state_c, &status_c);
-        refresh_c();
-    });
-    let flush_c = flush.clone();
-    let state_c = state.clone();
-    let feedback_c = feedback.clone();
-    check.connect_clicked(move |_| {
-        if let Err(e) = flush_c() {
-            feedback_c.set_text(&e);
-            return;
-        }
-        let messages = rule::findings(&current(&state_c));
-        feedback_c.set_text(&if messages.is_empty() {
-            "No literal relationship warnings. Runtime matching and activation remain unverified."
-                .into()
-        } else {
-            messages.join("\n")
+    // The rebuild closure holds the list and page; drop it with the window so
+    // nothing outlives the editor.
+    {
+        let (cell, commit) = (fill_cell.clone(), commit.clone());
+        win.connect_destroy(move |_| {
+            cell.borrow_mut().take();
+            commit.borrow_mut().take();
         });
-    });
-    let flush_c = flush.clone();
-    let feedback_c = feedback.clone();
-    let weak = parent.downgrade();
-    save.connect_clicked(move |_| {
-        if let Err(e) = flush_c() {
-            feedback_c.set_text(&e);
-            return;
-        }
-        if let Some(parent) = weak.upgrade() {
-            if let Some(a) = parent
-                .upcast_ref::<gtk::Window>()
-                .downcast_ref::<adw::ApplicationWindow>()
-                .and_then(|window| window.lookup_action("save-draft"))
-            {
-                a.activate(None);
+    }
+    {
+        let (flush, state, feedback) = (flush.clone(), state.clone(), feedback.clone());
+        check.connect_clicked(move |_| {
+            if let Err(e) = flush() {
+                feedback.set_text(&e);
+                return;
             }
-        }
-    });
+            let messages = rule::findings(&current(&state));
+            feedback.set_text(&if messages.is_empty() {
+                "No literal relationship warnings. Runtime matching and activation remain unverified."
+                    .into()
+            } else {
+                messages.join("\n")
+            });
+        });
+    }
+    {
+        let (flush, feedback) = (flush.clone(), feedback.clone());
+        let weak = parent.downgrade();
+        save.connect_clicked(move |_| {
+            if let Err(e) = flush() {
+                feedback.set_text(&e);
+                return;
+            }
+            if let Some(parent) = weak.upgrade() {
+                if let Some(a) = parent
+                    .upcast_ref::<gtk::Window>()
+                    .downcast_ref::<adw::ApplicationWindow>()
+                    .and_then(|window| window.lookup_action("save-draft"))
+                {
+                    a.activate(None);
+                }
+            }
+        });
+    }
     super::controls::confirm_discard_on_close(&win, {
         let flush = flush.clone();
         move || flush()
     });
-    refresh();
+    fill(true);
+    drop(fill);
     win.present();
-    pick.grab_focus();
     win
 }
 
 #[cfg(test)]
 pub(super) fn test_editor(parent: &adw::ApplicationWindow) {
-    fn descendants(w: &gtk::Widget) -> Vec<gtk::Widget> {
-        let mut out = vec![];
-        let mut c = w.first_child();
-        while let Some(w) = c {
-            out.push(w.clone());
-            out.extend(descendants(&w));
-            c = w.next_sibling();
-        }
-        out
-    }
-    fn widget<T: IsA<gtk::Widget> + gtk::glib::object::ObjectType>(
-        win: &adw::Window,
-        name: &str,
-    ) -> T {
-        if ["rule-named", "rule-name", "rule-enabled"].contains(&name) {
-            for expander in descendants(win.upcast_ref())
-                .into_iter()
-                .filter_map(|w| w.downcast::<gtk::Expander>().ok())
-            {
-                if expander.label().as_deref() == Some("Name and Enabled State") {
-                    expander.set_expanded(true);
-                }
-            }
-        }
-        descendants(win.upcast_ref())
+    use super::test_support::descendants;
+    fn named<T: IsA<gtk::Widget>>(root: &impl IsA<gtk::Widget>, name: &str) -> T {
+        descendants(root.upcast_ref())
             .into_iter()
             .find(|w| w.widget_name() == name)
-            .unwrap()
+            .unwrap_or_else(|| panic!("{name}"))
             .downcast()
-            .unwrap()
+            .unwrap_or_else(|_| panic!("{name} type"))
     }
-    fn click(win: &adw::Window, title: &str) {
-        descendants(win.upcast_ref())
+    fn within<T: IsA<gtk::Widget>>(root: &impl IsA<gtk::Widget>) -> Vec<T> {
+        descendants(root.upcast_ref())
             .into_iter()
-            .filter_map(|w| w.downcast::<gtk::Button>().ok())
-            .find(|b| b.label().as_deref() == Some(title))
-            .unwrap()
-            .emit_clicked();
+            .filter_map(|w| w.downcast::<T>().ok())
+            .collect()
     }
-    let state = super::initial_state();
-    let status = label("");
-    let win = show(parent, &state, &status);
-    click(&win, "Add");
-    assert!(state.borrow().dirty());
-    let field: gtk::DropDown = widget(&win, "rule-field");
-    let section: gtk::DropDown = widget(&win, "rule-section");
-    widget::<gtk::CheckButton>(&win, "rule-named").set_active(true);
-    assert!(widget::<gtk::Entry>(&win, "rule-name").is_sensitive());
-    widget::<gtk::Entry>(&win, "rule-name").set_text("test");
-    widget::<gtk::CheckButton>(&win, "rule-field-enabled").set_active(true);
-    let body: gtk::Box = widget(&win, "rule-field-body");
-    let entries = descendants(body.upcast_ref())
-        .into_iter()
-        .filter_map(|w| w.downcast::<gtk::Entry>().ok())
-        .collect::<Vec<_>>();
-    widget::<gtk::DropDown>(&win, "rule-pattern-mode").set_selected(1);
-    entries[0].set_text("foo.*");
-    entries[1].set_text("foobar");
+    fn tip(root: &impl IsA<gtk::Widget>, tip: &str) -> gtk::Button {
+        within::<gtk::Button>(root)
+            .into_iter()
+            .find(|b| b.tooltip_text().as_deref() == Some(tip))
+            .unwrap_or_else(|| panic!("{tip}"))
+    }
     let context = gtk::glib::MainContext::default();
     let settle = || {
         for _ in 0..5 {
             while context.pending() {
                 context.iteration(false);
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
     };
+    let activate = |win: &adw::Window, name: &str| {
+        named::<adw::ActionRow>(win, name).emit_by_name::<()>("activated", &[]);
+        settle();
+    };
+    let feedback = |win: &adw::Window| named::<gtk::Label>(win, "rule-feedback").text();
+    let state = super::initial_state();
+    let status = label("");
+    let win = show(parent, &state, &status);
+    activate(&win, "rule-add-window");
+    assert!(state.borrow().dirty());
+    assert_eq!(current(&state).len(), 1);
+    let name: adw::EntryRow = named(&win, "rule-name");
+    name.set_text("test");
+    name.emit_by_name::<()>("apply", &[]);
     settle();
-    click(&win, "Check Sample");
+    assert_eq!(current(&state)[0].name.as_deref(), Some("test"));
+    assert!(named::<adw::ActionRow>(&win, "rule-row-0")
+        .title()
+        .contains("test"));
+
+    // A condition: added from the combo, its pattern checked against a sample.
+    named::<adw::ComboRow>(&win, "rule-add-condition").set_selected(1);
+    settle();
+    assert_eq!(current(&state)[0].predicates[0].property, "class");
+    let condition: adw::ExpanderRow = named(&win, "rule-condition-0");
+    named::<gtk::DropDown>(&condition, "rule-pattern-mode").set_selected(1);
+    let entries = within::<gtk::Entry>(&condition);
+    entries[0].set_text("foo.*");
+    entries[1].set_text("foobar");
+    settle();
+    within::<gtk::Button>(&condition)
+        .into_iter()
+        .find(|b| b.label().as_deref() == Some("Check Sample"))
+        .unwrap()
+        .emit_clicked();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
+    while !within::<gtk::Label>(&condition)
+        .iter()
+        .any(|l| l.text() == "Sample matches")
+    {
         while context.pending() {
             context.iteration(false);
         }
-        if descendants(body.upcast_ref())
-            .iter()
-            .filter_map(|w| w.clone().downcast::<gtk::Label>().ok())
-            .any(|l| l.text() == "Sample matches")
-        {
-            break;
-        }
         assert!(
             std::time::Instant::now() < deadline,
-            "Isolated sample did not complete: {:?}",
-            descendants(body.upcast_ref())
-                .iter()
-                .filter_map(|w| w.clone().downcast::<gtk::Label>().ok())
-                .map(|l| l.text().to_string())
-                .collect::<Vec<_>>()
+            "Isolated sample did not complete"
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    section.set_selected(1);
+    named::<gtk::Button>(&condition, "rule-condition-apply-0").emit_clicked();
+    settle();
+    assert_eq!(
+        current(&state)[0].predicates[0].value,
+        Value::String("foo.*".into())
+    );
+    drop(entries);
+    drop(condition);
+
+    // Every effect can be added from the combo.
     let fields = rule::catalogue(Kind::Window, hyprland_editor_core::BASELINE);
     for (i, s) in fields.iter().enumerate() {
-        field.set_selected(i as u32);
-        widget::<gtk::CheckButton>(&win, "rule-field-enabled").set_active(true);
-        click(&win, "Update Rule Draft");
-        assert!(
-            current(&state)[0]
-                .effects
-                .iter()
-                .any(|e| e.key == s.lua_key),
-            "{}",
-            s.id
+        named::<adw::ComboRow>(&win, "rule-add-effect").set_selected(i as u32 + 1);
+        settle();
+        assert_eq!(
+            current(&state)[0].effects.get(i).map(|e| e.key.as_str()),
+            Some(s.lua_key.as_str()),
+            "{} {}",
+            s.id,
+            feedback(&win)
         );
     }
-    widget::<gtk::DropDown>(&win, "rule-enabled").set_selected(2);
-    click(&win, "Update Rule Draft");
+    named::<adw::ComboRow>(&win, "rule-enabled").set_selected(2);
+    settle();
     assert_eq!(current(&state)[0].enabled, Some(false));
-    let int_index = fields
+    assert!(named::<adw::ActionRow>(&win, "rule-row-0")
+        .subtitle()
+        .unwrap()
+        .contains("Disabled"));
+    // A number effect takes the whole i64 range; invalid text is refused and kept.
+    let at = fields
         .iter()
         .position(|s| s.lua_key == "border_size")
         .unwrap();
-    field.set_selected(int_index as u32);
-    let body: gtk::Box = widget(&win, "rule-field-body");
-    let entry = descendants(body.upcast_ref())
-        .into_iter()
-        .find_map(|w| w.downcast::<gtk::Entry>().ok())
-        .unwrap();
+    let row: adw::ExpanderRow = named(&win, &format!("rule-effect-{at}"));
+    let entry = within::<gtk::Entry>(&row).remove(0);
     entry.set_text("9223372036854775807");
-    click(&win, "Update Rule Draft");
-    assert!(current(&state)[0]
-        .effects
-        .iter()
-        .any(|e| e.key == "border_size" && e.value == EffectValue::Literal(Value::Int(i64::MAX))));
+    named::<gtk::Button>(&row, &format!("rule-effect-apply-{at}")).emit_clicked();
+    settle();
+    assert_eq!(
+        current(&state)[0].effects[at].value,
+        EffectValue::Literal(Value::Int(i64::MAX))
+    );
+    let row: adw::ExpanderRow = named(&win, &format!("rule-effect-{at}"));
+    let entry = within::<gtk::Entry>(&row).remove(0);
     entry.set_text("invalid");
-    field.set_selected(0);
-    assert_eq!(field.selected(), int_index as u32);
+    let before = current(&state);
+    named::<gtk::Button>(&row, &format!("rule-effect-apply-{at}")).emit_clicked();
+    settle();
+    assert!(!feedback(&win).is_empty());
+    assert_eq!(current(&state), before);
+    assert_eq!(entry.text(), "invalid");
     entry.set_text("9223372036854775807");
-    click(&win, "Duplicate");
+    drop(entry);
+    drop(row);
+    // Effects move and go away by position.
+    tip(
+        &named::<adw::ExpanderRow>(&win, "rule-effect-1"),
+        "Apply earlier",
+    )
+    .emit_clicked();
+    settle();
+    assert_eq!(current(&state)[0].effects[0].key, fields[1].lua_key);
+    named::<gtk::Button>(&win, "rule-undo").emit_clicked();
+    settle();
+    assert_eq!(current(&state)[0].effects[0].key, fields[0].lua_key);
+
+    let first: adw::ActionRow = named(&win, "rule-row-0");
+    tip(&first, "Duplicate").emit_clicked();
+    settle();
     assert_eq!(current(&state)[1].name.as_deref(), Some("test copy 1"));
-    click(&win, "Remove");
+    assert!(named::<adw::ActionRow>(&win, "rule-row-1").has_css_class("selected-rule"));
+    tip(&named::<adw::ActionRow>(&win, "rule-row-1"), "Remove").emit_clicked();
+    settle();
     assert_eq!(current(&state).len(), 1);
-    click(&win, "Order Named Effects Explicitly");
-    assert_eq!(current(&state).len(), 57);
+    drop(first);
+    activate(&win, "rule-order-effects");
+    assert_eq!(current(&state).len(), fields.len());
     assert!(current(&state)
         .iter()
         .all(|r| r.effects.len() == 1 && r.enabled == Some(false)));
-    click(&win, "Undo");
+    named::<gtk::Button>(&win, "rule-undo").emit_clicked();
+    settle();
     assert_eq!(current(&state).len(), 1);
-    click(&win, "Add Layer");
+    activate(&win, "rule-add-layer");
     assert_eq!(current(&state)[1].kind, Kind::Layer);
-    widget::<gtk::DropDown>(&win, "rule-section").set_selected(1);
-    let fields = rule::catalogue(Kind::Layer, hyprland_editor_core::BASELINE);
-    for (i, s) in fields.iter().enumerate() {
-        widget::<gtk::DropDown>(&win, "rule-field").set_selected(i as u32);
-        widget::<gtk::CheckButton>(&win, "rule-field-enabled").set_active(true);
-        click(&win, "Update Rule Draft");
-        assert!(current(&state)[1]
-            .effects
-            .iter()
-            .any(|e| e.key == s.lua_key));
+    let layer_fields = rule::catalogue(Kind::Layer, hyprland_editor_core::BASELINE);
+    for (i, s) in layer_fields.iter().enumerate() {
+        named::<adw::ComboRow>(&win, "rule-add-effect").set_selected(i as u32 + 1);
+        settle();
+        assert!(
+            current(&state)[1]
+                .effects
+                .iter()
+                .any(|e| e.key == s.lua_key),
+            "{} {}",
+            s.id,
+            feedback(&win)
+        );
     }
     let exported = state.borrow().export_lua().unwrap();
     let parsed = hyprland_editor_core::lua::parse(
@@ -1170,12 +1520,15 @@ pub(super) fn test_editor(parent: &adw::ApplicationWindow) {
     .unwrap();
     assert!(!parsed.opaque_effects, "{:?}", parsed.diagnostics);
     assert!(rule::same_declarations(&current(&state), &parsed.rules));
-    let weak = widget::<gtk::DropDown>(&win, "rule-field").downgrade();
-    drop(field);
-    drop(section);
-    drop(body);
-    drop(entries);
-    drop(entry);
+    // Narrow windows still fit.
+    win.set_default_size(360, 760);
+    settle();
+    let (min, _, _, _) = win
+        .content()
+        .unwrap()
+        .measure(gtk::Orientation::Horizontal, -1);
+    assert!(min <= 350, "the editor requires {min}px");
+    let weak = named::<gtk::Widget>(&win, "rule-details").downgrade();
     win.destroy();
     drop(win);
     settle();
@@ -1183,8 +1536,9 @@ pub(super) fn test_editor(parent: &adw::ApplicationWindow) {
         weak.upgrade().is_none(),
         "Rule controls leaked after closing"
     );
-    // Imported text/number geometry and false conditions survive an untouched submit.
-    let source="hl.window_rule{name='kept',match={class=true,float='off'},move={9223372036854775807,'monitor_h - window_h'},border_color='0xFF000000 45deg 0xFFFFFFFF 90deg'}";
+
+    // Imported text/number geometry and false conditions survive an untouched commit.
+    let source = "hl.window_rule{name='kept',match={class=true,float='off'},move={9223372036854775807,'monitor_h - window_h'},border_color='0xFF000000 45deg 0xFFFFFFFF 90deg'}";
     let rules = hyprland_editor_core::lua::parse(
         source,
         hyprland_editor_core::BASELINE,
@@ -1194,57 +1548,41 @@ pub(super) fn test_editor(parent: &adw::ApplicationWindow) {
     .rules;
     state.borrow_mut().replace_rules(rules.clone()).unwrap();
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    let submit = editor(&panel, &state, &rules[0], &status, &label(""));
-    submit().unwrap();
+    let noop: Rc<dyn Fn()> = Rc::new(|| {});
+    let commit = details(&panel, &state, &rules[0], &status, &label(""), &noop, &noop);
+    commit().unwrap();
     assert_eq!(current(&state), rules);
-    drop(submit);
+    drop(commit);
     drop(panel);
-    // Build every current-only field form without invoking any compositor.
+
+    // Every current-only effect form builds and commits untouched.
     let state = super::initial_state();
-    state.borrow_mut().draft.version = hyprland_editor_core::AUDITED_MAIN.into();
-    let win = show(parent, &state, &status);
-    click(&win, "Add");
-    widget::<gtk::DropDown>(&win, "rule-section").set_selected(1);
-    for (i, s) in rule::catalogue(Kind::Window, hyprland_editor_core::AUDITED_MAIN)
+    let version = hyprland_editor_core::AUDITED_MAIN;
+    state.borrow_mut().draft.version = version.into();
+    let fields = rule::catalogue(Kind::Window, version);
+    let mut all = Rule::new("rule-0", Kind::Window);
+    all.effects = fields
         .iter()
-        .enumerate()
-    {
-        widget::<gtk::DropDown>(&win, "rule-field").set_selected(i as u32);
-        widget::<gtk::CheckButton>(&win, "rule-field-enabled").set_active(true);
-        click(&win, "Update Rule Draft");
-        assert!(current(&state)[0]
-            .effects
-            .iter()
-            .any(|e| e.key == s.lua_key));
+        .map(|s| Effect {
+            key: s.lua_key.clone(),
+            value: default_effect(s, false, version).unwrap(),
+        })
+        .collect();
+    state.borrow_mut().replace_rules(vec![all.clone()]).unwrap();
+    let win = show(parent, &state, &status);
+    settle();
+    for i in 0..fields.len() {
+        let _: adw::ExpanderRow = named(&win, &format!("rule-effect-{i}"));
     }
-    widget::<gtk::DropDown>(&win, "rule-field").set_selected(
-        rule::catalogue(Kind::Window, hyprland_editor_core::AUDITED_MAIN)
-            .iter()
-            .position(|s| s.lua_key == "move")
-            .unwrap() as u32,
-    );
+    named::<gtk::Button>(&win, "rule-effect-apply-0").emit_clicked();
+    settle();
+    assert_eq!(current(&state), vec![all], "{}", feedback(&win));
+    for key in ["move", "opacity", "border_color"] {
+        let at = fields.iter().position(|s| s.lua_key == key).unwrap();
+        named::<adw::ExpanderRow>(&win, &format!("rule-effect-{at}")).set_expanded(true);
+    }
     settle();
     super::test_support::capture(&win, ".rules.png");
-    if let Ok(path) = std::env::var("HYPRLAND_EDITOR_TEST_CAPTURE") {
-        for (key, suffix) in [("opacity", "opacity"), ("border_color", "borders")] {
-            widget::<gtk::DropDown>(&win, "rule-field").set_selected(
-                rule::catalogue(Kind::Window, hyprland_editor_core::AUDITED_MAIN)
-                    .iter()
-                    .position(|s| s.lua_key == key)
-                    .unwrap() as u32,
-            );
-            settle();
-            let paintable = gtk::WidgetPaintable::new(Some(&win));
-            let snapshot = gtk::Snapshot::new();
-            paintable.snapshot(&snapshot, win.width() as f64, win.height() as f64);
-            let node = snapshot.to_node().unwrap();
-            win.renderer()
-                .unwrap()
-                .render_texture(&node, None)
-                .save_to_png(format!("{path}.rules-{suffix}.png"))
-                .unwrap();
-        }
-    }
     win.destroy();
     drop(win);
     settle();

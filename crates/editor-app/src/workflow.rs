@@ -3217,104 +3217,86 @@ pub(super) fn test_legacy_session_editing(parent: &adw::ApplicationWindow) {
     }
     device_editor.destroy();
     let rule_editor = super::rules::show(parent, &state, &status);
-    fn expand_rule_metadata(root: &gtk::Widget) {
-        for w in widgets(root) {
-            if let Ok(e) = w.downcast::<gtk::Expander>() {
-                if e.label().as_deref() == Some("Name and Enabled State") {
-                    e.set_expanded(true);
-                }
+    let rule_root: gtk::Widget = rule_editor.clone().upcast();
+    let settle = || {
+        for _ in 0..5 {
+            let context = gtk::glib::MainContext::default();
+            while context.pending() {
+                context.iteration(false);
             }
+            std::thread::sleep(Duration::from_millis(5));
         }
-    }
-    expand_rule_metadata(rule_editor.upcast_ref());
-
-    let pick: gtk::DropDown = named(rule_editor.upcast_ref(), "match-effect-rule");
-    pick.set_selected(0);
-    let section: gtk::DropDown = named(rule_editor.upcast_ref(), "rule-section");
-    section.set_selected(1);
-    let field: gtk::DropDown = named(rule_editor.upcast_ref(), "rule-field");
-    let window_fields =
-        hyprland_editor_core::rule::catalogue(hyprland_editor_core::rule::Kind::Window, BASELINE);
-    assert_eq!(field.model().unwrap().n_items(), 57);
-    field.set_selected(
-        window_fields
-            .iter()
-            .position(|f| f.lua_key == "opacity")
-            .unwrap() as u32,
-    );
-    named::<gtk::CheckButton>(rule_editor.upcast_ref(), "rule-native-text-mode").set_active(true);
-    named::<gtk::Entry>(rule_editor.upcast_ref(), "rule-native-text").set_text("0.5 0.25 override");
-    button(rule_editor.upcast_ref(), "Update Rule Draft").emit_clicked();
+    };
+    let rules_now = || state.borrow().rules[BASELINE].clone();
+    // Put native text into the effect at `at` of the selected rule.
+    let native_effect = |at: usize, text: &str| {
+        let row: adw::ExpanderRow = named(&rule_root, &format!("rule-effect-{at}"));
+        let row: gtk::Widget = row.upcast();
+        named::<gtk::CheckButton>(&row, "rule-native-text-mode").set_active(true);
+        named::<gtk::Entry>(&row, "rule-native-text").set_text(text);
+        named::<gtk::Button>(&row, &format!("rule-effect-apply-{at}")).emit_clicked();
+        settle();
+    };
+    let add_effect: adw::ComboRow = named(&rule_root, "rule-add-effect");
+    assert_eq!(add_effect.model().unwrap().n_items(), 58);
+    drop(add_effect);
+    let opacity = rules_now()[0]
+        .effects
+        .iter()
+        .position(|e| e.key == "opacity")
+        .unwrap();
+    native_effect(opacity, "0.5 0.25 override");
     assert_eq!(
-        state.borrow().rules[BASELINE][0]
-            .effects
-            .iter()
-            .find(|e| e.key == "opacity")
-            .unwrap()
-            .value,
+        rules_now()[0].effects[opacity].value,
         hyprland_editor_core::rule::EffectValue::Literal(Value::String("0.5 0.25 override".into()))
     );
-    // Invalid named-block edits must stay visible across attempted rule navigation.
-    expand_rule_metadata(rule_editor.upcast_ref());
-    named::<gtk::Entry>(rule_editor.upcast_ref(), "rule-name").set_text("");
-    pick.set_selected(1);
-    assert_eq!(pick.selected(), 0);
+    // A typed name is committed when switching rules.
+    named::<adw::EntryRow>(&rule_root, "rule-name").set_text("renamed-browser");
+    named::<adw::ActionRow>(&rule_root, "rule-row-1").emit_by_name::<()>("activated", &[]);
+    settle();
+    assert_eq!(rules_now()[0].name.as_deref(), Some("renamed-browser"));
+    assert!(named::<adw::ActionRow>(&rule_root, "rule-row-1").has_css_class("selected-rule"));
+    // An invalid enable integer keeps the rule selected.
+    named::<gtk::DropDown>(&rule_root, "rule-native-enable-mode").set_selected(3);
+    named::<gtk::Entry>(&rule_root, "rule-native-enable").set_text("x");
+    named::<adw::ActionRow>(&rule_root, "rule-row-2").emit_by_name::<()>("activated", &[]);
+    settle();
+    assert!(named::<adw::ActionRow>(&rule_root, "rule-row-1").has_css_class("selected-rule"));
+    assert!(!named::<gtk::Label>(&rule_root, "rule-feedback")
+        .text()
+        .is_empty());
+    named::<gtk::DropDown>(&rule_root, "rule-native-enable-mode").set_selected(1);
+    named::<gtk::Button>(&rule_root, "rule-native-enable-apply").emit_clicked();
+    settle();
+    assert_eq!(rules_now()[1].legacy.as_ref().unwrap().enable, Some(0));
+    named::<adw::ActionRow>(&rule_root, "rule-row-2").emit_by_name::<()>("activated", &[]);
+    settle();
+    // Repeated inline effects are edited by position.
+    native_effect(1, "+c");
     assert_eq!(
-        named::<gtk::Entry>(rule_editor.upcast_ref(), "rule-name").text(),
-        ""
-    );
-    named::<gtk::Entry>(rule_editor.upcast_ref(), "rule-name").set_text("renamed-browser");
-    pick.set_selected(1);
-    assert_eq!(pick.selected(), 1);
-    assert_eq!(
-        state.borrow().rules[BASELINE][0].name.as_deref(),
-        Some("renamed-browser")
-    );
-    expand_rule_metadata(rule_editor.upcast_ref());
-    named::<gtk::DropDown>(rule_editor.upcast_ref(), "rule-native-enable-mode").set_selected(1);
-    button(rule_editor.upcast_ref(), "Update Rule Draft").emit_clicked();
-    assert_eq!(
-        state.borrow().rules[BASELINE][1]
-            .legacy
-            .as_ref()
-            .unwrap()
-            .enable,
-        Some(0)
-    );
-    pick.set_selected(2);
-    named::<gtk::DropDown>(rule_editor.upcast_ref(), "rule-section").set_selected(1);
-    named::<gtk::DropDown>(rule_editor.upcast_ref(), "rule-field").set_selected(
-        window_fields
-            .iter()
-            .position(|f| f.lua_key == "tag")
-            .unwrap() as u32,
-    );
-    named::<gtk::CheckButton>(rule_editor.upcast_ref(), "rule-native-text-mode").set_active(true);
-    named::<gtk::Entry>(rule_editor.upcast_ref(), "rule-native-text").set_text("+c");
-    button(rule_editor.upcast_ref(), "Update Rule Draft").emit_clicked();
-    assert_eq!(
-        state.borrow().rules[BASELINE][2].effects[0].value,
+        rules_now()[2].effects[0].value,
         hyprland_editor_core::rule::EffectValue::Literal(Value::String("+a".into()))
     );
     assert_eq!(
-        state.borrow().rules[BASELINE][2].effects[1].value,
+        rules_now()[2].effects[1].value,
         hyprland_editor_core::rule::EffectValue::Literal(Value::String("+c".into()))
     );
-    button(rule_editor.upcast_ref(), "Duplicate").emit_clicked();
-    assert_eq!(state.borrow().rules[BASELINE].len(), 4);
-    button(rule_editor.upcast_ref(), "Undo").emit_clicked();
-    assert_eq!(state.borrow().rules[BASELINE].len(), 3);
+    widgets(&named::<gtk::Widget>(&rule_root, "rule-row-2"))
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .find(|b| b.tooltip_text().as_deref() == Some("Duplicate"))
+        .unwrap()
+        .emit_clicked();
+    settle();
+    assert_eq!(rules_now().len(), 4);
+    named::<gtk::Button>(&rule_root, "rule-undo").emit_clicked();
+    settle();
+    assert_eq!(rules_now().len(), 3);
     if let Some(path) = std::env::var_os("HYPRLAND_EDITOR_TEST_CAPTURE") {
-        pick.set_selected(0);
-        named::<gtk::DropDown>(rule_editor.upcast_ref(), "rule-section").set_selected(1);
-        named::<gtk::DropDown>(rule_editor.upcast_ref(), "rule-field").set_selected(
-            window_fields
-                .iter()
-                .position(|f| f.lua_key == "opacity")
-                .unwrap() as u32,
-        );
-        named::<gtk::CheckButton>(rule_editor.upcast_ref(), "rule-native-text-mode")
-            .set_active(true);
+        named::<adw::ActionRow>(&rule_root, "rule-row-0").emit_by_name::<()>("activated", &[]);
+        settle();
+        let row: adw::ExpanderRow = named(&rule_root, &format!("rule-effect-{opacity}"));
+        row.set_expanded(true);
         let (min, _, _, _) = rule_editor
             .content()
             .unwrap()
@@ -3322,11 +3304,7 @@ pub(super) fn test_legacy_session_editing(parent: &adw::ApplicationWindow) {
         assert!(min <= 350, "Native rule requires {min}px");
         rule_editor.set_default_size(360, 760);
         for _ in 0..10 {
-            let c = gtk::glib::MainContext::default();
-            while c.pending() {
-                c.iteration(false);
-            }
-            std::thread::sleep(Duration::from_millis(10));
+            settle();
         }
         assert!(rule_editor.width() <= 360);
         let p = gtk::WidgetPaintable::new(Some(&rule_editor));
