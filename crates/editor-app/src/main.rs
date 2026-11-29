@@ -44,6 +44,7 @@ mod rule_forms;
 mod rules;
 mod selector_forms;
 mod session_editor;
+mod settings_preview;
 mod source_access;
 mod source_analysis;
 mod source_changes;
@@ -788,6 +789,21 @@ fn notice(window: &impl IsA<gtk::Window>, title: &str, body: &str) {
     dialog.present();
 }
 
+/// Saved (imported) values against the draft, drawn on a mock desktop.
+fn preview_group(s: &State, version: &str) -> adw::PreferencesGroup {
+    let saved = s.saved.get(version).cloned().unwrap_or_default();
+    let before = settings_preview::Look::of(&saved, &s.catalogue, version);
+    let after = settings_preview::Look::of(&s.draft.values, &s.catalogue, version);
+    let group = adw::PreferencesGroup::new();
+    group.set_title("Preview");
+    group.set_description(Some(
+        "A simulation of the saved values against the draft. Use Try Live for the real result.",
+    ));
+    let frame = gtk::Frame::new(None);
+    frame.set_child(Some(&settings_preview::widget(before, after)));
+    group.add(&frame);
+    group
+}
 fn detail(state: &Shared, panel: &gtk::Box, setting: &Setting, status: &gtk::Label) {
     while let Some(child) = panel.first_child() {
         panel.remove(&child);
@@ -841,6 +857,9 @@ fn detail(state: &Shared, panel: &gtk::Box, setting: &Setting, status: &gtk::Lab
     };
     group.set_description(Some(&origin));
     panel.append(&group);
+    if settings_preview::COVERED.contains(&setting.id.as_str()) {
+        panel.append(&preview_group(&state.borrow(), &setting.version));
+    }
     if state.borrow().legacy_sources.contains_key(&setting.version)
         && panel
             .root()
@@ -1041,6 +1060,50 @@ fn refill(
     {
         model.splice(0, model.n_items(), &labels);
     }
+}
+/// Every previewed setting shows a drawn preview in its detail panel.
+#[cfg(test)]
+fn test_settings_previews(window: &adw::ApplicationWindow) {
+    let state = initial_state();
+    state
+        .borrow_mut()
+        .draft
+        .values
+        .insert("general:border_size".into(), Value::Int(6));
+    let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let host = adw::Window::builder()
+        .transient_for(window)
+        .default_width(640)
+        .default_height(900)
+        .content(&gtk::ScrolledWindow::builder().child(&panel).build())
+        .build();
+    host.present();
+    let status = gtk::Label::new(None);
+    let catalogue = state.borrow().catalogue.clone();
+    for id in settings_preview::COVERED {
+        let setting = catalogue
+            .iter()
+            .find(|s| s.version == BASELINE && s.id == id)
+            .unwrap_or_else(|| panic!("{id} missing"));
+        detail(&state, &panel, setting, &status);
+        let context = gtk::glib::MainContext::default();
+        for _ in 0..5 {
+            while context.pending() {
+                context.iteration(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let area = test_support::descendants(panel.upcast_ref())
+            .into_iter()
+            .find_map(|w| w.downcast::<gtk::DrawingArea>().ok())
+            .unwrap_or_else(|| panic!("{id}: no preview"));
+        assert!(
+            area.is_drawable() && area.width() > 100,
+            "{id}: preview not drawn"
+        );
+    }
+    test_support::capture(&host, "settings-preview-border_size.png");
+    host.destroy();
 }
 fn initial_state() -> Shared {
     Rc::new(RefCell::new(State {
@@ -2156,6 +2219,7 @@ mod tests {
         workflow::test_combined_source_copy(&window);
         workflow::test_legacy_persistence(&window);
         workflow::test_stock_configs(&window);
+        test_settings_previews(&window);
         workflow::test_legacy_session_editing(&window);
         workflow::test_legacy_variable_editing(&window);
         workflow::test_graph_migration(&window);

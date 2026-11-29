@@ -166,7 +166,7 @@ pub fn frames(dir: PathBuf) {
             let mut t = 0.;
             let mut index = 0;
             while t < cycle {
-                let mut surface =
+                let surface =
                     gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, w, h).unwrap();
                 {
                     let cr = gtk::cairo::Context::new(&surface).unwrap();
@@ -181,23 +181,125 @@ pub fn frames(dir: PathBuf) {
                         },
                     );
                 }
-                surface.flush();
-                let stride = surface.stride() as usize;
-                let data = surface.data().unwrap().to_vec();
-                let texture = gtk::gdk::MemoryTexture::new(
-                    w,
-                    h,
-                    gtk::gdk::MemoryFormat::B8g8r8a8Premultiplied,
-                    &glib::Bytes::from_owned(data),
-                    stride,
-                );
-                texture
-                    .save_to_png(out.join(format!("f{index:04}.png")))
-                    .expect("save frame");
+                save_png(surface, &out.join(format!("f{index:04}.png")));
                 index += 1;
                 t += 40.;
             }
             println!("{}: {index} frames", out.display());
         }
+    }
+    settings_frames(&dir);
+}
+
+fn save_png(mut surface: gtk::cairo::ImageSurface, path: &std::path::Path) {
+    surface.flush();
+    let (w, h) = (surface.width(), surface.height());
+    let stride = surface.stride() as usize;
+    let data = surface.data().unwrap().to_vec();
+    let texture = gtk::gdk::MemoryTexture::new(
+        w,
+        h,
+        gtk::gdk::MemoryFormat::B8g8r8a8Premultiplied,
+        &glib::Bytes::from_owned(data),
+        stride,
+    );
+    texture.save_to_png(path).expect("save frame");
+}
+
+/// One before → after loop per previewed setting: defaults against an example
+/// value, with the settings it depends on set in both.
+fn settings_frames(dir: &std::path::Path) {
+    use crate::settings_preview::{draw, phase, Look, COVERED};
+    use hyprland_editor_core::Value;
+    let gradient = |colors: &[u32], angle| Value::Gradient {
+        colors: colors.to_vec(),
+        angle,
+    };
+    type Example<'a> = (&'a str, Value, &'a [(&'a str, Value)]);
+    let examples: [Example; 15] = [
+        ("general:gaps_in", Value::CssGap([15; 4]), &[]),
+        ("general:gaps_out", Value::CssGap([60; 4]), &[]),
+        ("general:border_size", Value::Int(6), &[]),
+        (
+            "general:col.active_border",
+            gradient(&[0xff33ccff, 0xff00ff99], 45.),
+            &[("general:border_size", Value::Int(4))],
+        ),
+        (
+            "general:col.inactive_border",
+            gradient(&[0xffff5577], 0.),
+            &[("general:border_size", Value::Int(4))],
+        ),
+        ("decoration:rounding", Value::Int(20), &[]),
+        ("decoration:active_opacity", Value::Float(0.75), &[]),
+        ("decoration:inactive_opacity", Value::Float(0.6), &[]),
+        ("decoration:dim_inactive", Value::Bool(true), &[]),
+        (
+            "decoration:dim_strength",
+            Value::Float(0.8),
+            &[
+                ("decoration:dim_inactive", Value::Bool(true)),
+                ("decoration:dim_strength", Value::Float(0.2)),
+            ],
+        ),
+        (
+            "decoration:blur:enabled",
+            Value::Bool(false),
+            &[("decoration:inactive_opacity", Value::Float(0.7))],
+        ),
+        (
+            "decoration:blur:size",
+            Value::Int(16),
+            &[
+                ("decoration:inactive_opacity", Value::Float(0.7)),
+                ("decoration:blur:size", Value::Int(2)),
+            ],
+        ),
+        (
+            "decoration:shadow:enabled",
+            Value::Bool(false),
+            &[("decoration:shadow:range", Value::Int(30))],
+        ),
+        ("decoration:shadow:range", Value::Int(40), &[]),
+        (
+            "decoration:shadow:color",
+            Value::Color(0xff33ccff),
+            &[("decoration:shadow:range", Value::Int(30))],
+        ),
+    ];
+    let catalogue = hyprland_editor_core::catalogue();
+    let (w, h) = (480, 270);
+    for (id, value, base) in examples {
+        assert!(COVERED.contains(&id));
+        let before: std::collections::BTreeMap<String, Value> = base
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect();
+        let mut after = before.clone();
+        after.insert(id.into(), value);
+        let (before, after) = (
+            Look::of(&before, &catalogue, BASELINE),
+            Look::of(&after, &catalogue, BASELINE),
+        );
+        let slug = id.replace([':', '.'], "-");
+        let out = dir.join(format!("settings-{slug}"));
+        std::fs::create_dir_all(&out).expect("create frame directory");
+        for index in 0..100 {
+            let surface =
+                gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, w, h).unwrap();
+            {
+                let cr = gtk::cairo::Context::new(&surface).unwrap();
+                let (p, caption) = phase(index as f64 * 0.04);
+                draw(
+                    &cr,
+                    w as f64,
+                    h as f64,
+                    &Look::mix(&before, &after, p),
+                    &format!("{id}: {caption}"),
+                );
+            }
+            save_png(surface, &out.join(format!("f{index:04}.png")));
+        }
+        println!("{}: 100 frames", out.display());
     }
 }
