@@ -25,12 +25,18 @@ const fn group(title: &'static str, settings: &'static [&'static str]) -> Group 
 
 /// The pages, in header order: (name, title, icon, groups).
 pub(super) type PageDef = (&'static str, &'static str, &'static str, &'static [Group]);
-pub(super) const PAGES: [PageDef; 3] = [
+pub(super) const PAGES: [PageDef; 4] = [
     (
         "appearance",
         "Appearance",
         "applications-graphics-symbolic",
         APPEARANCE,
+    ),
+    (
+        "animations",
+        "Animations",
+        "media-playback-start-symbolic",
+        ANIMATIONS,
     ),
     ("layout", "Layout", "view-grid-symbolic", LAYOUT),
     ("input", "Input", "input-keyboard-symbolic", INPUT),
@@ -97,27 +103,27 @@ const APPEARANCE: &[Group] = &[
             "decoration:shadow:sharp",
         ],
     ),
-    Group {
-        title: "Animations",
-        description: None,
-        settings: &["animations:enabled"],
-        editors: &[
-            (
-                "Animation Studio",
-                "Watch each animation play and change its curve, speed and style",
-                "win.animation-studio",
-            ),
-            (
-                "Animation Curves",
-                "Edit Bézier and spring curves by hand",
-                "win.animations",
-            ),
-        ],
-    },
     group(
         "Wallpaper and Logo",
         &["misc:force_default_wallpaper", "misc:disable_hyprland_logo"],
     ),
+];
+
+const ANIMATIONS: &[Group] = &[
+    group(
+        "Animations",
+        &["animations:enabled", "animations:workspace_wraparound"],
+    ),
+    Group {
+        title: "Curves and Declarations",
+        description: Some("The Studio covers most needs; these edit the declarations directly."),
+        settings: &[],
+        editors: &[(
+            "Animation Curves",
+            "Bézier and spring curves and each animation's line, by hand",
+            "win.animations",
+        )],
+    },
 ];
 
 const LAYOUT: &[Group] = &[
@@ -592,6 +598,9 @@ pub(super) fn build(
     if name == "appearance" {
         page.add(&preview_group(state));
     }
+    if name == "animations" {
+        page.add(&studio_group(state));
+    }
     for g in groups {
         let pref = adw::PreferencesGroup::builder().title(g.title).build();
         if let Some(d) = g.description {
@@ -618,6 +627,53 @@ pub(super) fn build(
         page.add(&pref);
     }
     page
+}
+
+/// The Animations page opens with the Studio: what it does and a big way in.
+fn studio_group(state: &Shared) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::new();
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    card.add_css_class("card");
+    let inner = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    inner.set_margin_top(18);
+    inner.set_margin_bottom(18);
+    inner.set_margin_start(18);
+    inner.set_margin_end(18);
+    let title = gtk::Label::builder()
+        .label("Animation Studio")
+        .xalign(0.)
+        .build();
+    title.add_css_class("title-2");
+    let count = {
+        let s = state.borrow();
+        s.animations
+            .get(&s.draft.version)
+            .map_or(0, |a| a.declarations.len())
+    };
+    let text = gtk::Label::builder()
+        .label(format!(
+            "Watch every animation play (windows, workspaces, fades, layers) and change its curve, speed and style with a live preview, then try it on Hyprland. {}",
+            match count {
+                0 => "Your config's animations appear after an import.".to_string(),
+                1 => "1 animation declaration in the draft.".to_string(),
+                n => format!("{n} animation declarations in the draft."),
+            }
+        ))
+        .xalign(0.)
+        .wrap(true)
+        .build();
+    text.add_css_class("dim-label");
+    let open = gtk::Button::with_label("Open Animation Studio");
+    open.set_halign(gtk::Align::Start);
+    open.add_css_class("suggested-action");
+    open.add_css_class("pill");
+    open.set_action_name(Some("win.animation-studio"));
+    inner.append(&title);
+    inner.append(&text);
+    inner.append(&open);
+    card.append(&inner);
+    group.add(&card);
+    group
 }
 
 /// Appearance opens with the whole look: your config against the draft, live.

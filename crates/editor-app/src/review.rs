@@ -101,8 +101,10 @@ pub fn tour(dir: PathBuf) {
                 let stack = stack.downcast::<adw::ViewStack>().unwrap();
                 for (name, file) in [
                     ("appearance", "01a-appearance.png"),
+                    ("animations", "01d-animations.png"),
                     ("layout", "01b-layout.png"),
                     ("input", "01c-input.png"),
+                    ("lockscreen", "01e-lockscreen.png"),
                 ] {
                     stack.set_visible_child_name(name);
                     settle(700).await;

@@ -19,6 +19,7 @@ mod graph_migration;
 #[cfg(test)]
 mod graph_transaction_tests;
 mod history;
+mod hyprlock;
 mod legacy_binding_editor;
 mod legacy_capture;
 mod legacy_file_editor;
@@ -29,6 +30,7 @@ mod legacy_tree_export;
 mod legacy_variables;
 mod live_binds;
 mod live_native;
+mod lockscreen;
 mod monitors;
 mod native_build;
 mod overrides;
@@ -1240,6 +1242,60 @@ fn refill(
         model.splice(0, model.n_items(), &labels);
     }
 }
+/// Lock Screen: a switch edits hyprlock.conf in memory; Save writes it with a backup.
+#[cfg(test)]
+fn test_lockscreen(window: &adw::ApplicationWindow) {
+    let dir = test_support::TempDir::new("lock");
+    std::fs::create_dir_all(dir.path().join("hypr")).unwrap();
+    let file = dir.path().join("hypr").join("hyprlock.conf");
+    std::fs::write(&file, hyprlock::EXAMPLE).unwrap();
+    let previous = std::env::var_os("XDG_CONFIG_HOME");
+    // SAFETY: the GUI test runs on one thread and restores the variable below.
+    unsafe { std::env::set_var("XDG_CONFIG_HOME", dir.path()) };
+    let host = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let session: lockscreen::Shared = std::rc::Rc::new(std::cell::RefCell::new(None));
+    lockscreen::show(&host, &session, window);
+    match previous {
+        // SAFETY: as above.
+        Some(v) => unsafe { std::env::set_var("XDG_CONFIG_HOME", v) },
+        None => unsafe { std::env::remove_var("XDG_CONFIG_HOME") },
+    }
+    let widgets = test_support::descendants(host.upcast_ref());
+    let hide = widgets
+        .iter()
+        .filter_map(|w| w.clone().downcast::<adw::SwitchRow>().ok())
+        .find(|r| r.title() == "Hide Cursor")
+        .expect("hide cursor row");
+    let save = widgets
+        .iter()
+        .filter_map(|w| w.clone().downcast::<gtk::Button>().ok())
+        .find(|b| b.label().as_deref() == Some("Save"))
+        .unwrap();
+    assert!(!save.is_sensitive());
+    hide.set_active(true);
+    assert!(save.is_sensitive());
+    save.emit_clicked();
+    assert!(!save.is_sensitive());
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.contains("hide_cursor = true"), "{saved}");
+    assert_eq!(
+        saved.lines().count(),
+        hyprlock::EXAMPLE.lines().count(),
+        "only the edited line changes"
+    );
+    assert_eq!(
+        std::fs::read_dir(file.parent().unwrap())
+            .unwrap()
+            .filter(|e| e
+                .as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|x| x == "bak"))
+            .count(),
+        1
+    );
+}
 /// Grouped pages: rows change the draft at once and reset removes the override.
 #[cfg(test)]
 fn test_pages() {
@@ -1251,7 +1307,10 @@ fn test_pages() {
             .into_iter()
             .filter(|w| w.is::<adw::PreferencesRow>())
             .count();
-        assert!(rows >= 10, "{name}: {rows} rows");
+        assert!(
+            rows >= if name == "animations" { 3 } else { 10 },
+            "{name}: {rows} rows"
+        );
     }
     let (name, _, _, groups) = pages::PAGES[0];
     let page = pages::build(&state, &status, name, groups);
@@ -1279,7 +1338,7 @@ fn test_pages() {
         .values
         .contains_key("general:border_size"));
     assert!(!reset.is_visible());
-    let (name, _, _, groups) = pages::PAGES[1];
+    let (name, _, _, groups) = pages::PAGES[2];
     let page = pages::build(&state, &status, name, groups);
     let layout = test_support::descendants(page.upcast_ref())
         .into_iter()
@@ -1740,15 +1799,54 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
         host.set_widget_name(&format!("page-{name}"));
         stack.add_titled_with_icon(&host, Some(name), title, icon);
     }
-    stack.add_titled_with_icon(&split, Some("all"), "All Settings", "view-list-symbolic");
+    // Lock Screen: hyprlock.conf, its own file, edited and saved on its page.
+    let lock_host = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let lock_session: lockscreen::Shared = std::rc::Rc::new(std::cell::RefCell::new(None));
+    stack.add_titled_with_icon(
+        &lock_host,
+        Some("lockscreen"),
+        "Lock Screen",
+        "system-lock-screen-symbolic",
+    );
+    // All Settings is reached by search, not a tab: the header's search
+    // toggle swaps the pages for the full list.
+    let outer = gtk::Stack::builder()
+        .transition_type(gtk::StackTransitionType::Crossfade)
+        .build();
+    outer.add_named(&stack, Some("pages"));
+    outer.add_named(&split, Some("all"));
+    let all_toggle = gtk::ToggleButton::builder()
+        .icon_name("system-search-symbolic")
+        .tooltip_text("All Settings: search every setting (Ctrl+F)")
+        .build();
+    {
+        let outer = outer.downgrade();
+        all_toggle.connect_toggled(move |t| {
+            if let Some(outer) = outer.upgrade() {
+                outer.set_visible_child_name(if t.is_active() { "all" } else { "pages" });
+            }
+        });
+    }
     {
         let (state, status, built) = (state.clone(), status.clone(), built.clone());
+        let (lock_host, lock_session, lock_window) =
+            (lock_host.clone(), lock_session.clone(), window.downgrade());
+        let all_off = all_toggle.downgrade();
         stack.connect_visible_child_name_notify(move |stack| {
+            if let Some(t) = all_off.upgrade() {
+                t.set_active(false);
+            }
             let Some(name) = stack.visible_child_name() else {
                 return;
             };
             if name == "overview" {
                 refresh_home(&state);
+            }
+            if name == "lockscreen" {
+                if let Some(window) = lock_window.upgrade() {
+                    lockscreen::show(&lock_host, &lock_session, &window);
+                }
+                return;
             }
             let Some((key, _, _, groups)) = pages::PAGES.iter().find(|p| p.0 == name.as_str())
             else {
@@ -1777,16 +1875,17 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     let switcher_bar = adw::ViewSwitcherBar::builder().stack(&stack).build();
     let top = adw::HeaderBar::builder().title_widget(&switcher).build();
     top.pack_start(&open);
+    top.pack_start(&all_toggle);
     let root = adw::ToolbarView::new();
     root.add_top_bar(&top);
-    root.set_content(Some(&stack));
+    root.set_content(Some(&outer));
     root.add_bottom_bar(&switcher_bar);
     root.add_bottom_bar(&status);
     let menu = presentation::menu_model();
     let menu_button = presentation::menu_button(&menu);
     top.pack_end(&menu_button);
     let breakpoint =
-        adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 880sp").unwrap());
+        adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 1150sp").unwrap());
     breakpoint.add_setters(&[(&split, "collapsed", true)]);
     breakpoint.add_setters(&[(&header, "visible", true)]);
     breakpoint.add_setters(&[(&review_label, "visible", false)]);
@@ -1909,13 +2008,13 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
         let c = category.downgrade();
         let nav = split.downgrade();
         let q = search.downgrade();
-        let pages = stack.downgrade();
+        let pages = all_toggle.downgrade();
         category_action.connect_activate(move |_, value| {
             let (Some(c), Some(value)) = (c.upgrade(), value.and_then(|v| v.get::<u32>())) else {
                 return;
             };
             if let Some(pages) = pages.upgrade() {
-                pages.set_visible_child_name("all");
+                pages.set_active(true);
             }
             c.set_selected(value);
             if let Some(nav) = nav.upgrade() {
@@ -1959,7 +2058,7 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     let p = panel.clone();
     let st = status.clone();
     let nav = split.downgrade();
-    let pages = stack.downgrade();
+    let pages = all_toggle.downgrade();
     selection.connect_selected_notify(move |selection| {
         let setting = s
             .borrow()
@@ -1969,7 +2068,7 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
         if let Some(setting) = setting {
             detail(&s, &p, &setting, &st);
             if let Some(pages) = pages.upgrade() {
-                pages.set_visible_child_name("all");
+                pages.set_active(true);
             }
             if let Some(nav) = nav.upgrade() {
                 nav.set_show_content(true);
@@ -2159,10 +2258,10 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     let focus = gtk::gio::SimpleAction::new("search", None);
     let search_focus = search.downgrade();
     let nav = split.downgrade();
-    let pages = stack.downgrade();
+    let pages = all_toggle.downgrade();
     focus.connect_activate(move |_, _| {
         if let Some(pages) = pages.upgrade() {
-            pages.set_visible_child_name("all");
+            pages.set_active(true);
         }
         if let Some(nav) = nav.upgrade() {
             nav.set_show_content(false);
@@ -2472,6 +2571,7 @@ mod tests {
             workflow::test_stock_configs(&window);
             test_live_binds(&window);
             test_pages();
+            test_lockscreen(&window);
             window.destroy();
             return;
         }
@@ -2617,11 +2717,19 @@ mod tests {
         split.set_collapsed(false);
         // Xvfb permits exact resizing, whereas a tiled surface may ignore the request.
         if std::env::var_os("HYPRLAND_EDITOR_TEST_EXACT_RESIZE").is_some() {
+            // Start wide so the narrow breakpoint really engages.
+            window.set_default_size(1400, 820);
+            settle();
+            assert!(
+                !split.is_collapsed(),
+                "wide windows show the list beside the details"
+            );
             window.set_default_size(360, 720);
             settle();
             assert!(
                 split.is_collapsed(),
-                "narrow windows must use one-page navigation"
+                "narrow windows must use one-page navigation (window is {} px)",
+                window.width()
             );
             assert!(
                 window.width() <= 360,
@@ -2688,6 +2796,8 @@ mod tests {
         workflow::test_stock_configs(&window);
         test_settings_previews(&window);
         test_live_binds(&window);
+        test_pages();
+        test_lockscreen(&window);
         workflow::test_legacy_session_editing(&window);
         workflow::test_legacy_variable_editing(&window);
         workflow::test_graph_migration(&window);
