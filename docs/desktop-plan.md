@@ -2,6 +2,25 @@
 
 Owner direction (2026-11-29): Hyprland is only the compositor. The bar, launcher, notifications, wallpaper, lock/idle and power menu are separate programs, and writing their dotfiles is the easy part. The point of this app is **designing**: see a change, try it on the real desktop, undo it, keep it. Revised ~13:40 UTC: build it around **one shared theme** so the whole desktop matches by default, while each part can still have **its own design** (a different layout or style, or its own colours where wanted). Nothing Caelestia-specific. UI follows general UI rules and the app's own dark theme, not GNOME's HIG.
 
+## Program choices (owner, 2026-11-29 ~14:00 UTC)
+
+The owner picked these for their own desktop; other programs come later.
+
+| Part | Program | Notes |
+|---|---|---|
+| Bar, panels, widgets, custom designs | **Quickshell** (QML, Qt 6) | Most capable; presets and the custom canvas generate QML. The Waybar designer already built stays as a secondary target. |
+| Launcher | **rofi** (Wayland upstream since 2.0) | `.rasi` themes allow real layout variety (centred, side panel, grid, minimal line). |
+| Notifications | **SwayNotificationCenter** (swaync) | JSON config + GTK CSS; popups and the control-centre panel both designed. |
+| Wallpaper | **swww / awww** | Transitions; check the current name/status (swww was reportedly renamed or forked to awww) before building, support both binaries. |
+| Lock | **hyprlock** | Already started (`lockscreen.rs`). |
+| Idle | **hypridle** | hyprlang like hyprlock. |
+| Power menu | **wleave** | GTK4 fork of wlogout, same CSS/layout model. |
+| Colours from wallpaper | matugen | Feeds the shared theme. |
+
+Later: Waybar (built), ironbar, eww, fuzzel, mako, dunst, hyprpaper, wlogout.
+
+**RAM (clarified by the owner):** "lightweight" means **this editor app** must stay light (no daemon, nothing left running after closing, previews only while visible, no big caches). The desktop the user designs may be as rich as they want; the app then shows an **approximate RAM figure** for each part and for the whole design, including the cost of effects (blur, shadows, animations). Installed programs: measured from the running trial (`/proc/<pid>/status` VmRSS). Not installed: an estimate from a table of baseline + per-effect costs that is calibrated against real measurements on the owner's machine and shown as "about N MB".
+
 ## The model: Theme → Designs → Overrides
 
 1. **Theme** (shared, one per desktop design): the tokens every part reads.
@@ -34,7 +53,7 @@ Under the header: **Hyprland | Desktop** switch with that group's sections as ch
 
 ## Every Desktop section
 
-1. **Program:** one primary tool per section first (Waybar, fuzzel, mako, hyprpaper + hypridle, hyprlock, wlogout); others (rofi, wofi, swaync, swww) later. Installed / not installed, install command per distro (done).
+1. **Program:** the owner's picks first (Quickshell, rofi, swaync, swww/awww, hyprlock + hypridle, wleave); others later. Installed / not installed, install command per distro (done).
 2. **Design picker:** cards with a small drawn thumbnail per design preset, in the current theme.
 3. **Details:** the design's options, plus the theme tokens it uses with "From theme" / override.
 4. **Preview:** drawn in-app (cairo), follows the form, works without the program.
@@ -43,16 +62,13 @@ Under the header: **Hyprland | Desktop** switch with that group's sections as ch
 
 ## Custom designs (design your own)
 
-Owner request (2026-11-29): besides picking presets, the user can **design their own** parts visually, and the app turns the design into config/code. It must stay **lightweight: no RAM hogging**, both in what it generates and in the app itself.
+Owner request (2026-11-29): besides picking presets, the user can **design their own** parts visually, and the app turns the design into config/code. The **editor app** must stay lightweight; generated designs show their approximate RAM (see Program choices).
 
 - **Canvas:** a surface (bar, side panel, corner widget, overlay such as a dashboard or OSD) where the user places elements: text, clock, workspaces, buttons, icons/images, progress bars/sliders, shapes, groups (row/column). Drag to place, handles to size, snapping, the theme's tokens by default with per-element overrides (same Theme → Design → Override model).
 - **Data:** each element binds to a source: time, battery, volume, brightness, network, workspaces/active window (Hyprland socket events), or a user command with an interval. Clicks/scroll bind to actions (dispatchers, commands).
-- **Output, lightweight first:**
-  1. Simple bars → **Waybar** (custom modules + generated CSS): no extra runtime.
-  2. Anything Waybar can't do → **eww** (one Rust daemon for all custom widgets; generated `eww.yuck` + `eww.scss`).
-  3. Not as generated targets: runtimes known to be heavier (GJS-based ags, Qt Quick shells, anything Electron/web). Can be added later only if they meet the budget.
+- **Output:** **Quickshell** (QML) for bars, panels, dashboards, OSDs and widgets: one Quickshell process for the whole design. Waybar stays available for simple bars (already built).
 - **Lightweight rules for generated code:** event-driven over polling (`deflisten` on Hyprland's event socket instead of running `hyprctl` every second); polling intervals no shorter than needed (clock 1 s only when it shows seconds, otherwise 30–60 s; battery/network 10–30 s); no shell spawned per tick where a file read works (`/sys/class/power_supply`, `/proc`); one daemon for all custom widgets, never one process per widget; images resized to their shown size; blur/shadows optional and off by default on low-end machines.
-- **Measured, not guessed:** Try shows the trial's memory and CPU (from `/proc/<pid>/status` VmRSS and `/proc/<pid>/stat`), compared with the program it replaces, and warns over a budget (set after measuring Waybar on the owner's machine). The design file records the last measurement.
+- **RAM shown, not hidden:** Try shows the trial's memory and CPU (from `/proc/<pid>/status` VmRSS and `/proc/<pid>/stat`), compared with what it replaces; without the program installed, an approximate figure from the calibrated estimate table. Each effect toggle shows its approximate cost. The design file records the last measurement.
 - **The app itself:** it is not a daemon. Nothing of it keeps running after closing (trials are stopped, `run::stop_all`); previews are drawn only while visible; the GUI keeps no image caches beyond the visible page.
 
 ## Status
@@ -64,14 +80,14 @@ Owner request (2026-11-29): besides picking presets, the user can **design their
 ## Phases (new order)
 
 - **A. Theme core:** `desktop/theme.rs` (tokens, built-in palettes, resolution theme → design → override, `.hyedesign` load/save), Theme chip with whole-desktop preview. Move the Bar's `Style` onto tokens + overrides. Hyprland Appearance can "Use theme" (border colours, rounding, gaps from tokens into the draft).
-- **B. Bar designs:** design presets (Full width, Floating, Pills, Island, Vertical) as thumbnails; CSS generated per design from tokens. Drag and drop modules; custom modules (script + format + interval); optional `exec-once = waybar`.
-- **C. Lock & Idle:** hyprlock designs from tokens (reuses `hyprlock.rs`), hypridle timeouts.
-- **D. Launcher (fuzzel):** designs, INI from tokens, preview of the open launcher.
-- **E. Notifications (mako):** designs, config from tokens, "Send test notification".
-- **F. Wallpaper (hyprpaper):** per-monitor image, "theme from wallpaper" colour extraction.
-- **G. Power menu (wlogout):** designs, layout + CSS from tokens.
-- **H. Saved designs:** switch/compare/duplicate designs, apply a whole design at once.
-- **I. Custom designs:** first Waybar custom modules from the canvas (no new runtime), with the memory/CPU readout in Try; then the eww target for layouts Waybar can't do (panels, dashboards, OSDs). See "Custom designs" above for the lightweight rules.
-- Later: second tools (rofi, swaync, swww).
+- **B. Bar designs (Quickshell):** detect Quickshell (`qs`/`quickshell`), Try runs `qs -p <trial dir>`; presets (Full width, Floating, Pills, Island, Vertical) generated as QML from tokens; modules (workspaces via Quickshell's Hyprland service, clock, audio, network, battery, tray) placed by drag and drop; approximate RAM per design; optional `exec-once = qs` in the Hyprland draft. Check the QML API against the installed Quickshell version before generating.
+- **C. Lock & Idle:** hyprlock designs from tokens (reuses `hyprlock.rs`), hypridle timeouts (lock, dim, screen off, suspend).
+- **D. Launcher (rofi):** designs as `.rasi` themes from tokens (centred, side panel, grid, minimal line), preview of the open launcher, Try opens rofi with the trial theme.
+- **E. Notifications (swaync):** popup and control-centre designs, `config.json` + `style.css` from tokens, "Send test notification" (`notify-send`), reload with `swaync-client -rs`.
+- **F. Wallpaper (swww/awww):** per-monitor image, transition type/duration, "theme from wallpaper" via matugen.
+- **G. Power menu (wleave):** layout + CSS from tokens, button set (lock, logout, suspend, hibernate, reboot, shutdown).
+- **H. Saved designs:** switch/compare/duplicate designs, apply a whole design at once, total approximate RAM.
+- **I. Custom designs:** the canvas generating Quickshell QML (bars, panels, dashboards, OSDs, widgets), with the RAM/CPU readout in Try.
+- Later: Waybar (secondary, built), ironbar, eww, fuzzel, mako, dunst, hyprpaper, wlogout.
 
 Verify each phase like the rest of the app (fmt, clippy, tests, GUI smoke test under Xvfb) and add each section to the ui-review tour in `review.rs`.
