@@ -543,6 +543,9 @@ pub(crate) fn show(host: &gtk::Box) {
         });
     }
     page.add(&actions);
+    if program == Program::Quickshell {
+        page.add(&autostart_group());
+    }
     try_button.connect_toggled(move |b| {
         if !b.is_active() {
             run::stop_trial(tool.binary);
@@ -611,6 +614,52 @@ pub(crate) fn show(host: &gtk::Box) {
     page.add(&look_group(&changed));
     layout_groups(&page, &changed);
     page.add(&module_group(&changed, program));
+}
+
+/// The lines that start the applied Quickshell bar with Hyprland.
+pub(crate) fn autostart_lines(dir: &std::path::Path) -> [(&'static str, String); 2] {
+    let path = dir.display().to_string();
+    let path = if path.contains(|c: char| c.is_whitespace() || "'\"$\\`".contains(c)) {
+        format!("'{}'", path.replace('\'', "'\\''"))
+    } else {
+        path
+    };
+    let command = format!("quickshell -p {path}");
+    [
+        ("hyprland.conf", format!("exec-once = {command}")),
+        (
+            "hyprland.lua",
+            format!(
+                "hl.on(\"hyprland.start\", function() hl.exec_cmd({}) end)",
+                serde_json::to_string(&command).unwrap_or_default()
+            ),
+        ),
+    ]
+}
+
+fn autostart_group() -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title("Start With Hyprland")
+        .description("After Apply, add one of these lines to your Hyprland config so the bar starts at login (and remove the line that starts your old bar).")
+        .build();
+    for (file, line) in autostart_lines(&quickshell_dir()) {
+        let row = adw::ActionRow::builder()
+            .title(&line)
+            .subtitle(file)
+            .build();
+        row.add_css_class("monospace");
+        row.set_title_selectable(true);
+        let copy = gtk::Button::builder()
+            .icon_name("edit-copy-symbolic")
+            .tooltip_text("Copy this line")
+            .valign(gtk::Align::Center)
+            .build();
+        copy.add_css_class("flat");
+        copy.connect_clicked(move |b| b.clipboard().set_text(&line));
+        row.add_suffix(&copy);
+        group.add(&row);
+    }
+    group
 }
 
 /// Restart the applied bar: Waybar with its own config; the Quickshell bar
@@ -1022,6 +1071,25 @@ fn module_group(changed: &Rc<dyn Fn()>, program: Program) -> adw::PreferencesGro
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn autostart_lines_quote_unusual_paths() {
+        let [conf, _] = autostart_lines(std::path::Path::new("/home/a b/q"));
+        assert_eq!(conf.1, "exec-once = quickshell -p '/home/a b/q'");
+    }
+    #[test]
+    fn autostart_lines_name_the_applied_config() {
+        let [conf, lua] = autostart_lines(std::path::Path::new(
+            "/home/u/.config/quickshell/hyprland-editor",
+        ));
+        assert_eq!(
+            conf.1,
+            "exec-once = quickshell -p /home/u/.config/quickshell/hyprland-editor"
+        );
+        assert_eq!(
+            lua.1,
+            "hl.on(\"hyprland.start\", function() hl.exec_cmd(\"quickshell -p /home/u/.config/quickshell/hyprland-editor\") end)"
+        );
+    }
     #[test]
     fn apply_writes_both_files_and_undo_restores_them() {
         let dir = std::env::temp_dir().join(format!("hye-bar-{}", std::process::id()));

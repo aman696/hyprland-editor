@@ -10,7 +10,10 @@ use super::theme::{hex, Tokens};
 use super::waybar::{Bar, ZONES};
 
 /// Modules the Quickshell bar can show, by Waybar module name.
-pub(crate) const SUPPORTED: [&str; 7] = [
+pub(crate) const SUPPORTED: [&str; 10] = [
+    "cpu",
+    "memory",
+    "temperature",
     "hyprland/workspaces",
     "hyprland/window",
     "clock",
@@ -187,6 +190,24 @@ fn module(name: &str, look: &Look, bar: &Bar) -> Option<(String, Option<&'static
             }}"
         ),
         "hyprland/window" => return None,
+        "cpu" => format!("Text {{ {text}; text: \"CPU \" + Math.round(cpuState.usage * 100) + \"%\" }}"),
+        "memory" => format!(
+            "Text {{
+                {text}
+                text: {{
+                    let total = 0, avail = 0;
+                    for (const line of procMem.text().split(\"\\n\")) {{
+                        const p = line.split(/\\s+/);
+                        if (p[0] === \"MemTotal:\") total = Number(p[1]);
+                        else if (p[0] === \"MemAvailable:\") avail = Number(p[1]);
+                    }}
+                    return total ? \"RAM \" + Math.round((1 - avail / total) * 100) + \"%\" : \"\";
+                }}
+            }}"
+        ),
+        "temperature" => format!(
+            "Text {{ {text}; text: thermal.text() ? Math.round(Number(thermal.text()) / 1000) + \"°C\" : \"\" }}"
+        ),
         "clock" => {
             let format = bar
                 .option("clock", "format")
@@ -299,6 +320,10 @@ pub(crate) fn shell_qml(bar: &Bar, t: &Tokens, design: &str, title: &str) -> Str
     if uses("network") {
         imports.push("Quickshell.Networking");
     }
+    let reads = ["cpu", "memory", "temperature"].iter().any(|m| uses(m));
+    if reads {
+        imports.push("Quickshell.Io");
+    }
     if uses("tray") {
         imports.push("Quickshell.Services.SystemTray");
         imports.push("Quickshell.Widgets");
@@ -326,6 +351,49 @@ pub(crate) fn shell_qml(bar: &Bar, t: &Tokens, design: &str, title: &str) -> Str
     }
     if uses("pulseaudio") {
         out.push_str("    PwObjectTracker { objects: [Pipewire.defaultAudioSink] }\n");
+    }
+    if reads {
+        // System readings from /proc and /sys every 5 s: file reads, no processes.
+        let mut reload = Vec::new();
+        if uses("cpu") {
+            out.push_str(
+                "    QtObject { id: cpuState; property real usage: 0; property real idle: 0; property real total: 0 }\n\
+                 FileView {\n\
+                 id: procStat\n\
+                 path: \"/proc/stat\"\n\
+                 onLoaded: {\n\
+                 const f = text().split(\"\\n\")[0].trim().split(/\\s+/).slice(1).map(Number);\n\
+                 const idle = f[3] + (f[4] || 0);\n\
+                 const total = f.reduce((a, b) => a + b, 0);\n\
+                 if (cpuState.total > 0 && total > cpuState.total)\n\
+                 cpuState.usage = 1 - (idle - cpuState.idle) / (total - cpuState.total);\n\
+                 cpuState.idle = idle;\n\
+                 cpuState.total = total;\n\
+                 }\n\
+                 }\n",
+            );
+            reload.push("procStat.reload()");
+        }
+        if uses("memory") {
+            out.push_str("    FileView { id: procMem; path: \"/proc/meminfo\" }\n");
+            reload.push("procMem.reload()");
+        }
+        if uses("temperature") {
+            let zone = bar
+                .0
+                .get("temperature")
+                .and_then(|t| t.get("thermal-zone"))
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0);
+            out.push_str(&format!(
+                "    FileView {{ id: thermal; path: \"/sys/class/thermal/thermal_zone{zone}/temp\" }}\n"
+            ));
+            reload.push("thermal.reload()");
+        }
+        out.push_str(&format!(
+            "    Timer {{ interval: 5000; running: true; repeat: true; onTriggered: {{ {} }} }}\n",
+            reload.join("; ")
+        ));
     }
     let anchors = match (position.as_str(), island) {
         (_, true) => "anchors.top: true",
@@ -524,11 +592,18 @@ mod tests {
         let mut bar = Bar::default();
         bar.set_zone("modules-left", vec!["clock".into()]);
         bar.set_zone("modules-center", vec![]);
-        bar.set_zone("modules-right", vec!["cpu".into()]);
+        bar.set_zone("modules-right", vec!["backlight".into()]);
         let qml = shell_qml(&bar, &Tokens::default(), "full", "x");
-        assert!(!qml.contains("Pipewire") && !qml.contains("UPower"));
+        assert!(!qml.contains("Pipewire") && !qml.contains("UPower") && !qml.contains("Timer"));
         assert!(qml.contains("precision: SystemClock.Minutes"));
-        assert_eq!(unsupported(&bar), vec!["cpu".to_owned()]);
+        assert_eq!(unsupported(&bar), vec!["backlight".to_owned()]);
+        bar.set_zone(
+            "modules-right",
+            vec!["cpu".into(), "memory".into(), "temperature".into()],
+        );
+        let qml = shell_qml(&bar, &Tokens::default(), "full", "x");
+        assert!(qml.contains("import Quickshell.Io") && qml.contains("interval: 5000"));
+        assert!(qml.contains("procStat.reload(); procMem.reload(); thermal.reload()"));
         bar.set_option("clock", "format", "{:%H:%M:%S}");
         let qml = shell_qml(&bar, &Tokens::default(), "full", "x");
         assert!(qml.contains("SystemClock.Seconds"));
@@ -560,6 +635,9 @@ fn dump_samples_for_qmllint() {
     };
     for design in ["full", "pills", "island", "vertical"] {
         let mut bar = Bar::default();
+        bar.place("cpu", "modules-right", 0);
+        bar.place("memory", "modules-right", 0);
+        bar.place("temperature", "modules-right", 0);
         if design == "vertical" {
             bar.set("position", serde_json::json!("left"));
         }
