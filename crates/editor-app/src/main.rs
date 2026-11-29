@@ -802,112 +802,155 @@ fn notice(window: &impl IsA<gtk::Window>, title: &str, body: &str) {
 }
 
 /// Redraw the Overview page from the current state.
-/// Sidebar section names in order, with the group heading shown above the first
-/// of each group.
-fn sections() -> Vec<(
+/// The two section groups, each with its sections in order: (group, title, sections).
+type SectionGroup = (
     &'static str,
     &'static str,
-    &'static str,
-    Option<&'static str>,
-)> {
-    let mut out = vec![("overview", "Overview", "go-home-symbolic", Some("Hyprland"))];
-    out.extend(pages::PAGES.iter().map(|(n, t, i, _)| (*n, *t, *i, None)));
-    out.extend(
-        desktop::SECTIONS
-            .iter()
-            .enumerate()
-            .map(|(k, s)| (s.name, s.title, s.icon, (k == 0).then_some("Desktop"))),
-    );
-    out
+    Vec<(&'static str, &'static str)>,
+);
+fn section_groups() -> [SectionGroup; 2] {
+    let mut hyprland = vec![("overview", "Overview")];
+    hyprland.extend(pages::PAGES.iter().map(|(n, t, _, _)| (*n, *t)));
+    let desktop = desktop::SECTIONS
+        .iter()
+        .map(|s| (s.name, s.title))
+        .collect();
+    [
+        ("hyprland", "Hyprland", hyprland),
+        ("desktop", "Desktop", desktop),
+    ]
 }
 
-/// The section sidebar beside `outer` (the pages, or All Settings), switching
-/// `stack`. Returns the list, the split view and the header's sidebar toggle.
+/// Section navigation: a Hyprland | Desktop switch, and a row of section
+/// chips for the chosen group under the header.
+struct Nav {
+    segments: Vec<(&'static str, gtk::ToggleButton)>,
+    chips: Vec<(&'static str, &'static str, gtk::ToggleButton)>,
+    chip_stack: gtk::Stack,
+    /// The section last shown in each group, reopened by the group switch.
+    last: RefCell<BTreeMap<&'static str, &'static str>>,
+    syncing: std::cell::Cell<bool>,
+}
+
 fn navigation(
     stack: &adw::ViewStack,
-    outer: &gtk::Stack,
     all_toggle: &gtk::ToggleButton,
-) -> (gtk::ListBox, adw::OverlaySplitView, gtk::ToggleButton) {
-    let nav = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::Single)
+) -> (std::rc::Rc<Nav>, gtk::Box) {
+    let switch = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+    switch.add_css_class("segmented");
+    switch.set_widget_name("group-switch");
+    let chip_stack = gtk::Stack::builder()
+        .transition_type(gtk::StackTransitionType::Crossfade)
+        .transition_duration(120)
         .build();
-    nav.add_css_class("navigation-sidebar");
-    nav.set_widget_name("section-sidebar");
-    let headings: BTreeMap<&'static str, &'static str> = sections()
-        .into_iter()
-        .filter_map(|(name, _, _, heading)| Some((name, heading?)))
-        .collect();
-    for (name, title, icon, _) in sections() {
-        let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        line.append(&gtk::Image::from_icon_name(icon));
-        line.append(&gtk::Label::builder().label(title).xalign(0.).build());
-        let row = gtk::ListBoxRow::builder().child(&line).build();
-        row.set_widget_name(name);
-        nav.append(&row);
+    let mut segments = Vec::new();
+    let mut chips = Vec::new();
+    let mut last = BTreeMap::new();
+    let mut lead: Option<gtk::ToggleButton> = None;
+    for (group, title, sections) in section_groups() {
+        let segment = gtk::ToggleButton::with_label(title);
+        segment.set_widget_name(&format!("group-{group}"));
+        segment.set_group(lead.as_ref());
+        lead.get_or_insert_with(|| segment.clone());
+        switch.append(&segment);
+        segments.push((group, segment));
+        let flow = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let mut first: Option<gtk::ToggleButton> = None;
+        for (name, label) in &sections {
+            let chip = gtk::ToggleButton::with_label(label);
+            chip.add_css_class("chip");
+            chip.set_widget_name(name);
+            chip.set_group(first.as_ref());
+            first.get_or_insert_with(|| chip.clone());
+            flow.append(&chip);
+            chips.push((*name, group, chip));
+        }
+        last.insert(group, sections[0].0);
+        // One line of chips; scrolls sideways when the window is narrow.
+        let line = gtk::ScrolledWindow::builder()
+            .child(&flow)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .hscrollbar_policy(gtk::PolicyType::External)
+            .build();
+        chip_stack.add_named(&line, Some(group));
     }
-    nav.set_header_func(move |row, _| {
-        let heading = headings.get(row.widget_name().as_str()).map(|h| {
-            let label = gtk::Label::builder()
-                .label(*h)
-                .xalign(0.)
-                .margin_start(12)
-                .margin_top(if row.index() == 0 { 6 } else { 18 })
-                .margin_bottom(6)
-                .build();
-            label.add_css_class("heading");
-            label.add_css_class("dim-label");
-            label
-        });
-        row.set_header(heading.as_ref());
+    // One row: the group switch, then that group's chips.
+    let bar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    bar.add_css_class("chip-bar");
+    bar.set_widget_name("section-chips");
+    switch.set_valign(gtk::Align::Center);
+    bar.append(&switch);
+    chip_stack.set_hexpand(true);
+    chip_stack.set_valign(gtk::Align::Center);
+    bar.append(&chip_stack);
+    let nav = std::rc::Rc::new(Nav {
+        segments,
+        chips,
+        chip_stack,
+        last: RefCell::new(last),
+        syncing: std::cell::Cell::new(false),
     });
-    let sidebar = gtk::ScrolledWindow::builder()
-        .child(&nav)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vexpand(true)
-        .build();
-    let split = adw::OverlaySplitView::builder()
-        .sidebar(&sidebar)
-        .content(outer)
-        .min_sidebar_width(200.)
-        .max_sidebar_width(260.)
-        .build();
-    let toggle = gtk::ToggleButton::builder()
-        .icon_name("sidebar-show-symbolic")
-        .tooltip_text("Show or hide the sections")
-        .build();
-    split
-        .bind_property("show-sidebar", &toggle, "active")
-        .bidirectional()
-        .sync_create()
-        .build();
-    {
-        let (stack, split, all) = (stack.downgrade(), split.downgrade(), all_toggle.downgrade());
-        nav.connect_row_activated(move |_, row| {
+    for (name, _, chip) in &nav.chips {
+        let (stack, all, nav, name) = (
+            stack.downgrade(),
+            all_toggle.downgrade(),
+            std::rc::Rc::downgrade(&nav),
+            *name,
+        );
+        chip.connect_clicked(move |chip| {
+            if nav.upgrade().is_some_and(|n| n.syncing.get()) {
+                return;
+            }
+            chip.set_active(true);
             if let Some(all) = all.upgrade() {
                 all.set_active(false);
             }
             if let Some(stack) = stack.upgrade() {
-                stack.set_visible_child_name(&row.widget_name());
+                stack.set_visible_child_name(name);
             }
-            if let Some(split) = split.upgrade().filter(|s| s.is_collapsed()) {
-                split.set_show_sidebar(false);
+        });
+    }
+    for (group, segment) in &nav.segments {
+        let (stack, all, weak, group) = (
+            stack.downgrade(),
+            all_toggle.downgrade(),
+            std::rc::Rc::downgrade(&nav),
+            *group,
+        );
+        segment.connect_clicked(move |segment| {
+            let Some(nav) = weak.upgrade() else { return };
+            if nav.syncing.get() {
+                return;
+            }
+            segment.set_active(true);
+            if let Some(all) = all.upgrade() {
+                all.set_active(false);
+            }
+            let target = nav.last.borrow().get(group).copied();
+            if let (Some(stack), Some(target)) = (stack.upgrade(), target) {
+                stack.set_visible_child_name(target);
             }
         });
     }
     select_section(&nav, "overview");
-    (nav, split, toggle)
+    (nav, bar)
 }
 
-fn select_section(nav: &gtk::ListBox, name: &str) {
-    let mut child = nav.first_child();
-    while let Some(widget) = child {
-        if let Some(row) = widget.downcast_ref::<gtk::ListBoxRow>() {
-            if row.widget_name() == name && !row.is_selected() {
-                nav.select_row(Some(row));
-            }
+/// Show `name` as the current section: its group's switch and chip.
+fn select_section(nav: &Nav, name: &str) {
+    let Some((section, group, chip)) = nav.chips.iter().find(|c| c.0 == name) else {
+        return;
+    };
+    nav.syncing.set(true);
+    nav.last.borrow_mut().insert(group, section);
+    for (g, segment) in &nav.segments {
+        if g == group {
+            segment.set_active(true);
         }
-        child = widget.next_sibling();
     }
+    chip.set_active(true);
+    nav.chip_stack.set_visible_child_name(group);
+    nav.syncing.set(false);
 }
 
 fn refresh_home(state: &Shared) {
@@ -1351,42 +1394,61 @@ fn refill(
         model.splice(0, model.n_items(), &labels);
     }
 }
-/// Sidebar navigation reaches the desktop sections; the Bar designer reads a
+/// Header navigation (group switch and chips) reaches every section; the Bar designer reads a
 /// Waybar config, moves modules between zones and keeps keys it doesn't edit.
 #[cfg(test)]
 fn test_desktop(window: &adw::ApplicationWindow) {
     let widgets = test_support::descendants(window.upcast_ref());
-    let nav = widgets
-        .iter()
-        .find(|w| w.widget_name() == "section-sidebar")
-        .and_then(|w| w.clone().downcast::<gtk::ListBox>().ok())
-        .expect("section sidebar");
     let stack = widgets
         .iter()
         .find_map(|w| w.clone().downcast::<adw::ViewStack>().ok())
         .unwrap();
-    let mut rows = Vec::new();
-    let mut child = nav.first_child();
-    while let Some(w) = child {
-        child = w.next_sibling();
-        rows.extend(w.downcast::<gtk::ListBoxRow>().ok());
-    }
-    let names: Vec<String> = rows.iter().map(|r| r.widget_name().to_string()).collect();
+    let chips: Vec<gtk::ToggleButton> = widgets
+        .iter()
+        .filter(|w| w.has_css_class("chip"))
+        .filter_map(|w| w.clone().downcast::<gtk::ToggleButton>().ok())
+        .collect();
+    let names: Vec<String> = chips.iter().map(|c| c.widget_name().to_string()).collect();
     assert_eq!(names.first().map(String::as_str), Some("overview"));
     for section in &desktop::SECTIONS {
         assert!(
             names.iter().any(|n| n == section.name),
-            "{} in sidebar",
+            "{} chip",
             section.name
         );
     }
-    let launcher = rows.iter().find(|r| r.widget_name() == "launcher").unwrap();
-    launcher.emit_activate();
+    let segment = |group: &str| {
+        widgets
+            .iter()
+            .find(|w| w.widget_name() == format!("group-{group}").as_str())
+            .and_then(|w| w.clone().downcast::<gtk::ToggleButton>().ok())
+            .unwrap()
+    };
+    // The Desktop switch opens its first section; a chip opens its own.
+    segment("desktop").emit_clicked();
+    assert_eq!(stack.visible_child_name().as_deref(), Some("bar"));
+    let chip = |name: &str| {
+        chips
+            .iter()
+            .find(|c| c.widget_name() == name)
+            .unwrap()
+            .clone()
+    };
+    chip("launcher").emit_clicked();
     assert_eq!(stack.visible_child_name().as_deref(), Some("launcher"));
     let page = test_support::descendants(stack.visible_child().unwrap().upcast_ref());
     assert!(page.iter().any(|w| w.widget_name() == "tool-fuzzel"));
+    // Back to Hyprland, then Desktop again remembers Launcher.
+    segment("hyprland").emit_clicked();
+    assert_eq!(stack.visible_child_name().as_deref(), Some("overview"));
+    segment("desktop").emit_clicked();
+    assert_eq!(stack.visible_child_name().as_deref(), Some("launcher"));
+    stack.set_visible_child_name("layout");
+    assert!(
+        chip("layout").is_active() && segment("hyprland").is_active(),
+        "the chips follow the stack"
+    );
     stack.set_visible_child_name("overview");
-    assert!(rows[0].is_selected(), "the sidebar follows the stack");
 
     let dir = test_support::TempDir::new("bar");
     std::fs::create_dir_all(dir.path().join("waybar")).unwrap();
@@ -1399,6 +1461,8 @@ fn test_desktop(window: &adw::ApplicationWindow) {
     let previous = std::env::var_os("XDG_CONFIG_HOME");
     // SAFETY: the GUI test runs on one thread and restores the variable below.
     unsafe { std::env::set_var("XDG_CONFIG_HOME", dir.path()) };
+    // Opening the Desktop group above already read the real Waybar files.
+    desktop::forget_bar();
     let host = gtk::Box::new(gtk::Orientation::Vertical, 0);
     desktop::show(&host, desktop::section("bar").unwrap());
     match previous {
@@ -2073,32 +2137,27 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
             built.borrow_mut().insert(key, state.borrow().generation);
         });
     }
-    // Sections in a sidebar, grouped Hyprland / Desktop; it overlays the
-    // content with a toggle when the window is narrow.
-    let (nav, nav_split, sidebar_toggle) = navigation(&stack, &outer, &all_toggle);
-    let title = adw::WindowTitle::new("Overview", "");
+    // Sections: under the header, a Hyprland | Desktop switch and the chosen
+    // group's sections as chips.
+    let (nav, chip_bar) = navigation(&stack, &all_toggle);
     {
-        let (title, nav) = (title.downgrade(), nav.downgrade());
+        let nav = nav.clone();
         stack.connect_visible_child_name_notify(move |stack| {
-            let Some(name) = stack.visible_child_name() else {
-                return;
-            };
-            if let Some(title) = title.upgrade() {
-                let page = stack.visible_child().map(|c| stack.page(&c));
-                title.set_title(&page.and_then(|p| p.title()).unwrap_or_default());
-            }
-            if let Some(nav) = nav.upgrade() {
+            if let Some(name) = stack.visible_child_name() {
                 select_section(&nav, &name);
             }
         });
     }
-    let top = adw::HeaderBar::builder().title_widget(&title).build();
-    top.pack_start(&sidebar_toggle);
+    let window_title = adw::WindowTitle::new("Hyprland Editor", "");
+    let top = adw::HeaderBar::builder()
+        .title_widget(&window_title)
+        .build();
     top.pack_start(&open);
     top.pack_start(&all_toggle);
     let root = adw::ToolbarView::new();
     root.add_top_bar(&top);
-    root.set_content(Some(&nav_split));
+    root.add_top_bar(&chip_bar);
+    root.set_content(Some(&outer));
     root.add_bottom_bar(&status);
     let menu = presentation::menu_model();
     let menu_button = presentation::menu_button(&menu);
@@ -2108,7 +2167,7 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     breakpoint.add_setters(&[(&split, "collapsed", true)]);
     breakpoint.add_setters(&[(&header, "visible", true)]);
     breakpoint.add_setters(&[(&review_label, "visible", false)]);
-    breakpoint.add_setters(&[(&nav_split, "collapsed", true)]);
+    breakpoint.add_setters(&[(&window_title, "visible", false)]);
     window.add_breakpoint(breakpoint.clone());
     window.set_size_request(360, 480);
     let toasts = adw::ToastOverlay::new();
@@ -2134,6 +2193,26 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     apply.add_css_class("suggested-action");
     top.pack_end(&apply);
     top.pack_end(&live);
+    breakpoint.add_setters(&[(&live, "visible", false)]);
+    // Live and Apply act on the Hyprland draft: hidden on Desktop sections,
+    // which have their own Try and Apply.
+    {
+        let (live, apply) = (live.downgrade(), apply.downgrade());
+        stack.connect_visible_child_name_notify(move |stack| {
+            let hyprland = stack
+                .visible_child_name()
+                .is_none_or(|n| desktop::section(&n).is_none());
+            for button in [
+                live.upgrade().map(|b| b.upcast::<gtk::Widget>()),
+                apply.upgrade().map(|b| b.upcast()),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                button.set_visible(hyprland);
+            }
+        });
+    }
     {
         let (t, tl) = (toasts.clone(), try_live.downgrade());
         live.connect_toggled(move |live| {

@@ -1,11 +1,71 @@
-//! Visual style: stock libadwaita (system accent, standard boxed lists and
-//! header bars), plus the home page and a few layout helpers.
+//! Visual style: the app's own dark theme over native GTK widgets, plus the
+//! home page and a few layout helpers.
 use adw::prelude::*;
 
 const CSS: &str = r#"
-/* Stock Adwaita look; only layout helpers and the studio stage are styled. */
+/* The app's own dark theme: libadwaita's named colours redefined, plus cards,
+   chips and a stronger type hierarchy. Widgets underneath stay native GTK. */
+@define-color accent_color #7aa2f7;
+@define-color accent_bg_color #5a7fd6;
+@define-color accent_fg_color #ffffff;
+@define-color window_bg_color #14141b;
+@define-color window_fg_color #e2e4ef;
+@define-color view_bg_color #1a1a23;
+@define-color view_fg_color #e2e4ef;
+@define-color headerbar_bg_color #101016;
+@define-color headerbar_fg_color #e2e4ef;
+@define-color headerbar_border_color #262633;
+@define-color headerbar_shade_color rgba(0, 0, 0, 0.4);
+@define-color card_bg_color #1f1f2b;
+@define-color card_fg_color #e2e4ef;
+@define-color card_shade_color rgba(0, 0, 0, 0.45);
+@define-color popover_bg_color #22222f;
+@define-color popover_fg_color #e2e4ef;
+@define-color dialog_bg_color #1a1a23;
+@define-color dialog_fg_color #e2e4ef;
+@define-color sidebar_bg_color #101016;
+@define-color success_color #9ece6a;
+@define-color warning_color #e0af68;
+@define-color error_color #f7768e;
+@define-color destructive_bg_color #c0465a;
+
+window, .background { background-color: @window_bg_color; }
+headerbar { box-shadow: inset 0 -1px @headerbar_border_color; }
+
+/* Cards: rounded, lifted surfaces for every boxed list. */
+.boxed-list, list.boxed-list, .card {
+  background-color: @card_bg_color;
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 6px 18px rgba(0, 0, 0, 0.25);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+}
+preferencesgroup > box > box.header .title,
+preferencesgroup .header > .title { font-size: 1.15em; font-weight: 700; }
+preferencesgroup .header > .description { opacity: 0.65; }
+preferencespage > scrolledwindow > viewport > clamp > box { margin-top: 12px; }
+button.suggested-action { border-radius: 8px; font-weight: 700; }
+
+/* Group switch (Hyprland | Desktop). */
+.segmented { background-color: rgba(255, 255, 255, 0.06); border-radius: 10px; padding: 3px; }
+.segmented > button {
+  border-radius: 8px; padding: 4px 18px; font-weight: 700;
+  background: none; box-shadow: none; color: alpha(@window_fg_color, 0.7);
+}
+.segmented > button:checked { background-color: @accent_bg_color; color: @accent_fg_color; }
+
+/* Section chips under the header. */
+.chip-bar { background-color: @headerbar_bg_color; padding: 6px 16px 8px 16px;
+  box-shadow: inset 0 -1px @headerbar_border_color; }
+button.chip {
+  border-radius: 999px; padding: 4px 14px; min-height: 0;
+  background-color: rgba(255, 255, 255, 0.06); box-shadow: none;
+  color: alpha(@window_fg_color, 0.8); font-weight: 600;
+}
+button.chip:hover { background-color: rgba(255, 255, 255, 0.11); }
+button.chip:checked { background-color: alpha(@accent_color, 0.22); color: @accent_color; }
+
 .numeric, .duration { font-feature-settings: "tnum"; }
-.page-title { font-size: 1.6em; font-weight: 800; }
+.page-title { font-size: 1.8em; font-weight: 800; }
 .page-lede { opacity: 0.7; }
 .modified-dot {
   min-width: 7px; min-height: 7px; border-radius: 7px;
@@ -13,7 +73,7 @@ const CSS: &str = r#"
   margin: 0 6px;
 }
 .group-heading { font-weight: 700; font-size: 0.86em; opacity: 0.7; margin: 14px 14px 4px 14px; }
-.stage-pane { background-color: #101216; border-radius: 12px; }
+.stage-pane { background-color: #0d0d12; border-radius: 12px; }
 .transport { padding: 6px 14px 12px 14px; }
 .inspector { padding: 18px; }
 .speed-row { padding: 12px 12px 10px 12px; }
@@ -22,7 +82,7 @@ const CSS: &str = r#"
 "#;
 
 pub fn install() {
-    adw::StyleManager::default().set_color_scheme(adw::ColorScheme::PreferDark);
+    adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
     let provider = gtk::CssProvider::new();
     provider.load_from_string(CSS);
     if let Some(display) = gtk::gdk::Display::default() {

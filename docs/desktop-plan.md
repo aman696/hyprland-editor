@@ -4,7 +4,7 @@ Owner request (2026-11-29 ~13:00 UTC): Hyprland itself is only the compositor; t
 
 ## Navigation
 
-The header ViewSwitcher can't hold 11+ entries. Replace it with a GNOME Settings–style sidebar of sections (a `navigation-sidebar` ListBox in an `adw::OverlaySplitView`, collapsing to an overlay with a toggle button when narrow), grouped:
+The header ViewSwitcher can't hold 11+ entries. Replaced by a Hyprland | Desktop switch with section chips under the header (a sidebar was tried and rejected by the owner), grouped:
 
 - **Hyprland:** Overview · Appearance · Animations · Layout · Input
 - **Desktop:** Bar · Launcher · Notifications · Wallpaper · Lock & Idle · Power Menu
@@ -23,7 +23,7 @@ Shared code: `desktop/tools.rs` (detection, install hints), `desktop/run.rs` (Tr
 
 ## Status
 
-- Phase 0 done: sidebar (`main::navigation`, `select_section`; `adw::OverlaySplitView`, collapses below 1150sp with a header toggle), `desktop.rs` (`SECTIONS`, `tools_group`, `show`), `desktop/tools.rs` (PATH detection, `/etc/os-release` → install command), `desktop/run.rs` (trials in `$XDG_RUNTIME_DIR/hyprland-editor/<tool>/`, pause/restore the user's instance by `/proc/*/comm` incl. Nix `.x-wrapped`, `stop_all` on window destroy, `restart`, `write_config` with backup; lockscreen saves through it).
+- Phase 0 done. Navigation (owner 2026-11-29 ~13:20 UTC: the sidebar looked hideous; follow general UI rules, not GNOME's): a row under the header with a Hyprland | Desktop switch and that group's sections as chips (`main::navigation`, `select_section`, `Nav` remembers each group's last section). Own dark theme in `theme.rs` (redefined libadwaita colours, cards with shadows, chip and switch styles; GTK4 toggle buttons are `button` CSS nodes). Header Live/Apply are hidden on Desktop sections and Live/title when narrow. `desktop.rs` (`SECTIONS`, `tools_group`, `show`), `desktop/tools.rs` (PATH detection, `/etc/os-release` → install command), `desktop/run.rs` (trials in `$XDG_RUNTIME_DIR/hyprland-editor/<tool>/`, pause/restore the user's instance by `/proc/*/comm` incl. Nix `.x-wrapped`, `stop_all` on window destroy, `restart`, `write_config` with backup; lockscreen saves through it).
 - Phase 1 done (first cut): `desktop/waybar.rs` (JSONC reader keeping unknown keys, `Style` → `style.css` with its values in a first-line marker, cairo preview) and `desktop/bar_page.rs` (Programs, Preview, Try toggle that follows edits via SIGUSR2, Apply writing config + style.css with backups, Undo toast, reload; Bar, Look, Left/Centre/Right module rows with arrows/remove/Add Module, Module Options formats). Not done: drag and drop between zones, `exec-once = waybar` autostart in the Hyprland draft, custom modules (phase 6), multiple bars (only the first bar of an array is edited; the others are written back unchanged).
 - Next: phase 2 (wallpaper, hypridle).
 
