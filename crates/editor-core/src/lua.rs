@@ -380,6 +380,23 @@ fn evaluate_with(
                 _ => return None,
             }
         }
+        // `string.format` with `%s`, `%d`/`%i`, `%x`/`%X` and `%%`, optional `-`/`0`
+        // flags and a width. Precision, floats and other conversions stay
+        // unresolved; `string` must not be a local.
+        "function_call"
+            if node
+                .child_by_field_name("name")
+                .is_some_and(|n| text(n, source) == "string.format")
+                && !env.contains_key("string") =>
+        {
+            let args = named(node.child_by_field_name("arguments")?);
+            let (first, rest) = args.split_first()?;
+            let Expr::Text(pattern) = eval(*first)? else {
+                return None;
+            };
+            let values = rest.iter().map(|a| eval(*a)).collect::<Option<Vec<_>>>()?;
+            Expr::Text(format_lua(&pattern, &values)?)
+        }
         "table_constructor" => {
             let fields = named(node);
             if fields.len() > 512 {
@@ -424,6 +441,71 @@ fn evaluate_with(
         _ => Some(result),
     }
 }
+/// The subset of Lua 5.4's `string.format` that static configs use. `None`
+/// for anything else, including a missing argument (a Lua error).
+fn format_lua(pattern: &str, values: &[Expr]) -> Option<String> {
+    let mut out = String::new();
+    let mut values = values.iter();
+    let mut chars = pattern.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        if chars.next_if_eq(&'%').is_some() {
+            out.push('%');
+            continue;
+        }
+        let (mut left, mut zero) = (false, false);
+        while let Some(flag) = chars.next_if(|c| *c == '-' || *c == '0') {
+            if flag == '-' {
+                left = true;
+            } else {
+                zero = true;
+            }
+        }
+        let mut width = 0;
+        for _ in 0..2 {
+            if let Some(d) = chars.next_if(char::is_ascii_digit) {
+                width = width * 10 + d.to_digit(10)? as usize;
+            }
+        }
+        let value = values.next()?;
+        let (body, numeric) = match chars.next()? {
+            's' if !zero => (
+                match value {
+                    Expr::Text(t) => t.clone(),
+                    Expr::Int(i) => i.to_string(),
+                    Expr::Bool(b) => b.to_string(),
+                    Expr::Nil => "nil".into(),
+                    _ => return None,
+                },
+                false,
+            ),
+            'd' | 'i' => (integer(value)?.to_string(), true),
+            'x' => (format!("{:x}", integer(value)?), true),
+            'X' => (format!("{:X}", integer(value)?), true),
+            _ => return None,
+        };
+        let pad = width.saturating_sub(body.chars().count());
+        if left {
+            out.push_str(&body);
+            out.extend(std::iter::repeat_n(' ', pad));
+        } else if zero && numeric {
+            let (sign, digits) = body.split_at(usize::from(body.starts_with('-')));
+            out.push_str(sign);
+            out.extend(std::iter::repeat_n('0', pad));
+            out.push_str(digits);
+        } else {
+            out.extend(std::iter::repeat_n(' ', pad));
+            out.push_str(&body);
+        }
+        if out.len() > 16384 {
+            return None;
+        }
+    }
+    Some(out)
+}
 /// A number as f64 when that is exact, so mixed integer/float comparisons match Lua.
 fn exact(v: &Expr) -> Option<f64> {
     match v {
@@ -457,7 +539,7 @@ fn integer(v: &Expr) -> Option<i64> {
 }
 /// Names that, bound as a loop variable, helper or helper parameter, would hide
 /// the Hyprland API or the globals the projection reads.
-const SHADOWING: [&str; 5] = ["hl", "_ENV", "_G", "ipairs", "tostring"];
+const SHADOWING: [&str; 6] = ["hl", "_ENV", "_G", "ipairs", "tostring", "string"];
 /// Declarations without source spans, which loops and helpers may repeat.
 const REPEATABLE: [&str; 4] = [
     "hl.bind",
@@ -2778,5 +2860,55 @@ hl.config({general={gaps_out=8}})"#;
             r.draft.values["input:kb_options"],
             Value::String("a\nb!".into())
         );
+    }
+    #[test]
+    fn string_format_subset() {
+        let f = |p: &str, v: &[Expr]| format_lua(p, v);
+        assert_eq!(f("%d%%", &[Expr::Int(5)]).as_deref(), Some("5%"));
+        assert_eq!(
+            f(
+                "%03d|%-3d|%3s",
+                &[Expr::Int(-7), Expr::Int(2), Expr::Text("a".into())]
+            )
+            .as_deref(),
+            Some("-07|2  |  a")
+        );
+        assert_eq!(
+            f("%02x%X", &[Expr::Int(10), Expr::Float(255.)]).as_deref(),
+            Some("0aFF")
+        );
+        assert_eq!(
+            f("%s %s", &[Expr::Int(1), Expr::Nil]).as_deref(),
+            Some("1 nil")
+        );
+        for (p, v) in [
+            ("%d", vec![]),
+            ("%f", vec![Expr::Int(1)]),
+            ("%.2d", vec![Expr::Int(1)]),
+            ("%s", vec![Expr::Float(1.5)]),
+            ("%d", vec![Expr::Float(1.5)]),
+        ] {
+            assert_eq!(f(p, &v), None, "{p}");
+        }
+        let source = r#"local mod = "SUPER"
+for i = 1, 3 do
+    hl.bind(string.format("%s + %d", mod, i), hl.dsp.focus({ workspace = i }))
+end
+hl.workspace_rule({ workspace = string.format("%02d", 4), monitor = "DP-1" })"#;
+        let report = parse(source, BASELINE, &catalogue()).unwrap();
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert!(!report.opaque_effects);
+        assert_eq!(report.bindings.binds.len(), 3);
+        assert!(
+            format!("{:?}", report.workspace_rules).contains("\"04\""),
+            "{:?}",
+            report.workspace_rules
+        );
+        let local = "local string = { format = function() return 'x' end }\nhl.bind(string.format('SUPER + %s', 'A'), hl.dsp.window.close())";
+        assert!(parse(local, BASELINE, &catalogue())
+            .unwrap()
+            .bindings
+            .binds
+            .is_empty());
     }
 }

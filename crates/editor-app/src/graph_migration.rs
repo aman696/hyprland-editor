@@ -149,7 +149,10 @@ const SESSION_VARIABLES_FROM: &str =
     "9495f8d73aad3638e071b0fbd3b13f89a98f920fb10efb4ab7226b9b6c0886de";
 const SESSION_VARIABLES_MODEL: &str =
     include_str!("../../../data/migrations/graph-model-before-session-variables.json");
-const TO: &str = "5cf02717d27d7eeb0a9644ca12754dc87b25922b2d96e2ffb857dc327f4c3fcf";
+const LUA_FORMAT_FROM: &str = "5cf02717d27d7eeb0a9644ca12754dc87b25922b2d96e2ffb857dc327f4c3fcf";
+const LUA_FORMAT_MODEL: &str =
+    include_str!("../../../data/migrations/graph-model-before-lua-format.json");
+const TO: &str = "256b09fac80de6e9ffe35a1e93188298b3342b144d68ec08d9724df3d91d512e";
 const OLD: &str = include_str!("../../../data/migrations/graph-model-before-projection.json");
 const FROM_PROJECTION: &str = "046fb098cb5c1f38d6922f37274cfcba56818ec35c68dbcd5d78fc1e5e4d7371";
 const PROJECTION: &str = include_str!("../../../data/migrations/graph-model-projection.json");
@@ -2172,9 +2175,9 @@ fn before_session_variables_transition(from: &str) -> Result<(), String> {
 }
 /// Native session entries take values from preceding `$name = value` lines,
 /// as native binds do.
-fn transition(from: &str) -> Result<(), String> {
+fn before_lua_format_transition(from: &str) -> Result<(), String> {
     if lua::source_hash(SESSION_VARIABLES_MODEL) != SESSION_VARIABLES_FROM
-        || lua::source_hash(CURRENT) != TO
+        || lua::source_hash(LUA_FORMAT_MODEL) != LUA_FORMAT_FROM
     {
         return Err("No reviewed session-variable transition is available".into());
     }
@@ -2183,7 +2186,8 @@ fn transition(from: &str) -> Result<(), String> {
     }
     let old: serde_json::Value =
         serde_json::from_str(SESSION_VARIABLES_MODEL).map_err(|e| e.to_string())?;
-    let new: serde_json::Value = serde_json::from_str(CURRENT).map_err(|e| e.to_string())?;
+    let new: serde_json::Value =
+        serde_json::from_str(LUA_FORMAT_MODEL).map_err(|e| e.to_string())?;
     let old = old["inputs"].as_object().ok_or("Invalid prior model")?;
     let new = new["inputs"].as_object().ok_or("Invalid current model")?;
     let changed: Vec<_> = old
@@ -2202,6 +2206,39 @@ fn transition(from: &str) -> Result<(), String> {
             ]
     {
         return Err("The session-variable model differs from its reviewed transition.".into());
+    }
+    Ok(())
+}
+/// Lua `string.format` with `%s`/`%d`/`%x` conversions; Lua source copies keep
+/// unchanged binds and rules that a replaced loop, branch or helper call also
+/// declares.
+fn transition(from: &str) -> Result<(), String> {
+    if lua::source_hash(LUA_FORMAT_MODEL) != LUA_FORMAT_FROM || lua::source_hash(CURRENT) != TO {
+        return Err("No reviewed Lua format transition is available".into());
+    }
+    if from != LUA_FORMAT_FROM {
+        before_lua_format_transition(from)?;
+    }
+    let old: serde_json::Value =
+        serde_json::from_str(LUA_FORMAT_MODEL).map_err(|e| e.to_string())?;
+    let new: serde_json::Value = serde_json::from_str(CURRENT).map_err(|e| e.to_string())?;
+    let old = old["inputs"].as_object().ok_or("Invalid prior model")?;
+    let new = new["inputs"].as_object().ok_or("Invalid current model")?;
+    let changed: Vec<_> = old
+        .keys()
+        .filter(|k| new.get(*k) != Some(&old[*k]))
+        .map(String::as_str)
+        .collect();
+    if old.len() != 126
+        || new.len() != 126
+        || new.keys().any(|k| !old.contains_key(k))
+        || changed
+            != [
+                "crates/editor-core/src/lua.rs",
+                "crates/editor-core/src/lua/workspace_copy.rs",
+            ]
+    {
+        return Err("The Lua format model differs from its reviewed transition.".into());
     }
     Ok(())
 }
@@ -2466,6 +2503,7 @@ mod tests {
         transition(NUMBER_COLORS_FROM).unwrap();
         transition(SHADOWING_FROM).unwrap();
         transition(SESSION_VARIABLES_FROM).unwrap();
+        transition(LUA_FORMAT_FROM).unwrap();
         assert!(transition(&"0".repeat(64)).is_err());
         assert_ne!(FROM, TO);
         assert_eq!(lua::source_hash(CURRENT), TO);

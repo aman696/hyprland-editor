@@ -334,16 +334,19 @@ pub fn prepare(workspace: &Workspace, catalogue: &[Setting]) -> Result<String, S
             // reparsing without it. The final reparse checks the result.
             let mut weights = vec![1; slots.len()];
             let total = rendered_statements(&old.canonical, old.names)?.len();
-            let declared = |source: &str| -> Option<usize> {
+            let declared = |source: &str, names: &[&str]| -> Option<usize> {
                 let report = parse(source, version, catalogue).ok()?;
                 let family = families(&report)
                     .ok()?
                     .into_iter()
-                    .find(|family| family.names == old.names)?;
-                rendered_statements(&family.canonical, old.names)
+                    .find(|family| family.names == names)?;
+                rendered_statements(&family.canonical, names)
                     .ok()
                     .map(|r| r.len())
             };
+            // Unchanged families a replaced loop, branch or helper call also
+            // declares are written out after it, in their own order.
+            let mut kept = vec![vec![]; slots.len()];
             if slots.len() < total {
                 for node in indirect_statements(tree.root_node(), &copy)? {
                     let mut without = copy.clone();
@@ -351,20 +354,46 @@ pub fn prepare(workspace: &Workspace, catalogue: &[Setting]) -> Result<String, S
                         node.byte_range(),
                         &super::replay::scalar_edit::layout::erase_tokens(node, &copy)?,
                     );
-                    let Some(produced) = declared(&without).and_then(|n| total.checked_sub(n))
+                    let Some(produced) =
+                        declared(&without, old.names).and_then(|n| total.checked_sub(n))
                     else {
                         continue;
                     };
-                    if produced > 0 {
-                        let at =
-                            slots.partition_point(|slot| slot.start_byte() < node.start_byte());
-                        slots.insert(at, node);
-                        weights.insert(at, produced);
+                    if produced == 0 {
+                        continue;
                     }
+                    let mut others = vec![];
+                    for (other, current) in before.iter().zip(&after) {
+                        if other.names == old.names || other.canonical != current.canonical {
+                            continue;
+                        }
+                        let all = rendered_statements(&other.canonical, other.names)?;
+                        let Some(count) = declared(&without, other.names)
+                            .and_then(|n| all.len().checked_sub(n))
+                            .filter(|count| *count > 0)
+                        else {
+                            continue;
+                        };
+                        // Top-level statements only: the source before one is a
+                        // complete chunk declaring everything that precedes it.
+                        if node.parent().is_none_or(|p| p.kind() != "chunk") {
+                            continue;
+                        }
+                        let Some(prior) = declared(&copy[..node.start_byte()], other.names) else {
+                            continue;
+                        };
+                        others.extend(all.get(prior..prior + count).into_iter().flatten().cloned());
+                    }
+                    let at = slots.partition_point(|slot| slot.start_byte() < node.start_byte());
+                    slots.insert(at, node);
+                    weights.insert(at, produced);
+                    kept.insert(at, others);
                 }
             }
             let mut statements = rendered.iter();
-            for (index, (slot, weight)) in slots.iter().zip(&weights).enumerate() {
+            for (index, ((slot, weight), others)) in
+                slots.iter().zip(&weights).zip(&kept).enumerate()
+            {
                 let trivia = super::replay::scalar_edit::layout::erase_tokens(*slot, &copy)?;
                 // A handle declaration keeps its `local name = ` prefix.
                 let prefix = handle_call(*slot, &copy, old.names)
@@ -378,6 +407,7 @@ pub fn prepare(workspace: &Workspace, catalogue: &[Setting]) -> Result<String, S
                 if index + 1 == slots.len() {
                     taken.extend(statements.by_ref().map(String::as_str));
                 }
+                taken.extend(others.iter().map(String::as_str));
                 let line_start = copy[..slot.start_byte()].rfind('\n').map_or(0, |i| i + 1);
                 let indent = &copy[line_start..slot.start_byte()];
                 let indent = if indent.trim().is_empty() { indent } else { "" };
@@ -642,13 +672,34 @@ mod loop_tests {
         let target = source.replace("border_size=2", "border_size=3");
         let copy = prepare(&workspace(source, &target, BASELINE), &catalogue()).unwrap();
         assert!(copy.contains("for i = 1, 3 do"));
-        // A loop that also declares another family cannot be replaced.
-        let mixed = source.replace(
-            "  local key",
-            "  hl.workspace_rule({ workspace = tostring(i) })\n  local key",
-        );
+        // A loop that also declares another family keeps those declarations,
+        // after the ones that precede it.
+        let mixed = source
+            .replace(
+                "  local key",
+                "  hl.workspace_rule({ workspace = tostring(i) })\n  local key",
+            )
+            .replace(
+                "-- workspace",
+                "hl.workspace_rule({ workspace = '9' })\n-- workspace",
+            );
         let target = mixed.replace("' + Q'", "' + W'");
-        assert!(prepare(&workspace(&mixed, &target, BASELINE), &catalogue()).is_err());
+        let copy = prepare(&workspace(&mixed, &target, BASELINE), &catalogue()).unwrap();
+        assert!(!copy.contains("for i"), "{copy}");
+        let reparsed = parse(&copy, BASELINE, &catalogue()).unwrap();
+        assert!(reparsed.diagnostics.is_empty(), "{copy}");
+        assert_eq!(reparsed.bindings.binds.len(), 4);
+        assert_eq!(
+            reparsed.workspace_rules,
+            parse(&mixed, BASELINE, &catalogue())
+                .unwrap()
+                .workspace_rules,
+            "{copy}"
+        );
+        // Nested in a `do` block, the other family's position is unknown.
+        let nested = format!("do\n{mixed}end\n");
+        let target = nested.replace("' + Q'", "' + W'");
+        assert!(prepare(&workspace(&nested, &target, BASELINE), &catalogue()).is_err());
         // Code after a slot on the same line is never commented out.
         let inline = "for i = 1, 2 do hl.bind('SUPER + ' .. i, hl.dsp.window.close()) --[[a]] -- b\nend hl.bind('SUPER + Q', hl.dsp.window.close())\n";
         let target = inline.replace("+ Q'", "+ W'");
