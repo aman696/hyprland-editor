@@ -8,6 +8,7 @@ mod compiler_check;
 #[allow(dead_code)] // Separate installed role; never selects a saved Lua 5.4 model.
 mod compiler_client;
 mod controls;
+mod desktop;
 mod detected_devices;
 mod detected_outputs;
 mod device_forms;
@@ -801,6 +802,114 @@ fn notice(window: &impl IsA<gtk::Window>, title: &str, body: &str) {
 }
 
 /// Redraw the Overview page from the current state.
+/// Sidebar section names in order, with the group heading shown above the first
+/// of each group.
+fn sections() -> Vec<(
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+)> {
+    let mut out = vec![("overview", "Overview", "go-home-symbolic", Some("Hyprland"))];
+    out.extend(pages::PAGES.iter().map(|(n, t, i, _)| (*n, *t, *i, None)));
+    out.extend(
+        desktop::SECTIONS
+            .iter()
+            .enumerate()
+            .map(|(k, s)| (s.name, s.title, s.icon, (k == 0).then_some("Desktop"))),
+    );
+    out
+}
+
+/// The section sidebar beside `outer` (the pages, or All Settings), switching
+/// `stack`. Returns the list, the split view and the header's sidebar toggle.
+fn navigation(
+    stack: &adw::ViewStack,
+    outer: &gtk::Stack,
+    all_toggle: &gtk::ToggleButton,
+) -> (gtk::ListBox, adw::OverlaySplitView, gtk::ToggleButton) {
+    let nav = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::Single)
+        .build();
+    nav.add_css_class("navigation-sidebar");
+    nav.set_widget_name("section-sidebar");
+    let headings: BTreeMap<&'static str, &'static str> = sections()
+        .into_iter()
+        .filter_map(|(name, _, _, heading)| Some((name, heading?)))
+        .collect();
+    for (name, title, icon, _) in sections() {
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        line.append(&gtk::Image::from_icon_name(icon));
+        line.append(&gtk::Label::builder().label(title).xalign(0.).build());
+        let row = gtk::ListBoxRow::builder().child(&line).build();
+        row.set_widget_name(name);
+        nav.append(&row);
+    }
+    nav.set_header_func(move |row, _| {
+        let heading = headings.get(row.widget_name().as_str()).map(|h| {
+            let label = gtk::Label::builder()
+                .label(*h)
+                .xalign(0.)
+                .margin_start(12)
+                .margin_top(if row.index() == 0 { 6 } else { 18 })
+                .margin_bottom(6)
+                .build();
+            label.add_css_class("heading");
+            label.add_css_class("dim-label");
+            label
+        });
+        row.set_header(heading.as_ref());
+    });
+    let sidebar = gtk::ScrolledWindow::builder()
+        .child(&nav)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .build();
+    let split = adw::OverlaySplitView::builder()
+        .sidebar(&sidebar)
+        .content(outer)
+        .min_sidebar_width(200.)
+        .max_sidebar_width(260.)
+        .build();
+    let toggle = gtk::ToggleButton::builder()
+        .icon_name("sidebar-show-symbolic")
+        .tooltip_text("Show or hide the sections")
+        .build();
+    split
+        .bind_property("show-sidebar", &toggle, "active")
+        .bidirectional()
+        .sync_create()
+        .build();
+    {
+        let (stack, split, all) = (stack.downgrade(), split.downgrade(), all_toggle.downgrade());
+        nav.connect_row_activated(move |_, row| {
+            if let Some(all) = all.upgrade() {
+                all.set_active(false);
+            }
+            if let Some(stack) = stack.upgrade() {
+                stack.set_visible_child_name(&row.widget_name());
+            }
+            if let Some(split) = split.upgrade().filter(|s| s.is_collapsed()) {
+                split.set_show_sidebar(false);
+            }
+        });
+    }
+    select_section(&nav, "overview");
+    (nav, split, toggle)
+}
+
+fn select_section(nav: &gtk::ListBox, name: &str) {
+    let mut child = nav.first_child();
+    while let Some(widget) = child {
+        if let Some(row) = widget.downcast_ref::<gtk::ListBoxRow>() {
+            if row.widget_name() == name && !row.is_selected() {
+                nav.select_row(Some(row));
+            }
+        }
+        child = widget.next_sibling();
+    }
+}
+
 fn refresh_home(state: &Shared) {
     let home = state.borrow().home.upgrade();
     if let Some(home) = home {
@@ -1241,6 +1350,92 @@ fn refill(
     {
         model.splice(0, model.n_items(), &labels);
     }
+}
+/// Sidebar navigation reaches the desktop sections; the Bar designer reads a
+/// Waybar config, moves modules between zones and keeps keys it doesn't edit.
+#[cfg(test)]
+fn test_desktop(window: &adw::ApplicationWindow) {
+    let widgets = test_support::descendants(window.upcast_ref());
+    let nav = widgets
+        .iter()
+        .find(|w| w.widget_name() == "section-sidebar")
+        .and_then(|w| w.clone().downcast::<gtk::ListBox>().ok())
+        .expect("section sidebar");
+    let stack = widgets
+        .iter()
+        .find_map(|w| w.clone().downcast::<adw::ViewStack>().ok())
+        .unwrap();
+    let mut rows = Vec::new();
+    let mut child = nav.first_child();
+    while let Some(w) = child {
+        child = w.next_sibling();
+        rows.extend(w.downcast::<gtk::ListBoxRow>().ok());
+    }
+    let names: Vec<String> = rows.iter().map(|r| r.widget_name().to_string()).collect();
+    assert_eq!(names.first().map(String::as_str), Some("overview"));
+    for section in &desktop::SECTIONS {
+        assert!(
+            names.iter().any(|n| n == section.name),
+            "{} in sidebar",
+            section.name
+        );
+    }
+    let launcher = rows.iter().find(|r| r.widget_name() == "launcher").unwrap();
+    launcher.emit_activate();
+    assert_eq!(stack.visible_child_name().as_deref(), Some("launcher"));
+    let page = test_support::descendants(stack.visible_child().unwrap().upcast_ref());
+    assert!(page.iter().any(|w| w.widget_name() == "tool-fuzzel"));
+    stack.set_visible_child_name("overview");
+    assert!(rows[0].is_selected(), "the sidebar follows the stack");
+
+    let dir = test_support::TempDir::new("bar");
+    std::fs::create_dir_all(dir.path().join("waybar")).unwrap();
+    let file = dir.path().join("waybar").join("config");
+    std::fs::write(
+        &file,
+        "// mine\n{ \"modules-center\": [\"clock\"], \"custom/x\": { \"exec\": \"date\" }, }\n",
+    )
+    .unwrap();
+    let previous = std::env::var_os("XDG_CONFIG_HOME");
+    // SAFETY: the GUI test runs on one thread and restores the variable below.
+    unsafe { std::env::set_var("XDG_CONFIG_HOME", dir.path()) };
+    let host = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    desktop::show(&host, desktop::section("bar").unwrap());
+    match previous {
+        // SAFETY: as above.
+        Some(v) => unsafe { std::env::set_var("XDG_CONFIG_HOME", v) },
+        None => unsafe { std::env::remove_var("XDG_CONFIG_HOME") },
+    }
+    let widgets = test_support::descendants(host.upcast_ref());
+    assert!(widgets.iter().any(|w| w.widget_name() == "bar-preview"));
+    let clock = widgets
+        .iter()
+        .filter_map(|w| w.clone().downcast::<adw::ActionRow>().ok())
+        .find(|r| r.title() == "Clock")
+        .expect("clock row");
+    let later = test_support::descendants(clock.upcast_ref())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .find(|b| b.icon_name().as_deref() == Some("go-next-symbolic"))
+        .unwrap();
+    later.emit_clicked();
+    let right = test_support::descendants(host.upcast_ref())
+        .into_iter()
+        .find(|w| w.widget_name() == "modules-right")
+        .unwrap();
+    assert!(
+        test_support::descendants(&right)
+            .iter()
+            .filter_map(|w| w.clone().downcast::<adw::ActionRow>().ok())
+            .any(|r| r.title() == "Clock"),
+        "clock moved to the right zone"
+    );
+    let text = desktop::bar_text().unwrap();
+    assert!(
+        text.contains("custom/x") && text.contains("\"modules-right\""),
+        "{text}"
+    );
+    desktop::forget_bar();
 }
 /// Lock Screen: a switch edits hyprlock.conf in memory; Save writes it with a backup.
 #[cfg(test)]
@@ -1802,12 +1997,16 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     // Lock Screen: hyprlock.conf, its own file, edited and saved on its page.
     let lock_host = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let lock_session: lockscreen::Shared = std::rc::Rc::new(std::cell::RefCell::new(None));
-    stack.add_titled_with_icon(
-        &lock_host,
-        Some("lockscreen"),
-        "Lock Screen",
-        "system-lock-screen-symbolic",
-    );
+    // Desktop sections: the programs around Hyprland. Lock & Idle is the lock
+    // screen page; the others are rebuilt when shown so install status is fresh.
+    for section in &desktop::SECTIONS {
+        let child = if section.name == "lockscreen" {
+            lock_host.clone()
+        } else {
+            gtk::Box::new(gtk::Orientation::Vertical, 0)
+        };
+        stack.add_titled_with_icon(&child, Some(section.name), section.title, section.icon);
+    }
     // All Settings is reached by search, not a tab: the header's search
     // toggle swaps the pages for the full list.
     let outer = gtk::Stack::builder()
@@ -1848,6 +2047,12 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
                 }
                 return;
             }
+            if let Some(section) = desktop::section(&name) {
+                if let Some(host) = stack.visible_child().and_downcast::<gtk::Box>() {
+                    desktop::show(&host, section);
+                }
+                return;
+            }
             let Some((key, _, _, groups)) = pages::PAGES.iter().find(|p| p.0 == name.as_str())
             else {
                 return;
@@ -1868,18 +2073,32 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
             built.borrow_mut().insert(key, state.borrow().generation);
         });
     }
-    let switcher = adw::ViewSwitcher::builder()
-        .stack(&stack)
-        .policy(adw::ViewSwitcherPolicy::Wide)
-        .build();
-    let switcher_bar = adw::ViewSwitcherBar::builder().stack(&stack).build();
-    let top = adw::HeaderBar::builder().title_widget(&switcher).build();
+    // Sections in a sidebar, grouped Hyprland / Desktop; it overlays the
+    // content with a toggle when the window is narrow.
+    let (nav, nav_split, sidebar_toggle) = navigation(&stack, &outer, &all_toggle);
+    let title = adw::WindowTitle::new("Overview", "");
+    {
+        let (title, nav) = (title.downgrade(), nav.downgrade());
+        stack.connect_visible_child_name_notify(move |stack| {
+            let Some(name) = stack.visible_child_name() else {
+                return;
+            };
+            if let Some(title) = title.upgrade() {
+                let page = stack.visible_child().map(|c| stack.page(&c));
+                title.set_title(&page.and_then(|p| p.title()).unwrap_or_default());
+            }
+            if let Some(nav) = nav.upgrade() {
+                select_section(&nav, &name);
+            }
+        });
+    }
+    let top = adw::HeaderBar::builder().title_widget(&title).build();
+    top.pack_start(&sidebar_toggle);
     top.pack_start(&open);
     top.pack_start(&all_toggle);
     let root = adw::ToolbarView::new();
     root.add_top_bar(&top);
-    root.set_content(Some(&outer));
-    root.add_bottom_bar(&switcher_bar);
+    root.set_content(Some(&nav_split));
     root.add_bottom_bar(&status);
     let menu = presentation::menu_model();
     let menu_button = presentation::menu_button(&menu);
@@ -1889,8 +2108,7 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     breakpoint.add_setters(&[(&split, "collapsed", true)]);
     breakpoint.add_setters(&[(&header, "visible", true)]);
     breakpoint.add_setters(&[(&review_label, "visible", false)]);
-    breakpoint.add_setters(&[(&switcher_bar, "reveal", true)]);
-    breakpoint.add_setters(&[(&switcher, "visible", false)]);
+    breakpoint.add_setters(&[(&nav_split, "collapsed", true)]);
     window.add_breakpoint(breakpoint.clone());
     window.set_size_request(360, 480);
     let toasts = adw::ToastOverlay::new();
@@ -2572,6 +2790,7 @@ mod tests {
             test_live_binds(&window);
             test_pages();
             test_lockscreen(&window);
+            test_desktop(&window);
             window.destroy();
             return;
         }
@@ -2798,6 +3017,7 @@ mod tests {
         test_live_binds(&window);
         test_pages();
         test_lockscreen(&window);
+        test_desktop(&window);
         workflow::test_legacy_session_editing(&window);
         workflow::test_legacy_variable_editing(&window);
         workflow::test_graph_migration(&window);

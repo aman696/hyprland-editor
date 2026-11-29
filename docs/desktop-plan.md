@@ -21,6 +21,12 @@ Keep the existing `adw::ViewStack` as the content (review.rs and tests switch it
 
 Shared code: `desktop/tools.rs` (detection, install hints), `desktop/run.rs` (Try/Apply/restart), one module per section.
 
+## Status
+
+- Phase 0 done: sidebar (`main::navigation`, `select_section`; `adw::OverlaySplitView`, collapses below 1150sp with a header toggle), `desktop.rs` (`SECTIONS`, `tools_group`, `show`), `desktop/tools.rs` (PATH detection, `/etc/os-release` → install command), `desktop/run.rs` (trials in `$XDG_RUNTIME_DIR/hyprland-editor/<tool>/`, pause/restore the user's instance by `/proc/*/comm` incl. Nix `.x-wrapped`, `stop_all` on window destroy, `restart`, `write_config` with backup; lockscreen saves through it).
+- Phase 1 done (first cut): `desktop/waybar.rs` (JSONC reader keeping unknown keys, `Style` → `style.css` with its values in a first-line marker, cairo preview) and `desktop/bar_page.rs` (Programs, Preview, Try toggle that follows edits via SIGUSR2, Apply writing config + style.css with backups, Undo toast, reload; Bar, Look, Left/Centre/Right module rows with arrows/remove/Add Module, Module Options formats). Not done: drag and drop between zones, `exec-once = waybar` autostart in the Hyprland draft, custom modules (phase 6), multiple bars (only the first bar of an array is edited; the others are written back unchanged).
+- Next: phase 2 (wallpaper, hypridle).
+
 ## Phases
 
 0. **Groundwork:** sidebar navigation, tool detection, install hints, shared Try/Apply/backup/restart.

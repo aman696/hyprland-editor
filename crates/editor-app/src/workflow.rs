@@ -1281,7 +1281,10 @@ pub(super) fn connect_reattach(
 pub(super) fn connect_close(window: &adw::ApplicationWindow, state: &Shared) {
     let state = state.clone();
     // Leaving the app ends any live trial: Hyprland reloads the config on disk.
-    window.connect_destroy(|_| super::studio::revert_on_close());
+    window.connect_destroy(|_| {
+        super::studio::revert_on_close();
+        super::desktop::run::stop_all();
+    });
     window.connect_close_request(move|window|{
         if !state.borrow().dirty(){return gtk::glib::Propagation::Proceed;}
         let dialog=adw::MessageDialog::new(Some(window),Some("Close with unsaved drafts?"),Some("Save the changed drafts before closing to keep your edits. Closing does not modify your configuration files; any live trial is undone by reloading Hyprland's config."));

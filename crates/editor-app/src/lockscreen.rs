@@ -343,6 +343,9 @@ pub(super) fn show(host: &gtk::Box, session: &Shared, window: &adw::ApplicationW
         }
     }
     let page = adw::PreferencesPage::new();
+    if let Some(section) = super::desktop::section("lockscreen") {
+        page.add(&super::desktop::tools_group(section));
+    }
     page.set_vexpand(true);
     host.append(&page);
 
@@ -606,35 +609,15 @@ fn save_session(session: &Shared) -> Result<String, String> {
     let mut guard = session.borrow_mut();
     let s = guard.as_mut().ok_or("Nothing to save")?;
     let text = s.doc.text();
-    let message = match &s.origin {
-        Some(origin) => {
-            let stamp = gtk::glib::DateTime::now_local()
-                .and_then(|now| now.format("%Y-%m-%d-%H%M"))
-                .map_or_else(|_| "backup".into(), |t| t.to_string());
-            let backup = super::replace::Target::new(origin).replace(&text, &stamp)?;
-            format!(
-                "Lock screen saved; the previous file is at {}",
-                backup.display()
-            )
-        }
-        None => {
-            if let Some(dir) = s.path.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            }
-            use std::io::Write;
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&s.path)
-                .map_err(|e| format!("Cannot create {}: {e}", s.path.display()))?;
-            file.write_all(text.as_bytes())
-                .and_then(|()| file.sync_all())
-                .map_err(|e| e.to_string())?;
-            format!("Lock screen created at {}", s.path.display())
-        }
+    let written = super::desktop::run::write_config(&s.path, s.origin.as_ref(), &text)?;
+    let message = match written.backup {
+        Some(backup) => format!(
+            "Lock screen saved; the previous file is at {}",
+            backup.display()
+        ),
+        None => format!("Lock screen created at {}", s.path.display()),
     };
-    let (_, identity) = read(&s.path)?;
-    s.origin = Some(identity);
+    s.origin = Some(written.identity);
     s.dirty = false;
     Ok(message)
 }
