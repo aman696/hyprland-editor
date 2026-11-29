@@ -15,6 +15,7 @@ pub(crate) mod theme;
 mod theme_page;
 mod token_rows;
 pub(crate) mod tools;
+mod wallpaper_page;
 pub(crate) mod waybar;
 
 use adw::prelude::*;
@@ -64,7 +65,7 @@ pub(super) const SECTIONS: [Section; 7] = [
         title: "Wallpaper",
         icon: "preferences-desktop-wallpaper-symbolic",
         description: "The program that draws the desktop background on each monitor.",
-        tools: &[tools::HYPRPAPER, tools::SWWW],
+        tools: &[tools::AWWW, tools::SWWW, tools::HYPRPAPER],
     },
     Section {
         name: "lockscreen",
@@ -182,6 +183,7 @@ pub(super) fn show(host: &gtk::Box, section: &Section) {
         "bar" => return bar_page::show(host),
         "launcher" => return launcher_page::show(host),
         "notifications" => return notifications_page::show(host),
+        "wallpaper" => return wallpaper_page::show(host),
         _ => {}
     }
     let page = page(section);

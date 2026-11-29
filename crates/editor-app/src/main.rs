@@ -1461,6 +1461,10 @@ fn test_desktop(window: &adw::ApplicationWindow) {
     assert!(page
         .iter()
         .any(|w| w.widget_name() == "notifications-design-banner"));
+    chip("wallpaper").emit_clicked();
+    let page = test_support::descendants(stack.visible_child().unwrap().upcast_ref());
+    assert!(page.iter().any(|w| w.widget_name() == "wallpaper-preview"));
+    assert!(page.iter().any(|w| w.widget_name() == "tool-awww"));
     chip("launcher").emit_clicked();
     desktop::theme::save_now();
     // Back to Hyprland, then Desktop again remembers Launcher.

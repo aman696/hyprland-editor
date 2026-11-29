@@ -112,11 +112,24 @@ pub(crate) const HYPRPAPER: Tool = Tool {
     summary: "Hyprland's own wallpaper utility (hyprlang config)",
     packages: everywhere("hyprpaper"),
 };
+pub(crate) const AWWW: Tool = Tool {
+    id: "awww",
+    name: "awww",
+    binary: "awww",
+    summary: "Wallpaper daemon with animated transitions (swww's new name since 0.12)",
+    packages: Packages {
+        pacman: Some("awww"),
+        apt: None,
+        dnf: None,
+        zypper: None,
+        nix: Some("awww"),
+    },
+};
 pub(crate) const SWWW: Tool = Tool {
     id: "swww",
     name: "swww",
     binary: "swww",
-    summary: "Wallpaper daemon with animated transitions",
+    summary: "The same wallpaper daemon under its old name (before 0.12)",
     packages: everywhere("swww"),
 };
 pub(crate) const HYPRLOCK: Tool = Tool {
