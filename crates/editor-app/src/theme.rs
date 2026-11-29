@@ -262,6 +262,21 @@ pub fn home(panel: &gtk::Box, overview: &Overview) {
             );
             (r, "Use Overrides File…", "win.use-overrides")
         }
+        Some(path) if path.ends_with("/hyprland-editor.lua") => {
+            let r = row(
+                "Editing your overrides (hyprland-editor.lua)",
+                &format!(
+                    "{}. The counts below are what your overrides add; your other files keep everything else. Settings start from the values Hyprland runs now.",
+                    match overview.changes {
+                        0 => "No changes yet".to_string(),
+                        1 => "1 change".to_string(),
+                        n => format!("{n} changes"),
+                    }
+                ),
+                "document-edit-symbolic",
+            );
+            (r, "What Changes…", "win.what-changes")
+        }
         Some(path) => {
             let r = row(
                 &format!("Editing {path}"),

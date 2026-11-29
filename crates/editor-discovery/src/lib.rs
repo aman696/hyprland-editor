@@ -47,6 +47,9 @@ pub struct Snapshot {
     pub identity: SessionIdentity,
     pub commit: String,
     pub version: Option<String>,
+    /// False when the compositor build is not an audited commit and values
+    /// were matched by name against the version being edited.
+    pub audited: bool,
     pub sampled_unix_ms: u128,
     pub duration_ms: u128,
     pub values: BTreeMap<String, Observation>,
@@ -535,15 +538,29 @@ pub fn snapshot(
     signature: &str,
     catalogue: &[Setting],
 ) -> Result<Snapshot, String> {
+    snapshot_with_fallback(runtime, signature, catalogue, None)
+}
+
+/// Like `snapshot`, but a build that is not an audited commit is matched by
+/// setting name against `fallback` (the version being edited) instead of
+/// leaving every value unknown.
+pub fn snapshot_with_fallback(
+    runtime: &Path,
+    signature: &str,
+    catalogue: &[Setting],
+    fallback: Option<&str>,
+) -> Result<Snapshot, String> {
     let start = Instant::now();
     let session = ReadSession::attach(runtime, signature)?;
     let v: VersionReply = serde_json::from_slice(&session.request(Query::Version)?)
         .map_err(|_| "Compositor returned malformed version JSON")?;
-    let version = match v.commit.as_str() {
+    let audited_version: Option<String> = match v.commit.as_str() {
         BASE_COMMIT => Some(BASELINE.into()),
         MAIN_COMMIT => Some(AUDITED_MAIN.into()),
         _ => None,
     };
+    let audited = audited_version.is_some();
+    let version = audited_version.or_else(|| fallback.map(str::to_owned));
     let records: Vec<DescriptionReply> =
         serde_json::from_slice(&session.request(Query::Descriptions)?).map_err(|_| {
             "Compositor returned malformed descriptions JSON; values remain unknown"
@@ -585,6 +602,7 @@ pub fn snapshot(
         identity: session.identity,
         commit: v.commit,
         version,
+        audited,
         sampled_unix_ms: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|e| e.to_string())?
@@ -719,13 +737,16 @@ fn live_send(wire: &[u8]) -> Result<String, String> {
         .take(4096)
         .collect())
 }
-pub fn current_session_snapshot(catalogue: &[Setting]) -> Result<Snapshot, String> {
+pub fn current_session_snapshot(
+    catalogue: &[Setting],
+    fallback: Option<&str>,
+) -> Result<Snapshot, String> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .ok_or("No user runtime directory; start the editor inside your Hyprland session")?;
     let signature = std::env::var("HYPRLAND_INSTANCE_SIGNATURE")
         .map_err(|_| "No selected Hyprland session in this environment")?;
-    snapshot(&runtime, &signature, catalogue)
+    snapshot_with_fallback(&runtime, &signature, catalogue, fallback)
 }
 
 fn parse_monitors(bytes: &[u8]) -> Result<Vec<Monitor>, String> {
@@ -923,7 +944,41 @@ mod tests {
         );
         assert_eq!(snap.values["general:col.active_border"].current, None);
         assert_eq!(snap.identity.pid, std::process::id());
+        assert!(snap.audited);
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn unaudited_builds_match_by_name_only_with_a_fallback() {
+        for fallback in [None, Some(BASELINE)] {
+            let (root, listener) = fixture();
+            let server = thread::spawn(move || {
+                for _ in 0..2 {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let mut bytes = [0; 64];
+                    let n = stream.read(&mut bytes).unwrap();
+                    let request = std::str::from_utf8(&bytes[..n]).unwrap();
+                    let reply = if request == "j/version" {
+                        r#"{"commit":"0000000000000000000000000000000000000000"}"#.to_string()
+                    } else {
+                        r#"[{"name":"general:border_size","description":"","current":3,"default":1}]"#.into()
+                    };
+                    stream.write_all(reply.as_bytes()).unwrap();
+                }
+            });
+            let snap =
+                snapshot_with_fallback(&root, "test", &hyprland_editor_core::catalogue(), fallback)
+                    .unwrap();
+            server.join().unwrap();
+            assert!(!snap.audited);
+            assert_eq!(snap.version.as_deref(), fallback);
+            assert_eq!(
+                snap.values
+                    .get("general:border_size")
+                    .and_then(|o| o.current.clone()),
+                fallback.map(|_| Value::Int(3))
+            );
+            fs::remove_dir_all(root).unwrap();
+        }
     }
     #[test]
     fn output_snapshot_uses_only_fixed_queries_and_keeps_missing_values_unknown() {
