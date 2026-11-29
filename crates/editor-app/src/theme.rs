@@ -89,7 +89,9 @@ pub fn install() {
         gtk::style_context_add_provider_for_display(
             &display,
             &provider,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            // Above the user's ~/.config/gtk-4.0/gtk.css (what matugen, pywal
+            // and similar tools write), which would otherwise recolour the app.
+            gtk::STYLE_PROVIDER_PRIORITY_USER + 1,
         );
     }
 }
