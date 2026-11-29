@@ -138,6 +138,40 @@ pub fn tour(dir: PathBuf) {
             capture(&studio, dir.join("06-studio-borderangle.png"));
             studio.close();
             settle(300).await;
+            // Every editor the home page opens, as a first-time user sees it.
+            for (i, action) in [
+                "bindings",
+                "rules",
+                "workspaces",
+                "monitors",
+                "devices",
+                "gestures",
+                "animations",
+                "session",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let before: Vec<_> = gtk::Window::list_toplevels();
+                WidgetExt::activate_action(&win, &format!("win.{action}"), None).ok();
+                settle(900).await;
+                let opened = gtk::Window::list_toplevels()
+                    .into_iter()
+                    .filter(|w| !before.contains(w))
+                    .filter_map(|w| w.downcast::<gtk::Window>().ok())
+                    .find(|w| w.is_visible());
+                match opened {
+                    Some(editor) => {
+                        capture(
+                            &editor,
+                            dir.join(format!("{:02}-editor-{action}.png", 10 + i)),
+                        );
+                        editor.destroy();
+                    }
+                    None => eprintln!("{action}: no editor window opened"),
+                }
+                settle(200).await;
+            }
             win.set_default_size(380, 760);
             settle(800).await;
             capture(&win, dir.join("07-narrow-window.png"));

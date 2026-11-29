@@ -111,59 +111,125 @@ pub fn set_categories(names: Vec<(String, usize)>) {
     CATEGORIES.with(|c| *c.borrow_mut() = names);
 }
 
-const EDITORS: &[(&str, &str, &str, &str)] = &[
+/// Home page sections: (section, [(name, subtitle, icon, action, family)]).
+type Editor = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+);
+const SECTIONS: &[(&str, &[Editor])] = &[
     (
-        "Animation Studio",
-        "Watch every animation play, then change its curve, speed and style",
-        "media-playback-start-symbolic",
-        "win.animation-studio",
+        "Look and feel",
+        &[
+            (
+                "Animation Studio",
+                "Watch every animation play, then change its curve, speed and style",
+                "media-playback-start-symbolic",
+                "win.animation-studio",
+                "",
+            ),
+            (
+                "Animation curves",
+                "Edit Bézier and spring curves and animation lines by hand",
+                "document-edit-symbolic",
+                "win.animations",
+                "animations",
+            ),
+        ],
     ),
     (
-        "Keybindings",
-        "Record shortcuts and choose what they do",
-        "input-keyboard-symbolic",
-        "win.bindings",
+        "Keyboard, mouse and touch",
+        &[
+            (
+                "Keybindings",
+                "Shortcuts and what they do",
+                "input-keyboard-symbolic",
+                "win.bindings",
+                "binds",
+            ),
+            (
+                "Input devices",
+                "Per-device keyboard layouts, touchpads and tablets",
+                "input-mouse-symbolic",
+                "win.devices",
+                "devices",
+            ),
+            (
+                "Gestures",
+                "Touchpad swipes and their actions",
+                "input-touchpad-symbolic",
+                "win.gestures",
+                "gestures",
+            ),
+        ],
     ),
     (
-        "Window rules",
-        "Match windows or layers and change how they behave",
-        "view-paged-symbolic",
-        "win.rules",
+        "Windows and screens",
+        &[
+            (
+                "Window rules",
+                "Float, size, opacity and more for matching windows",
+                "view-paged-symbolic",
+                "win.rules",
+                "rules",
+            ),
+            (
+                "Workspaces",
+                "Layout, gaps and monitor for each workspace",
+                "view-grid-symbolic",
+                "win.workspaces",
+                "workspaces",
+            ),
+            (
+                "Monitors",
+                "Resolution, scale, position and HDR",
+                "video-display-symbolic",
+                "win.monitors",
+                "monitors",
+            ),
+        ],
     ),
     (
-        "Workspaces",
-        "Layout, gaps and monitor for each workspace",
-        "view-grid-symbolic",
-        "win.workspaces",
-    ),
-    (
-        "Monitors",
-        "Resolution, scale, position and HDR",
-        "video-display-symbolic",
-        "win.monitors",
-    ),
-    (
-        "Input devices",
-        "Keyboard layouts, touchpads and tablets",
-        "input-mouse-symbolic",
-        "win.devices",
-    ),
-    (
-        "Gestures",
-        "Touchpad swipes and their actions",
-        "input-touchpad-symbolic",
-        "win.gestures",
-    ),
-    (
-        "Curves and declarations",
-        "Edit Bézier and spring curves by hand",
-        "document-edit-symbolic",
-        "win.animations",
+        "Startup",
+        &[(
+            "Environment and startup",
+            "Environment variables, autostart commands and permissions",
+            "system-run-symbolic",
+            "win.session",
+            "session",
+        )],
     ),
 ];
 
-/// Landing page shown when no setting is selected.
-pub fn home(panel: &gtk::Box) {
+/// What the home page shows about the current draft.
+#[derive(Default)]
+pub struct Overview {
+    /// The imported config's path, if any.
+    pub source: Option<String>,
+    /// Draft entries per family (keys as in `SECTIONS`).
+    pub counts: std::collections::BTreeMap<&'static str, usize>,
+    /// Number of differences from the import, for the summary row.
+    pub changes: usize,
+}
+
+fn row(title: &str, subtitle: &str, icon: &str) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title(title)
+        .subtitle(subtitle)
+        .activatable(true)
+        .build();
+    row.add_css_class("editor-row");
+    let img = gtk::Image::from_icon_name(icon);
+    img.add_css_class("editor-icon");
+    row.add_prefix(&img);
+    row
+}
+
+/// Landing page shown when no setting is selected: where the draft comes
+/// from, the editors in a few groups, and all settings behind one expander.
+pub fn home(panel: &gtk::Box, overview: &Overview) {
     while let Some(w) = panel.first_child() {
         panel.remove(&w);
     }
@@ -173,38 +239,77 @@ pub fn home(panel: &gtk::Box) {
         .wrap(true)
         .build();
     title.add_css_class("page-title");
-    let lede = gtk::Label::builder()
-        .label("Edits collect in a draft. Try the draft on your running Hyprland whenever you like; your config files stay as they are until you export.")
-        .xalign(0.)
-        .wrap(true)
-        .max_width_chars(72)
-        .build();
-    lede.add_css_class("page-lede");
     panel.append(&title);
-    panel.append(&lede);
 
-    let editors = adw::PreferencesGroup::builder()
-        .title("Open an editor")
-        .build();
-    for (name, subtitle, icon, action) in EDITORS {
-        let row = adw::ActionRow::builder()
-            .title(*name)
-            .subtitle(*subtitle)
-            .activatable(true)
-            .action_name(*action)
-            .build();
-        row.add_css_class("editor-row");
-        let img = gtk::Image::from_icon_name(icon);
-        img.add_css_class("editor-icon");
-        row.add_prefix(&img);
-        row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-        editors.add(&row);
+    // Start: import first, or where the draft stands.
+    let start = adw::PreferencesGroup::new();
+    let (status, button, action) = match &overview.source {
+        None => {
+            let r = row(
+                "Start with your config",
+                "Import your hyprland.lua or hyprland.conf so the editors show what you already have.",
+                "document-open-symbolic",
+            );
+            (r, "Import…", "win.import")
+        }
+        Some(path) => {
+            let r = row(
+                &format!("Editing {path}"),
+                &match overview.changes {
+                    0 => "No changes yet. Try them on Hyprland any time; files change only when you replace or export.".into(),
+                    1 => "1 change in the draft".into(),
+                    n => format!("{n} changes in the draft"),
+                },
+                "document-edit-symbolic",
+            );
+            (r, "What Changes…", "win.what-changes")
+        }
+    };
+    let go = gtk::Button::with_label(button);
+    go.set_valign(gtk::Align::Center);
+    go.set_action_name(Some(action));
+    if overview.source.is_none() {
+        go.add_css_class("suggested-action");
     }
-    panel.append(&editors);
+    status.add_suffix(&go);
+    status.set_activatable_widget(Some(&go));
+    start.add(&status);
+    panel.append(&start);
 
+    for (section, editors) in SECTIONS {
+        let group = adw::PreferencesGroup::builder().title(*section).build();
+        for (name, subtitle, icon, action, family) in editors.iter() {
+            let row = row(name, subtitle, icon);
+            let count = overview.counts.get(family).copied();
+            if let Some(n) = count {
+                let label = gtk::Label::new(Some(&n.to_string()));
+                label.add_css_class("dim-label");
+                label.add_css_class("numeric");
+                row.add_suffix(&label);
+            }
+            row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+            let empty = count == Some(0) && overview.source.is_none();
+            let (action, name) = (action.to_string(), name.to_string());
+            row.connect_activated(move |row| {
+                if empty {
+                    ask_import(row, &name, &action);
+                } else {
+                    row.activate_action(&action, None).ok();
+                }
+            });
+            group.add(&row);
+        }
+        panel.append(&group);
+    }
+
+    // Every scalar setting, folded away until wanted.
     let browse = adw::PreferencesGroup::builder()
-        .title("Browse settings")
-        .description("Every option Hyprland has, grouped the way its config is.")
+        .title("All settings")
+        .build();
+    let total: usize = CATEGORIES.with(|c| c.borrow().iter().map(|(_, n)| n).sum());
+    let expander = adw::ExpanderRow::builder()
+        .title("Browse every setting by section")
+        .subtitle(format!("{total} settings; or search in the sidebar"))
         .build();
     CATEGORIES.with(|c| {
         for (i, (name, count)) in c.borrow().iter().enumerate() {
@@ -218,9 +323,43 @@ pub fn home(panel: &gtk::Box) {
             n.add_css_class("dim-label");
             n.add_css_class("numeric");
             row.add_suffix(&n);
-            row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-            browse.add(&row);
+            expander.add_row(&row);
         }
     });
+    browse.add(&expander);
     panel.append(&browse);
+}
+
+/// An editor with nothing in it yet: offer to import first.
+fn ask_import(row: &adw::ActionRow, name: &str, action: &str) {
+    let Some(window) = row.root().and_downcast::<gtk::Window>() else {
+        row.activate_action(action, None).ok();
+        return;
+    };
+    let dialog = adw::MessageDialog::new(
+        Some(&window),
+        Some(&format!("{name}: nothing here yet")),
+        Some("Import your Hyprland config to edit what you already have, or start from an empty list."),
+    );
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("empty", "Start Empty");
+    dialog.add_response("import", "Import Config…");
+    dialog.set_response_appearance("import", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("import"));
+    dialog.set_close_response("cancel");
+    let (window, action) = (window.downgrade(), action.to_string());
+    dialog.connect_response(None, move |_, response| {
+        if response == "cancel" {
+            return;
+        }
+        if let Some(window) = window.upgrade() {
+            let action = if response == "import" {
+                "win.import"
+            } else {
+                action.as_str()
+            };
+            window.activate_action(action, None).ok();
+        }
+    });
+    dialog.present();
 }

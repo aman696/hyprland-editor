@@ -792,6 +792,35 @@ fn notice(window: &impl IsA<gtk::Window>, title: &str, body: &str) {
     dialog.present();
 }
 
+/// What the home page shows: the imported file, entries per editor, changes.
+fn overview(s: &State) -> theme::Overview {
+    let v = &s.draft.version;
+    let mut counts = BTreeMap::new();
+    counts.insert(
+        "binds",
+        s.bindings.get(v).map_or(0, |b| {
+            b.binds.len() + b.legacy.as_ref().map_or(0, |l| l.entries.len())
+        }),
+    );
+    counts.insert("devices", s.devices.get(v).map_or(0, Vec::len));
+    counts.insert(
+        "gestures",
+        s.gestures.get(v).map_or(0, |g| g.declarations.len()),
+    );
+    counts.insert("rules", s.rules.get(v).map_or(0, Vec::len));
+    counts.insert("workspaces", s.workspace_rules.get(v).map_or(0, Vec::len));
+    counts.insert("monitors", s.monitors.get(v).map_or(0, Vec::len));
+    counts.insert(
+        "animations",
+        s.animations.get(v).map_or(0, |a| a.declarations.len()),
+    );
+    counts.insert("session", s.session.get(v).map_or(0, |e| e.entries.len()));
+    theme::Overview {
+        source: s.source_origins.get(v).map(SourceIdentity::display_path),
+        counts,
+        changes: changes::rows(s).len(),
+    }
+}
 /// Saved (imported) values against the draft, drawn on a mock desktop.
 /// The preview follows the form as you type: each frame draws the draft with
 /// the form's current value.
@@ -1309,7 +1338,8 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     });
     let list = gtk::ListView::new(Some(selection.clone()), Some(factory));
     list.add_css_class("navigation-sidebar");
-    list.set_single_click_activate(true);
+    // Not single-click activate: in GTK that also selects rows on hover, which
+    // opened settings just by moving the pointer over the sidebar.
     let list_scroll = gtk::ScrolledWindow::builder()
         .child(&list)
         .hscrollbar_policy(gtk::PolicyType::Never)
@@ -1347,7 +1377,7 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     panel.set_margin_end(24);
     panel.set_margin_top(32);
     panel.set_margin_bottom(32);
-    theme::home(&panel);
+    theme::home(&panel, &overview(&state.borrow()));
     let clamp = adw::Clamp::builder()
         .child(&panel)
         .maximum_size(880)
@@ -1432,9 +1462,10 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     {
         let p = panel.clone();
         let sel = selection.clone();
+        let state = state.clone();
         home_button.connect_clicked(move |_| {
             sel.set_selected(gtk::INVALID_LIST_POSITION);
-            theme::home(&p);
+            theme::home(&p, &overview(&state.borrow()));
         });
     }
     {
@@ -1586,7 +1617,7 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
                 "Try another search or category.",
             );
         } else {
-            theme::home(&p);
+            theme::home(&p, &overview(&s.borrow()));
         }
     });
     // Reopening the selected row after Back must not depend on selection changing.
@@ -1596,6 +1627,14 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
             nav.set_show_content(true);
         }
     });
+    let click = gtk::GestureClick::new();
+    let nav = split.downgrade();
+    click.connect_released(move |_, _, _, _| {
+        if let Some(nav) = nav.upgrade() {
+            nav.set_show_content(true);
+        }
+    });
+    list.add_controller(click);
     let s = state.clone();
     let m = model.clone();
     let v = version.downgrade();
@@ -1630,7 +1669,7 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
         if let Some(search) = search_c.upgrade() {
             refill(&s, &m, &search, v);
         }
-        theme::home(&p);
+        theme::home(&p, &overview(&s.borrow()));
         summary(&s, &st);
     });
     let s = state.clone();

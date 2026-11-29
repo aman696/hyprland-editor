@@ -891,6 +891,8 @@ fn apply_import(
     drop(s);
     if let Some(spec) = spec {
         detail(state, panel, &spec, status);
+    } else {
+        super::theme::home(panel, &super::overview(&state.borrow()));
     }
     status.set_text(&imported.message);
 }
@@ -1480,6 +1482,23 @@ pub(super) fn test_stock_configs(window: &adw::ApplicationWindow) {
                 s.animations[BASELINE].declarations.len(),
             )
         };
+        // The home page names the imported file and counts what it holds.
+        let rows: Vec<_> = super::test_support::descendants(panel.upcast_ref())
+            .into_iter()
+            .filter_map(|w| w.downcast::<adw::ActionRow>().ok())
+            .collect();
+        assert!(
+            rows.iter().any(|r| r.title().starts_with("Editing ")),
+            "{name}: home does not show the import"
+        );
+        let binds = rows
+            .iter()
+            .find(|r| r.title() == "Keybindings")
+            .expect("keybindings row");
+        assert!(super::test_support::descendants(binds.upcast_ref())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Label>().ok())
+            .any(|l| l.label().parse::<usize>().is_ok_and(|n| n > 40)));
         let before = counts(&state.borrow());
         let expected = if name.ends_with(".lua") {
             (34, 46, 23)
