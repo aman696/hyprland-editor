@@ -3032,11 +3032,28 @@ pub(super) fn test_legacy_session_editing(parent: &adw::ApplicationWindow) {
     animation_editor.destroy();
     let expected_animations = state.borrow().animations[BASELINE].clone();
     let gesture_editor = super::gestures::show(parent, &state, &status);
-    let pick: gtk::DropDown = named(gesture_editor.upcast_ref(), "gesture-declaration");
-    assert_eq!(pick.selected(), 0);
-    let scale: gtk::Entry = named(gesture_editor.upcast_ref(), "gesture-scale");
-    scale.set_text("20");
-    button(gesture_editor.upcast_ref(), "Update Gesture Draft").emit_clicked();
+    let gesture_root: gtk::Widget = gesture_editor.clone().upcast();
+    let settle = || {
+        for _ in 0..5 {
+            let context = gtk::glib::MainContext::default();
+            while context.pending() {
+                context.iteration(false);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let open_gesture = |i: usize| {
+        named::<adw::ActionRow>(&gesture_root, &format!("gesture-row-{i}"))
+            .emit_by_name::<()>("activated", &[]);
+        settle();
+    };
+    let press = |name: &str| {
+        named::<gtk::Button>(&gesture_root, name).emit_clicked();
+        settle();
+    };
+    assert!(named::<adw::ActionRow>(&gesture_root, "gesture-row-0").has_css_class("selected-rule"));
+    named::<gtk::Entry>(&gesture_root, "gesture-scale").set_text("20");
+    press("gesture-scale-apply");
     assert_eq!(
         state.borrow().gestures[BASELINE].declarations[0]
             .identity(BASELINE)
@@ -3044,42 +3061,37 @@ pub(super) fn test_legacy_session_editing(parent: &adw::ApplicationWindow) {
             .scale_bits,
         10f32.to_bits()
     );
-    pick.set_selected(1);
-    for e in widgets(gesture_editor.upcast_ref())
-        .into_iter()
-        .filter_map(|w| w.downcast::<gtk::Expander>().ok())
-    {
-        e.set_expanded(true);
-    }
-    named::<gtk::DropDown>(gesture_editor.upcast_ref(), "gesture-mode-preset").set_selected(7);
-    button(gesture_editor.upcast_ref(), "Update Gesture Draft").emit_clicked();
+    open_gesture(1);
+    named::<gtk::DropDown>(&gesture_root, "gesture-mode-preset").set_selected(7);
+    press("gesture-extra-apply");
     assert_eq!(
         state.borrow().gestures[BASELINE].declarations[1].mode,
         Some(Value::String("live".into()))
     );
-    pick.set_selected(2);
-    let stack: gtk::Stack = named(gesture_editor.upcast_ref(), "gesture-details");
-    stack.set_visible_child_name("action");
-    let argument: gtk::Entry = named(gesture_editor.upcast_ref(), "legacy-bind-argument");
-    argument.set_text("new gesture app, with,commas");
-    button(gesture_editor.upcast_ref(), "Update Gesture Draft").emit_clicked();
+    open_gesture(2);
+    named::<gtk::Entry>(&gesture_root, "legacy-bind-argument")
+        .set_text("new gesture app, with,commas");
+    press("gesture-action-apply");
     assert!(
         matches!(&state.borrow().gestures[BASELINE].declarations[2].action,hyprland_editor_core::gesture::GestureAction::NativeDispatcher{name,argument}if name=="exec"&&argument=="new gesture app, with,commas")
     );
-    let manage: gtk::Expander = named(gesture_editor.upcast_ref(), "gesture-management");
-    manage.set_expanded(true);
-    button(gesture_editor.upcast_ref(), "Duplicate").emit_clicked();
+    widgets(&named::<gtk::Widget>(&gesture_root, "gesture-row-2"))
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .find(|b| b.tooltip_text().as_deref() == Some("Duplicate"))
+        .unwrap()
+        .emit_clicked();
+    settle();
     assert_eq!(state.borrow().gestures[BASELINE].declarations.len(), 4);
-    button(gesture_editor.upcast_ref(), "Undo").emit_clicked();
+    press("gesture-undo");
     assert_eq!(state.borrow().gestures[BASELINE].declarations.len(), 3);
     if let Some(path) = std::env::var_os("HYPRLAND_EDITOR_TEST_CAPTURE") {
-        pick.set_selected(0);
+        open_gesture(0);
         let (min, _, _, _) = gesture_editor
             .content()
             .unwrap()
             .measure(gtk::Orientation::Horizontal, -1);
         assert!(min <= 350, "Expanded gesture form requires {min}px");
-        manage.set_expanded(false);
         gesture_editor.set_default_size(360, 760);
         for _ in 0..10 {
             let context = gtk::glib::MainContext::default();
