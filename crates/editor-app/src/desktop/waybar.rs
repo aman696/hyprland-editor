@@ -48,6 +48,8 @@ pub(crate) struct Style {
     pub accent_text: String,
     pub rounding: u32,
     pub padding: u32,
+    /// The bar design (`pills`, `island`, ...); empty draws one solid bar.
+    pub design: String,
 }
 
 impl Default for Style {
@@ -61,6 +63,7 @@ impl Default for Style {
             accent_text: String::new(),
             rounding: 10,
             padding: 10,
+            design: String::new(),
         }
     }
 }
@@ -92,6 +95,7 @@ impl Style {
             accent_text: t.accent_text.clone(),
             rounding: t.radius,
             padding: t.padding,
+            design: String::new(),
         }
     }
     /// This style as token overrides (a bar styled before the shared theme).
@@ -125,7 +129,7 @@ impl Style {
              window#waybar {{\n  background: {bg};\n  color: {fg};\n  border-radius: {r}px;\n}}\n\n\
              #workspaces button {{\n  padding: 0 6px;\n  color: {fg};\n  background: transparent;\n  border-radius: {r}px;\n}}\n\n\
              #workspaces button.active {{\n  background: {accent};\n  color: {bgsolid};\n}}\n\n\
-             .modules-left > widget > *, .modules-center > widget > *, .modules-right > widget > * {{\n  padding: 0 {pad}px;\n}}\n",
+             .modules-left > widget > *, .modules-center > widget > *, .modules-right > widget > * {{\n  padding: 0 {pad}px;\n}}\n{extra}",
             font = self.font.replace('"', ""),
             size = self.font_size,
             bg = self.background,
@@ -138,6 +142,24 @@ impl Style {
             },
             r = self.rounding,
             pad = self.padding,
+            extra = match self.design.as_str() {
+                // No bar behind: each module is its own chip.
+                "pills" => format!(
+                    "\nwindow#waybar {{\n  background: transparent;\n}}\n\n\
+                     .modules-left > widget > *, .modules-center > widget > *, .modules-right > widget > * {{\n  background: {bg};\n  border-radius: {r}px;\n  margin: 0 2px;\n}}\n",
+                    bg = self.background,
+                    r = self.rounding
+                ),
+                // Only the centre group has a background.
+                "island" => format!(
+                    "\nwindow#waybar {{\n  background: transparent;\n}}\n\n\
+                     .modules-center {{\n  background: {bg};\n  border-radius: {r}px;\n  padding: 0 {pad}px;\n}}\n",
+                    bg = self.background,
+                    r = self.rounding,
+                    pad = self.padding
+                ),
+                _ => String::new(),
+            },
         )
     }
     /// The style a CSS file was written from, when this app wrote it.
@@ -460,9 +482,14 @@ pub(crate) fn draw(cr: &gtk::cairo::Context, width: f64, height: f64, bar: &Bar,
         cr.set_line_width(2.);
         let _ = cr.stroke();
     }
-    rounded(cr, bx, by, bw, bh, style.rounding as f64 * scale);
-    set(cr, rgba(&style.background, (0.1, 0.1, 0.15, 0.85)));
-    let _ = cr.fill();
+    let background = rgba(&style.background, (0.1, 0.1, 0.15, 0.85));
+    let chips = style.design == "pills";
+    let island = style.design == "island";
+    if !chips && !island {
+        rounded(cr, bx, by, bw, bh, style.rounding as f64 * scale);
+        set(cr, background);
+        let _ = cr.fill();
+    }
     let fg = rgba(&style.foreground, (0.9, 0.9, 0.95, 1.));
     let accent = rgba(&style.accent, (0.54, 0.7, 0.98, 1.));
     let font = (style.font_size.clamp(6, 40) as f64) * scale;
@@ -510,7 +537,31 @@ pub(crate) fn draw(cr: &gtk::cairo::Context, width: f64, height: f64, bar: &Bar,
             "modules-center" => (main - total) / 2.,
             _ => main - total - pad,
         };
+        if island && zone == "modules-center" && !modules.is_empty() {
+            let (x, y, w, h) = if vertical {
+                (bx, by + at - pad, bw, total + 2. * pad)
+            } else {
+                (bx + at - pad, by, total + 2. * pad, bh)
+            };
+            rounded(cr, x, y, w, h, style.rounding as f64 * scale);
+            set(cr, background);
+            let _ = cr.fill();
+        }
         for module in &modules {
+            if chips {
+                let size: f64 = pieces(module)
+                    .iter()
+                    .map(|(t, _)| extent(t) + 2. * pad)
+                    .sum();
+                let (x, y, w, h) = if vertical {
+                    (bx, by + at, bw, size)
+                } else {
+                    (bx + at, by, size, bh)
+                };
+                rounded(cr, x, y, w, h, style.rounding as f64 * scale);
+                set(cr, background);
+                let _ = cr.fill();
+            }
             for (text, active) in pieces(module) {
                 let size = extent(&text) + 2. * pad;
                 let (cx, cy, cw, ch) = if vertical {
@@ -647,9 +698,20 @@ mod tests {
             gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, 640, 360).unwrap();
         let cr = gtk::cairo::Context::new(&surface).unwrap();
         for position in ["top", "bottom", "left", "right"] {
-            let mut bar = Bar::default();
-            bar.set("position", json!(position));
-            draw(&cr, 640., 360., &bar, &Style::default());
+            for design in ["", "pills", "island"] {
+                let mut bar = Bar::default();
+                bar.set("position", json!(position));
+                let style = Style {
+                    design: design.into(),
+                    ..Style::default()
+                };
+                draw(&cr, 640., 360., &bar, &style);
+            }
         }
+        let pills = Style {
+            design: "pills".into(),
+            ..Style::default()
+        };
+        assert!(pills.css().contains("background: transparent"));
     }
 }

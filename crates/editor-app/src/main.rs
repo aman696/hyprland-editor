@@ -1544,6 +1544,30 @@ fn test_desktop(window: &adw::ApplicationWindow) {
     assert_eq!(radius.value(), 3.);
     assert_eq!(desktop::theme::resolved("bar").radius, 3);
     assert!(!reset.is_visible());
+    // Quickshell is the default program; its layout is kept in the design file.
+    assert!(widgets.iter().any(|w| w.widget_name() == "bar-program"));
+    let layout = desktop::theme::with(|c| c.design.parts["bar"].options.get("layout").cloned());
+    assert!(
+        layout.is_some_and(|l| l["modules-right"]
+            .as_array()
+            .is_some_and(|m| m.iter().any(|x| x == "clock"))),
+        "the moved clock is stored"
+    );
+    // A design card sets the design and its layout.
+    let pills = test_support::descendants(host.upcast_ref())
+        .into_iter()
+        .find(|w| w.widget_name() == "bar-design-vertical")
+        .and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
+        .unwrap();
+    pills.set_active(true);
+    pills.emit_clicked();
+    assert_eq!(
+        desktop::theme::with(|c| c.design.parts["bar"].design.clone()).as_deref(),
+        Some("vertical")
+    );
+    assert!(desktop::bar_text()
+        .unwrap()
+        .contains("\"position\": \"left\""));
     desktop::forget_bar();
     desktop::theme::save_now();
     desktop::theme::forget();

@@ -13,7 +13,8 @@ use std::{
 /// instance was stopped for it.
 struct Trial {
     child: Child,
-    restore: bool,
+    /// The command lines of the user's own instances it stopped, started again after.
+    restore: Vec<Vec<String>>,
 }
 
 thread_local! {
@@ -38,6 +39,25 @@ pub(crate) fn comm_matches(comm: &str, binary: &str) -> bool {
     comm == cut(binary.to_owned()) || comm == cut(format!(".{binary}-wrapped"))
 }
 
+/// Other names a program runs under (Quickshell's `qs` symlink).
+fn aliases(binary: &str) -> &'static [&'static str] {
+    match binary {
+        "quickshell" => &["qs"],
+        _ => &[],
+    }
+}
+
+/// A process's command line, split at NULs.
+fn cmdline(pid: i32) -> Option<Vec<String>> {
+    let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let argv: Vec<String> = raw
+        .split(|b| *b == 0)
+        .filter(|a| !a.is_empty())
+        .map(|a| String::from_utf8_lossy(a).into_owned())
+        .collect();
+    (!argv.is_empty()).then_some(argv)
+}
+
 /// Process ids of this user's running instances of `binary`, except `skip`.
 fn running(binary: &str, skip: Option<u32>) -> Vec<i32> {
     let uid = unsafe { libc::getuid() };
@@ -56,7 +76,9 @@ fn running(binary: &str, skip: Option<u32>) -> Vec<i32> {
                 return None;
             }
             let comm = std::fs::read_to_string(e.path().join("comm")).ok()?;
-            comm_matches(&comm, binary).then_some(pid)
+            let matches = comm_matches(&comm, binary)
+                || aliases(binary).iter().any(|a| comm_matches(&comm, a));
+            matches.then_some(pid)
         })
         .collect()
 }
@@ -104,8 +126,9 @@ pub(crate) fn start_trial(binary: &'static str, args: &[String]) -> Result<(), S
         }
         None => {
             let own = running(binary, None);
+            let argv = own.iter().filter_map(|p| cmdline(*p)).collect();
             terminate(&own);
-            !own.is_empty()
+            argv
         }
     };
     match spawn_detached(binary, args) {
@@ -114,9 +137,7 @@ pub(crate) fn start_trial(binary: &'static str, args: &[String]) -> Result<(), S
             Ok(())
         }
         Err(e) => {
-            if restore {
-                let _ = spawn_detached(binary, &[]);
-            }
+            relaunch(&restore);
             Err(e)
         }
     }
@@ -144,10 +165,52 @@ pub(crate) fn stop_trial(binary: &str) {
     if let Some(mut trial) = TRIALS.with(|t| t.borrow_mut().remove(binary)) {
         let _ = trial.child.kill();
         let _ = trial.child.wait();
-        if trial.restore {
-            let _ = spawn_detached(binary, &[]);
+        relaunch(&trial.restore);
+    }
+}
+
+/// Start the user's own instances again, each with its original command line.
+fn relaunch(argvs: &[Vec<String>]) {
+    for argv in argvs {
+        if let Some((program, args)) = argv.split_first() {
+            let _ = spawn_detached(program, args);
         }
     }
+}
+
+/// The trial's resident memory in kB (`VmRSS` in `/proc/<pid>/status`).
+pub(crate) fn trial_rss_kb(binary: &str) -> Option<u64> {
+    if !trial_running(binary) {
+        return None;
+    }
+    let pid = TRIALS.with(|t| t.borrow().get(binary).map(|trial| trial.child.id()))?;
+    rss_kb(&std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?)
+}
+
+fn rss_kb(status: &str) -> Option<u64> {
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix("VmRSS:"))?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// Restart only the instances of `binary` whose command line contains
+/// `needle` (one config among several), started again with `args`.
+pub(crate) fn restart_matching(
+    binary: &'static str,
+    needle: &str,
+    args: &[String],
+) -> Result<(), String> {
+    stop_trial(binary);
+    let pids: Vec<i32> = running(binary, None)
+        .into_iter()
+        .filter(|p| cmdline(*p).is_some_and(|argv| argv.iter().any(|a| a.contains(needle))))
+        .collect();
+    terminate(&pids);
+    spawn_detached(binary, args).map(drop)
 }
 
 /// End every trial (the app is closing).
@@ -161,12 +224,17 @@ pub(crate) fn stop_all() {
 /// Restart `binary` so it reads its real config: stop any trial and running
 /// instance, then start it detached.
 pub(crate) fn restart(binary: &'static str) -> Result<(), String> {
+    restart_with(binary, &[])
+}
+
+/// Like [`restart`], starting it with `args`.
+pub(crate) fn restart_with(binary: &'static str, args: &[String]) -> Result<(), String> {
     if let Some(mut trial) = TRIALS.with(|t| t.borrow_mut().remove(binary)) {
         let _ = trial.child.kill();
         let _ = trial.child.wait();
     }
     terminate(&running(binary, None));
-    spawn_detached(binary, &[]).map(drop)
+    spawn_detached(binary, args).map(drop)
 }
 
 pub(crate) fn stamp() -> String {
@@ -247,6 +315,15 @@ mod tests {
         assert_eq!(std::fs::read_to_string(backup).unwrap(), "{}\n");
         assert!(std::fs::read_to_string(&path).unwrap().contains("layer"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn own_command_lines_are_read_whole() {
+        let me = cmdline(std::process::id() as i32).unwrap();
+        assert!(me[0].contains("hyprland"), "{me:?}");
+        assert!(cmdline(-1).is_none());
+        assert_eq!(aliases("quickshell"), ["qs"]);
+        assert_eq!(rss_kb("Name:\tx\nVmRSS:\t  51200 kB\n"), Some(51200));
+        assert_eq!(rss_kb("Name:\tx\n"), None);
     }
     #[test]
     fn trials_restart_nothing_when_nothing_ran() {

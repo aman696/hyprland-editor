@@ -1,9 +1,11 @@
-//! The Bar section: a Waybar designer with a drawn preview, Try (a temporary
-//! Waybar that follows the form) and Apply (writes `~/.config/waybar`).
-use super::{run, toast, token_rows, tools, waybar};
+//! The Bar section: one bar designer for two programs. Quickshell (the
+//! default) gets a generated `shell.qml`; Waybar gets its JSON config and a
+//! `style.css`. Both share the layout model, the design presets, the drawn
+//! preview, Try (a temporary bar that follows the form) and Apply.
+use super::{quickshell, run, theme, toast, token_rows, tools, waybar};
 use adw::prelude::*;
 use hyprland_editor_core::source::SourceIdentity;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 use waybar::{Bar, Style};
 
@@ -14,10 +16,41 @@ struct File {
     origin: Option<SourceIdentity>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Program {
+    Quickshell,
+    Waybar,
+}
+
+impl Program {
+    fn id(self) -> &'static str {
+        match self {
+            Program::Quickshell => "quickshell",
+            Program::Waybar => "waybar",
+        }
+    }
+    fn tool(self) -> tools::Tool {
+        match self {
+            Program::Quickshell => tools::QUICKSHELL,
+            Program::Waybar => tools::WAYBAR,
+        }
+    }
+    /// The design's choice; Quickshell unless it says Waybar.
+    fn current() -> Program {
+        match theme::with(|c| c.design.parts.get("bar").and_then(|p| p.program.clone())).as_deref()
+        {
+            Some("waybar") => Program::Waybar,
+            _ => Program::Quickshell,
+        }
+    }
+}
+
 pub(crate) struct Session {
+    program: Program,
     bar: Bar,
     config: File,
     css: File,
+    qml: File,
     /// Shown above the form: what was read, and what Apply will replace.
     notes: Vec<String>,
 }
@@ -39,8 +72,40 @@ pub(crate) fn forget() {
     SESSION.with(|s| s.borrow_mut().take());
 }
 
-/// Read the user's Waybar files (or start from a default bar).
+/// Where Apply writes the Quickshell bar: its own config, so other Quickshell
+/// configs the user runs are left alone.
+fn quickshell_dir() -> PathBuf {
+    run::config_path("quickshell/hyprland-editor")
+        .unwrap_or_else(|| PathBuf::from("quickshell/hyprland-editor"))
+}
+
+/// The Quickshell bar's layout, kept in the design file.
+fn stored_layout() -> Option<Bar> {
+    theme::with(|c| {
+        let layout = c
+            .design
+            .parts
+            .get("bar")?
+            .options
+            .get("layout")?
+            .as_object()?
+            .clone();
+        Some(Bar(layout, Vec::new()))
+    })
+}
+
+/// A new bar in the Floating design.
+fn default_bar() -> Bar {
+    let mut bar = Bar::default();
+    if let Some(p) = theme::preset("bar", "floating") {
+        apply_layout(&mut bar, p);
+    }
+    bar
+}
+
+/// Read the files for the design's bar program (or start from a default bar).
 fn load() -> Session {
+    let program = Program::current();
     let dir = run::config_path("waybar").unwrap_or_else(|| PathBuf::from("waybar"));
     let mut notes = Vec::new();
     let config_path = ["config.jsonc", "config"]
@@ -48,26 +113,33 @@ fn load() -> Session {
         .map(|n| dir.join(n))
         .find(|p| p.exists())
         .unwrap_or_else(|| dir.join("config.jsonc"));
-    let (bar, config_origin) = match hyprland_editor_core::storage::read_source(&config_path) {
+    let (waybar_bar, config_origin) = match hyprland_editor_core::storage::read_source(&config_path)
+    {
         Ok(captured) => match Bar::parse(&captured.content) {
             Ok(bar) => {
-                notes.push(format!("Editing {}.", config_path.display()));
-                (bar, Some(captured.identity))
+                if program == Program::Waybar {
+                    notes.push(format!("Editing {}.", config_path.display()));
+                }
+                (Some(bar), Some(captured.identity))
             }
             Err(e) => {
-                notes.push(format!(
-                    "{} could not be read ({e}); starting from a default bar. Apply backs your file up first.",
-                    config_path.display()
-                ));
-                (Bar::default(), Some(captured.identity))
+                if program == Program::Waybar {
+                    notes.push(format!(
+                        "{} could not be read ({e}); starting from a default bar. Apply backs your file up first.",
+                        config_path.display()
+                    ));
+                }
+                (None, Some(captured.identity))
             }
         },
         Err(_) => {
-            notes.push(format!(
-                "No Waybar config yet; Apply creates {}.",
-                config_path.display()
-            ));
-            (Bar::default(), None)
+            if program == Program::Waybar {
+                notes.push(format!(
+                    "No Waybar config yet; Apply creates {}.",
+                    config_path.display()
+                ));
+            }
+            (None, None)
         }
     };
     let css_path = dir.join("style.css");
@@ -76,15 +148,31 @@ fn load() -> Session {
             match Style::from_css(&captured.content) {
                 // A bar styled before the shared theme keeps its look as bar overrides.
                 Some(style) => adopt(&style),
-                None => notes.push(
+                None if program == Program::Waybar => notes.push(
                     "Your style.css was not written here; Apply replaces it (after a backup) with one made from the theme and the Look settings.".into(),
                 ),
+                None => {}
             }
             Some(captured.identity)
         }
         Err(_) => None,
     };
+    let qml_path = quickshell_dir().join("shell.qml");
+    let qml_origin = hyprland_editor_core::storage::read_source(&qml_path)
+        .ok()
+        .map(|c| c.identity);
+    let bar = match program {
+        Program::Waybar => waybar_bar.unwrap_or_default(),
+        Program::Quickshell => {
+            notes.push(format!(
+                "Apply writes {} and runs it with Quickshell; your other Quickshell configs are left alone.",
+                qml_path.display()
+            ));
+            stored_layout().or(waybar_bar).unwrap_or_else(default_bar)
+        }
+    };
     Session {
+        program,
         bar,
         config: File {
             path: config_path,
@@ -94,13 +182,17 @@ fn load() -> Session {
             path: css_path,
             origin: css_origin,
         },
+        qml: File {
+            path: qml_path,
+            origin: qml_origin,
+        },
         notes,
     }
 }
 
 /// Take `style` as the bar's overrides, unless the design already has a bar.
 fn adopt(style: &Style) {
-    super::theme::with(|c| {
+    theme::with(|c| {
         if c.design.parts.contains_key("bar") {
             return;
         }
@@ -109,21 +201,203 @@ fn adopt(style: &Style) {
             c.design.set_override("bar", key, value);
         }
     });
-    super::theme::save_later();
+    theme::save_later();
+}
+
+/// The bar's chosen design.
+fn design_id() -> String {
+    theme::with(|c| c.design.parts.get("bar").and_then(|p| p.design.clone()))
+        .unwrap_or_else(|| "floating".into())
 }
 
 /// The bar's style: the theme, the bar's design and its overrides.
 fn style() -> Style {
-    Style::from_tokens(&super::theme::resolved("bar"))
+    Style {
+        design: design_id(),
+        ..Style::from_tokens(&theme::resolved("bar"))
+    }
 }
 
-/// Write the trial files and point a running trial at them (Waybar reloads on SIGUSR2).
-fn write_trial(s: &Session) -> Result<(PathBuf, PathBuf), String> {
-    let dir = run::trial_dir("waybar")?;
-    let (config, css) = (dir.join("config.jsonc"), dir.join("style.css"));
-    std::fs::write(&config, s.bar.text()).map_err(|e| e.to_string())?;
-    std::fs::write(&css, style().css()).map_err(|e| e.to_string())?;
-    Ok((config, css))
+fn qml(bar: &Bar) -> String {
+    let title = theme::with(|c| serde_json::to_string(&c.design.name).unwrap_or_default());
+    quickshell::shell_qml(bar, &theme::resolved("bar"), &design_id(), &title)
+}
+
+/// Set a preset's layout options on `bar`.
+fn apply_layout(bar: &mut Bar, preset: &theme::Preset) {
+    let was_vertical = bar.vertical();
+    if let Ok(Value::Object(layout)) = serde_json::from_str::<Value>(preset.layout) {
+        for (k, v) in layout {
+            bar.set(&k, v);
+        }
+    }
+    if bar.vertical() != was_vertical {
+        let (from, to) = if was_vertical {
+            ("width", "height")
+        } else {
+            ("height", "width")
+        };
+        let thick = bar.int(from, 32).clamp(24, 48);
+        bar.set(to, json!(thick));
+    }
+    if preset.id == "island" {
+        let all: Vec<String> = waybar::ZONES
+            .iter()
+            .flat_map(|(z, _)| bar.zone(z))
+            .collect();
+        for (zone, _) in waybar::ZONES {
+            bar.set_zone(zone, Vec::new());
+        }
+        bar.set_zone("modules-center", all);
+    }
+}
+
+/// Keep the Quickshell layout in the design file.
+fn store(s: &Session) {
+    if s.program == Program::Quickshell {
+        let layout = Value::Object(s.bar.0.clone());
+        theme::with(|c| {
+            c.design.part("bar").options.insert("layout".into(), layout);
+        });
+        theme::save_later();
+    }
+}
+
+/// Write the trial files. Waybar reloads on SIGUSR2; Quickshell watches its files.
+fn write_trial(s: &Session) -> Result<Vec<String>, String> {
+    let dir = run::trial_dir(s.program.id())?;
+    match s.program {
+        Program::Waybar => {
+            let (config, css) = (dir.join("config.jsonc"), dir.join("style.css"));
+            std::fs::write(&config, s.bar.text()).map_err(|e| e.to_string())?;
+            std::fs::write(&css, style().css()).map_err(|e| e.to_string())?;
+            Ok(vec![
+                "-c".into(),
+                config.display().to_string(),
+                "-s".into(),
+                css.display().to_string(),
+            ])
+        }
+        Program::Quickshell => {
+            std::fs::write(dir.join("shell.qml"), qml(&s.bar)).map_err(|e| e.to_string())?;
+            Ok(vec!["-p".into(), dir.display().to_string()])
+        }
+    }
+}
+
+/// Design cards: each preset drawn small with this bar and theme.
+fn design_group(host: &gtk::Box, changed: &Rc<dyn Fn()>) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title("Design")
+        .description("Picking a design sets the bar's position, margins and shape; everything stays editable below.")
+        .build();
+    let flow = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .homogeneous(true)
+        .min_children_per_line(2)
+        .max_children_per_line(5)
+        .row_spacing(8)
+        .column_spacing(8)
+        .build();
+    let current = design_id();
+    let mut lead: Option<gtk::ToggleButton> = None;
+    for preset in theme::presets("bar") {
+        let thumb = gtk::DrawingArea::builder()
+            .content_width(150)
+            .content_height(84)
+            .build();
+        let id = preset.id;
+        thumb.set_draw_func(move |_, cr, w, h| {
+            let Some(p) = theme::preset("bar", id) else {
+                return;
+            };
+            let mut bar = with(|s| s.bar.clone()).unwrap_or_default();
+            apply_layout(&mut bar, p);
+            let tokens = theme::with(|c| {
+                let mut d = c.design.clone();
+                d.part("bar").design = Some(id.into());
+                d.resolve("bar")
+            });
+            let style = Style {
+                design: id.into(),
+                ..Style::from_tokens(&tokens)
+            };
+            waybar::draw(cr, w as f64, h as f64, &bar, &style);
+        });
+        let title = gtk::Label::new(Some(preset.title));
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        content.append(&thumb);
+        content.append(&title);
+        let button = gtk::ToggleButton::builder()
+            .child(&content)
+            .tooltip_text(preset.summary)
+            .active(preset.id == current)
+            .build();
+        button.add_css_class("flat");
+        button.set_widget_name(&format!("bar-design-{}", preset.id));
+        button.set_group(lead.as_ref());
+        lead.get_or_insert_with(|| button.clone());
+        let (host, changed) = (host.downgrade(), changed.clone());
+        button.connect_clicked(move |b| {
+            if !b.is_active() || design_id() == id {
+                return;
+            }
+            let Some(p) = theme::preset("bar", id) else {
+                return;
+            };
+            theme::with(|c| c.design.part("bar").design = Some(id.into()));
+            with(|s| apply_layout(&mut s.bar, p));
+            changed();
+            if let Some(host) = host.upgrade() {
+                gtk::glib::idle_add_local_once(move || show(&host));
+            }
+        });
+        flow.append(&button);
+    }
+    group.add(&flow);
+    group
+}
+
+/// "Draw the bar with": Quickshell or Waybar.
+fn program_row(host: &gtk::Box, program: Program) -> adw::ComboRow {
+    let names = ["Quickshell", "Waybar"];
+    let row = adw::ComboRow::builder()
+        .title("Draw the Bar With")
+        .subtitle("Quickshell draws any design; Waybar is the common choice for simple bars")
+        .model(&gtk::StringList::new(&names))
+        .selected(match program {
+            Program::Quickshell => 0,
+            Program::Waybar => 1,
+        })
+        .build();
+    row.set_widget_name("bar-program");
+    let host = host.downgrade();
+    row.connect_selected_notify(move |r| {
+        let program = if r.selected() == 1 {
+            Program::Waybar
+        } else {
+            Program::Quickshell
+        };
+        if with(|s| s.program) == Some(program) {
+            return;
+        }
+        // The running trial belongs to the program being left.
+        if let Some(old) = with(|s| s.program) {
+            run::stop_trial(old.tool().binary);
+        }
+        theme::with(|c| c.design.part("bar").program = Some(program.id().into()));
+        theme::save_later();
+        SESSION.with(|s| *s.borrow_mut() = Some(load()));
+        if let Some(host) = host.upgrade() {
+            gtk::glib::idle_add_local_once(move || show(&host));
+        }
+    });
+    row
+}
+
+/// The resident memory of `binary`'s running trial, as text.
+fn trial_memory(binary: &str) -> Option<String> {
+    run::trial_rss_kb(binary).map(|kb| format!("Trial uses {} MB of memory", (kb + 512) / 1024))
 }
 
 /// Fill `host` with the Bar page.
@@ -136,13 +410,17 @@ pub(crate) fn show(host: &gtk::Box) {
             *s.borrow_mut() = Some(load());
         }
     });
+    let program = with(|s| s.program).unwrap_or(Program::Quickshell);
+    let tool = program.tool();
     let page = adw::PreferencesPage::new();
     page.set_widget_name("desktop-bar");
     page.set_vexpand(true);
     host.append(&page);
     let section = super::section("bar").expect("bar section");
-    page.add(&super::tools_group(section));
-    let installed = tools::installed(&tools::WAYBAR);
+    let programs = super::tools_group(section);
+    programs.add(&program_row(host, program));
+    page.add(&programs);
+    let installed = tools::installed(&tool);
 
     // Preview, redrawn on every change; a running trial follows too.
     let area = gtk::DrawingArea::builder()
@@ -151,15 +429,9 @@ pub(crate) fn show(host: &gtk::Box) {
         .build();
     area.set_widget_name("bar-preview");
     area.set_draw_func(|_, cr, w, h| {
-        with(|s| waybar::draw(cr, w as f64, h as f64, &s.bar, &style()));
+        let style = style();
+        with(|s| waybar::draw(cr, w as f64, h as f64, &s.bar, &style));
     });
-    let frame = gtk::Frame::builder().child(&area).build();
-    let preview = adw::PreferencesGroup::builder()
-        .title("Preview")
-        .description("Drawn here, whether or not Waybar is installed.")
-        .build();
-    preview.add(&frame);
-    page.add(&preview);
     let pending = Rc::new(std::cell::Cell::new(false));
     let changed: Rc<dyn Fn()> = {
         let area = area.downgrade();
@@ -167,41 +439,74 @@ pub(crate) fn show(host: &gtk::Box) {
             if let Some(area) = area.upgrade() {
                 area.queue_draw();
             }
-            if !run::trial_running("waybar") || pending.replace(true) {
+            with(|s| store(s));
+            if !run::trial_running(tool.binary) || pending.replace(true) {
                 return;
             }
             let pending = pending.clone();
             gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(400), move || {
                 pending.set(false);
-                if with(|s| write_trial(s).is_ok()) == Some(true) {
+                if with(|s| write_trial(s).is_ok()) == Some(true) && program == Program::Waybar {
                     run::signal_trial("waybar", libc::SIGUSR2);
                 }
             });
         })
     };
+    page.add(&design_group(host, &changed));
+    let preview = adw::PreferencesGroup::builder()
+        .title("Preview")
+        .description(format!(
+            "Drawn here, whether or not {} is installed.",
+            tool.name
+        ))
+        .build();
+    preview.add(&gtk::Frame::builder().child(&area).build());
+    page.add(&preview);
 
     // Try / Stop / Apply.
     let actions = adw::PreferencesGroup::new();
-    let notes = with(|s| s.notes.join(" ")).unwrap_or_default();
+    let mut notes = with(|s| s.notes.join(" ")).unwrap_or_default();
+    if program == Program::Quickshell {
+        let skipped = with(|s| quickshell::unsupported(&s.bar)).unwrap_or_default();
+        if !skipped.is_empty() {
+            let names: Vec<String> = skipped.iter().map(|m| waybar::label(m)).collect();
+            notes.push_str(&format!(
+                " The Quickshell bar leaves out: {}.",
+                names.join(", ")
+            ));
+        }
+    }
     let row = adw::ActionRow::builder()
         .title(if installed {
-            "Try it on your desktop"
+            "Try it on your desktop".to_owned()
         } else {
-            "Install Waybar to try or apply this bar"
+            format!("Install {} to try or apply this bar", tool.name)
         })
         .subtitle(notes.as_str())
         .build();
+    row.set_widget_name("bar-actions");
     let try_button = gtk::ToggleButton::builder()
         .label("Try")
-        .tooltip_text("Run a temporary Waybar with this design (yours is paused until you stop)")
+        .tooltip_text(format!(
+            "Run a temporary {} with this design (yours is paused until you stop)",
+            tool.name
+        ))
         .valign(gtk::Align::Center)
-        .active(run::trial_running("waybar"))
+        .active(run::trial_running(tool.binary))
         .sensitive(installed)
         .build();
     try_button.set_widget_name("bar-try");
     let apply = gtk::Button::builder()
         .label("Apply")
-        .tooltip_text("Write ~/.config/waybar (backed up first) and restart Waybar")
+        .tooltip_text(match program {
+            Program::Waybar => {
+                "Write ~/.config/waybar (backed up first) and restart Waybar".to_owned()
+            }
+            Program::Quickshell => format!(
+                "Write {} (backed up first) and run it",
+                quickshell_dir().join("shell.qml").display()
+            ),
+        })
         .valign(gtk::Align::Center)
         .sensitive(installed)
         .build();
@@ -209,7 +514,7 @@ pub(crate) fn show(host: &gtk::Box) {
     apply.add_css_class("suggested-action");
     let reload = gtk::Button::builder()
         .icon_name("view-refresh-symbolic")
-        .tooltip_text("Discard these edits and read your Waybar files again")
+        .tooltip_text("Discard these edits and read the bar's files again")
         .valign(gtk::Align::Center)
         .build();
     reload.add_css_class("flat");
@@ -217,23 +522,35 @@ pub(crate) fn show(host: &gtk::Box) {
     row.add_suffix(&try_button);
     row.add_suffix(&apply);
     actions.add(&row);
+    // Memory of the running trial, measured while it runs and the page is shown.
+    let memory = gtk::Label::new(None);
+    memory.add_css_class("caption");
+    memory.add_css_class("dim-label");
+    memory.set_xalign(0.);
+    memory.set_margin_top(6);
+    memory.set_visible(false);
+    actions.add(&memory);
+    {
+        let memory = memory.downgrade();
+        gtk::glib::timeout_add_local(std::time::Duration::from_secs(2), move || {
+            let Some(label) = memory.upgrade() else {
+                return gtk::glib::ControlFlow::Break;
+            };
+            let text = trial_memory(tool.binary);
+            label.set_visible(text.is_some());
+            label.set_text(text.as_deref().unwrap_or(""));
+            gtk::glib::ControlFlow::Continue
+        });
+    }
     page.add(&actions);
-    try_button.connect_toggled(|b| {
+    try_button.connect_toggled(move |b| {
         if !b.is_active() {
-            run::stop_trial("waybar");
+            run::stop_trial(tool.binary);
             return;
         }
         let started = with(|s| write_trial(s))
             .unwrap_or(Err("No bar".into()))
-            .and_then(|(c, s)| {
-                let args = [
-                    "-c".into(),
-                    c.display().to_string(),
-                    "-s".into(),
-                    s.display().to_string(),
-                ];
-                run::start_trial("waybar", &args)
-            });
+            .and_then(|args| run::start_trial(tool.binary, &args));
         if let Err(e) = started {
             toast(b, &e);
             b.set_active(false);
@@ -257,9 +574,9 @@ pub(crate) fn show(host: &gtk::Box) {
                     if let Some(t) = try_button.upgrade() {
                         t.set_active(false);
                     }
-                    let restarted = run::restart("waybar");
+                    let restarted = restart(program);
                     let text = match &restarted {
-                        Ok(()) => "Bar applied and Waybar restarted".to_owned(),
+                        Ok(()) => format!("Bar applied and {} restarted", tool.name),
                         Err(e) => format!("Bar applied; {e}"),
                     };
                     if let Some(toast) = toast(b, &text) {
@@ -268,9 +585,9 @@ pub(crate) fn show(host: &gtk::Box) {
                         toast.connect_button_clicked(move |_| {
                             let message = match undo() {
                                 Ok(()) => {
-                                    let _ = run::restart("waybar");
+                                    let _ = restart(program);
                                     SESSION.with(|s| *s.borrow_mut() = Some(load()));
-                                    "Your previous Waybar files are back".to_owned()
+                                    "Your previous bar files are back".to_owned()
                                 }
                                 Err(e) => e,
                             };
@@ -293,7 +610,19 @@ pub(crate) fn show(host: &gtk::Box) {
     page.add(&bar_group(&changed));
     page.add(&look_group(&changed));
     layout_groups(&page, &changed);
-    page.add(&module_group(&changed));
+    page.add(&module_group(&changed, program));
+}
+
+/// Restart the applied bar: Waybar with its own config; the Quickshell bar
+/// by its config path, leaving other Quickshell instances running.
+fn restart(program: Program) -> Result<(), String> {
+    match program {
+        Program::Waybar => run::restart("waybar"),
+        Program::Quickshell => {
+            let dir = quickshell_dir().display().to_string();
+            run::restart_matching("quickshell", &dir, &["-p".into(), dir.clone()])
+        }
+    }
 }
 
 fn toast_later(anchor: &gtk::Widget, message: String) {
@@ -308,6 +637,20 @@ fn toast_later(anchor: &gtk::Widget, message: String) {
 /// Write both files (backups first) and return how to put the old ones back.
 type Undo = Box<dyn Fn() -> Result<(), String>>;
 fn apply_files(s: &mut Session) -> Result<Undo, String> {
+    if s.program == Program::Quickshell {
+        let qml = qml(&s.bar);
+        let written = run::write_config(&s.qml.path, s.qml.origin.as_ref(), &qml)?;
+        let (file, backup, identity) = (
+            s.qml.clone(),
+            written.backup.clone(),
+            written.identity.clone(),
+        );
+        s.qml.origin = Some(written.identity);
+        return Ok(Box::new(move || match &backup {
+            Some(backup) => crate::replace::Target::new(&identity).undo(backup),
+            None => std::fs::remove_file(&file.path).map_err(|e| e.to_string()),
+        }));
+    }
     let config = run::write_config(&s.config.path, s.config.origin.as_ref(), &s.bar.text())?;
     let css = match run::write_config(&s.css.path, s.css.origin.as_ref(), &style().css()) {
         Ok(css) => css,
@@ -625,10 +968,13 @@ fn layout_groups(page: &adw::PreferencesPage, changed: &Rc<dyn Fn()>) {
 }
 
 /// Formats of the modules most people change.
-fn module_group(changed: &Rc<dyn Fn()>) -> adw::PreferencesGroup {
+fn module_group(changed: &Rc<dyn Fn()>, program: Program) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title("Module Options")
-        .description("Waybar format strings: {:%H:%M} is the time, {capacity} the battery level, {volume} the volume.")
+        .description(match program {
+            Program::Waybar => "Waybar format strings: {:%H:%M} is the time, {capacity} the battery level, {volume} the volume.",
+            Program::Quickshell => "The clock uses strftime codes: {:%H:%M} is the time, {:%a %d %b} the date. It updates every minute unless it shows seconds (%S).",
+        })
         .build();
     let bar = with(|s| s.bar.clone()).unwrap_or_default();
     let fields = [
@@ -656,6 +1002,9 @@ fn module_group(changed: &Rc<dyn Fn()>) -> adw::PreferencesGroup {
         ("hyprland/workspaces", "format", "Workspace Label", "{name}"),
     ];
     for (module, key, title, default) in fields {
+        if program == Program::Quickshell && (module, key) != ("clock", "format") {
+            continue;
+        }
         let entry = adw::EntryRow::builder()
             .title(title)
             .text(bar.option(module, key).as_deref().unwrap_or(default))
@@ -686,6 +1035,11 @@ mod tests {
         .unwrap();
         let origin = hyprland_editor_core::storage::read_source(&config).unwrap();
         let mut session = Session {
+            program: Program::Waybar,
+            qml: File {
+                path: dir.join("shell.qml"),
+                origin: None,
+            },
             bar: Bar::parse(&origin.content).unwrap(),
             config: File {
                 path: config.clone(),
@@ -709,6 +1063,13 @@ mod tests {
             .unwrap()
             .starts_with("// mine"));
         assert!(!dir.join("style.css").exists());
+        // Quickshell: one shell.qml, created then removed by Undo.
+        session.program = Program::Quickshell;
+        let undo = apply_files(&mut session).unwrap();
+        let qml = std::fs::read_to_string(dir.join("shell.qml")).unwrap();
+        assert!(qml.contains("PanelWindow"), "{qml}");
+        undo().unwrap();
+        assert!(!dir.join("shell.qml").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

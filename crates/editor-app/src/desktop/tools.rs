@@ -39,6 +39,19 @@ pub(crate) const WAYBAR: Tool = Tool {
     summary: "The most widely used Wayland bar: JSON config, CSS styling, many built-in modules",
     packages: everywhere("waybar"),
 };
+pub(crate) const QUICKSHELL: Tool = Tool {
+    id: "quickshell",
+    name: "Quickshell",
+    binary: "quickshell",
+    summary: "QML shell toolkit: bars, panels and widgets, all drawn by one process",
+    packages: Packages {
+        pacman: Some("quickshell"),
+        apt: None,
+        dnf: None,
+        zypper: None,
+        nix: Some("quickshell"),
+    },
+};
 pub(crate) const FUZZEL: Tool = Tool {
     id: "fuzzel",
     name: "fuzzel",

@@ -1,0 +1,571 @@
+//! The bar as a Quickshell config: one `shell.qml` generated from the bar
+//! layout (the same model as the Waybar designer), the bar's resolved theme
+//! tokens and its design. Checked against Quickshell 0.3.0's QML API.
+//!
+//! Lightweight by construction: Hyprland state comes from Quickshell's
+//! event-socket service, the clock ticks per minute unless it shows seconds,
+//! and battery, audio, network and tray are D-Bus/PipeWire services, so
+//! nothing polls or spawns processes.
+use super::theme::{hex, Tokens};
+use super::waybar::{Bar, ZONES};
+
+/// Modules the Quickshell bar can show, by Waybar module name.
+pub(crate) const SUPPORTED: [&str; 7] = [
+    "hyprland/workspaces",
+    "hyprland/window",
+    "clock",
+    "battery",
+    "network",
+    "pulseaudio",
+    "tray",
+];
+
+/// The modules in `bar` this generator leaves out.
+pub(crate) fn unsupported(bar: &Bar) -> Vec<String> {
+    ZONES
+        .iter()
+        .flat_map(|(z, _)| bar.zone(z))
+        .filter(|m| !SUPPORTED.contains(&m.as_str()))
+        .collect()
+}
+
+/// A QML colour literal: `"#rrggbb"`, or `"#aarrggbb"` below full opacity.
+fn colour(c: &str, alpha: f64) -> String {
+    let (h, a) = hex(c).unwrap_or_else(|| ("#808080".into(), 1.));
+    let a = (a * alpha).clamp(0., 1.);
+    if a >= 0.999 {
+        format!("\"{h}\"")
+    } else {
+        format!("\"#{:02x}{}\"", (a * 255.).round() as u8, &h[1..])
+    }
+}
+
+/// A QML string literal.
+fn string(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
+}
+
+/// Waybar's strftime clock format (`{:%H:%M}`) as a Qt date format, and
+/// whether it shows seconds.
+pub(crate) fn qt_format(waybar: &str) -> (String, bool) {
+    let inner = waybar
+        .find("{:")
+        .and_then(|start| {
+            let rest = &waybar[start + 2..];
+            rest.find('}').map(|end| &rest[..end])
+        })
+        .unwrap_or("%H:%M");
+    let mut out = String::new();
+    let mut literal = String::new();
+    let flush = |out: &mut String, literal: &mut String| {
+        // Letters and quotes would be read as format codes: quote them.
+        if literal.chars().any(|c| c.is_alphabetic() || c == '\'') {
+            out.push('\'');
+            out.push_str(&literal.replace('\'', "''"));
+            out.push('\'');
+        } else {
+            out.push_str(literal);
+        }
+        literal.clear();
+    };
+    let mut seconds = false;
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            literal.push(c);
+            continue;
+        }
+        let code = match chars.next() {
+            Some('H') => "HH",
+            Some('I') => "hh",
+            Some('M') => "mm",
+            Some('S') => {
+                seconds = true;
+                "ss"
+            }
+            Some('p') => "AP",
+            Some('A') => "dddd",
+            Some('a') => "ddd",
+            Some('d') => "dd",
+            Some('e') => "d",
+            Some('B') => "MMMM",
+            Some('b') => "MMM",
+            Some('m') => "MM",
+            Some('Y') => "yyyy",
+            Some('y') => "yy",
+            Some('R') => "HH:mm",
+            Some('T') => {
+                seconds = true;
+                "HH:mm:ss"
+            }
+            Some('%') => {
+                literal.push('%');
+                continue;
+            }
+            _ => continue,
+        };
+        flush(&mut out, &mut literal);
+        out.push_str(code);
+    }
+    flush(&mut out, &mut literal);
+    (out, seconds)
+}
+
+struct Look {
+    bar: String,
+    text: String,
+    muted: String,
+    accent: String,
+    on_accent: String,
+    radius: u32,
+    pad: u32,
+    font: String,
+    size: u32,
+    weight: u32,
+    thick: i64,
+    vertical: bool,
+}
+
+impl Look {
+    fn text_props(&self, color: &str) -> String {
+        format!(
+            "color: {color}; font.family: {}; font.pixelSize: {}; font.weight: {}",
+            string(&self.font),
+            self.size,
+            self.weight
+        )
+    }
+}
+
+/// One module's QML body, and a visibility binding for its slot.
+fn module(name: &str, look: &Look, bar: &Bar) -> Option<(String, Option<&'static str>)> {
+    let text = look.text_props(&look.text);
+    let body = match name {
+        "hyprland/workspaces" => {
+            let size = (look.thick as f64 * 0.7).round() as i64;
+            let layout = if look.vertical { "Column" } else { "Row" };
+            format!(
+                "{layout} {{
+                spacing: 4
+                Repeater {{
+                    model: Hyprland.workspaces
+                    delegate: Rectangle {{
+                        id: ws
+                        required property var modelData
+                        visible: modelData.id > 0
+                        width: Math.max(label.implicitWidth + 12, {size})
+                        height: {size}
+                        radius: {r}
+                        color: modelData.focused ? {accent} : \"transparent\"
+                        Text {{
+                            id: label
+                            anchors.centerIn: parent
+                            text: ws.modelData.name
+                            color: ws.modelData.focused ? {on_accent} : (ws.modelData.active ? {fg} : {muted})
+                            font.family: {font}; font.pixelSize: {fs}; font.weight: {fw}
+                        }}
+                        MouseArea {{ anchors.fill: parent; onClicked: ws.modelData.activate() }}
+                    }}
+                }}
+            }}",
+                r = look.radius.min(size as u32 / 2),
+                accent = look.accent,
+                on_accent = look.on_accent,
+                fg = look.text,
+                muted = look.muted,
+                font = string(&look.font),
+                fs = look.size,
+                fw = look.weight,
+            )
+        }
+        "hyprland/window" if !look.vertical => format!(
+            "Text {{
+                {text}
+                text: Hyprland.activeToplevel ? Hyprland.activeToplevel.title : \"\"
+                elide: Text.ElideRight
+                width: Math.min(implicitWidth, 360)
+            }}"
+        ),
+        "hyprland/window" => return None,
+        "clock" => {
+            let format = bar
+                .option("clock", "format")
+                .unwrap_or_else(|| "{:%H:%M}".into());
+            let (format, _) = qt_format(&format);
+            format!(
+                "Text {{ {text}; text: Qt.formatDateTime(clock.date, {}) }}",
+                string(&format)
+            )
+        }
+        "battery" => {
+            return Some((
+                format!(
+                    "Text {{ {text}; text: Math.round(UPower.displayDevice.percentage * 100) + \"%\" }}"
+                ),
+                Some("UPower.displayDevice.isLaptopBattery"),
+            ))
+        }
+        "pulseaudio" => format!(
+            "Text {{
+                {text}
+                readonly property var audio: Pipewire.defaultAudioSink ? Pipewire.defaultAudioSink.audio : null
+                text: !audio ? \"\" : audio.muted ? \"Muted\" : \"Vol \" + Math.round(audio.volume * 100) + \"%\"
+                MouseArea {{
+                    anchors.fill: parent
+                    onClicked: if (parent.audio) parent.audio.muted = !parent.audio.muted
+                    onWheel: (wheel) => {{
+                        if (parent.audio)
+                            parent.audio.volume = Math.max(0, Math.min(1, parent.audio.volume + (wheel.angleDelta.y > 0 ? 0.05 : -0.05)))
+                    }}
+                }}
+            }}"
+        ),
+        "network" => format!(
+            "Text {{
+                {text}
+                text: {{
+                    let wifi = false, wired = false;
+                    for (const d of Networking.devices.values) {{
+                        if (!d.connected) continue;
+                        if (d.type === DeviceType.Wifi) wifi = true; else wired = true;
+                    }}
+                    return wifi ? \"Wi-Fi\" : wired ? \"Wired\" : \"Offline\";
+                }}
+            }}"
+        ),
+        "tray" => {
+            let layout = if look.vertical { "Column" } else { "Row" };
+            format!(
+                "{layout} {{
+                spacing: 6
+                Repeater {{
+                    model: SystemTray.items
+                    delegate: IconImage {{
+                        id: item
+                        required property var modelData
+                        source: modelData.icon
+                        implicitSize: {icon}
+                        MouseArea {{
+                            anchors.fill: parent
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            onClicked: (mouse) => mouse.button === Qt.LeftButton ? item.modelData.activate() : item.modelData.secondaryActivate()
+                        }}
+                    }}
+                }}
+            }}",
+                icon = look.size + 4
+            )
+        }
+        _ => return None,
+    };
+    Some((body, None))
+}
+
+/// The `shell.qml` for `bar` drawn with tokens `t` in `design`.
+pub(crate) fn shell_qml(bar: &Bar, t: &Tokens, design: &str, title: &str) -> String {
+    let position = bar.str("position", "top");
+    let vertical = bar.vertical();
+    let thick = if vertical {
+        bar.int("width", 40)
+    } else {
+        bar.int("height", 32)
+    }
+    .clamp(16, 200);
+    let look = Look {
+        bar: colour(&t.background, t.opacity),
+        text: colour(&t.text, 1.),
+        muted: colour(&t.muted, 1.),
+        accent: colour(&t.accent, 1.),
+        on_accent: colour(&t.accent_text, 1.),
+        radius: t.radius,
+        pad: t.padding,
+        font: t.font.clone(),
+        size: t.font_size.max(6),
+        weight: t.font_weight,
+        thick,
+        vertical,
+    };
+    let chips = design == "pills";
+    let island = design == "island";
+    let modules: Vec<String> = ZONES.iter().flat_map(|(z, _)| bar.zone(z)).collect();
+    let uses = |m: &str| modules.iter().any(|x| x == m);
+    let mut imports = vec!["QtQuick", "Quickshell", "Quickshell.Hyprland"];
+    if uses("battery") {
+        imports.push("Quickshell.Services.UPower");
+    }
+    if uses("pulseaudio") {
+        imports.push("Quickshell.Services.Pipewire");
+    }
+    if uses("network") {
+        imports.push("Quickshell.Networking");
+    }
+    if uses("tray") {
+        imports.push("Quickshell.Services.SystemTray");
+        imports.push("Quickshell.Widgets");
+    }
+    let mut out = format!(
+        "pragma ComponentBehavior: Bound\n// Bar written by hyprland-editor for the desktop design {title}, bar design \"{design}\".\n\
+         // Edits made here are replaced the next time the bar is applied from the editor.\n"
+    );
+    for i in &imports {
+        out.push_str(&format!("import {i}\n"));
+    }
+    out.push_str("\nShellRoot {\n");
+    if uses("clock") {
+        let format = bar
+            .option("clock", "format")
+            .unwrap_or_else(|| "{:%H:%M}".into());
+        let precision = if qt_format(&format).1 {
+            "Seconds"
+        } else {
+            "Minutes"
+        };
+        out.push_str(&format!(
+            "    SystemClock {{ id: clock; precision: SystemClock.{precision} }}\n"
+        ));
+    }
+    if uses("pulseaudio") {
+        out.push_str("    PwObjectTracker { objects: [Pipewire.defaultAudioSink] }\n");
+    }
+    let anchors = match (position.as_str(), island) {
+        (_, true) => "anchors.top: true",
+        ("bottom", _) => "anchors.bottom: true; anchors.left: true; anchors.right: true",
+        ("left", _) => "anchors.left: true; anchors.top: true; anchors.bottom: true",
+        ("right", _) => "anchors.right: true; anchors.top: true; anchors.bottom: true",
+        _ => "anchors.top: true; anchors.left: true; anchors.right: true",
+    };
+    let margins: Vec<String> = [
+        ("margin-top", "top"),
+        ("margin-bottom", "bottom"),
+        ("margin-left", "left"),
+        ("margin-right", "right"),
+    ]
+    .iter()
+    .map(|(k, side)| format!("margins.{side}: {}", bar.int(k, 0).max(0)))
+    .collect();
+    let size = if island {
+        format!(
+            "implicitHeight: {thick}; implicitWidth: centre.implicitWidth + {}",
+            2 * look.pad
+        )
+    } else if vertical {
+        format!("implicitWidth: {thick}")
+    } else {
+        format!("implicitHeight: {thick}")
+    };
+    out.push_str(&format!(
+        "\n    Variants {{\n        model: Quickshell.screens\n        PanelWindow {{\n            required property var modelData\n            screen: modelData\n            {anchors}\n            {}\n            {size}\n            color: \"transparent\"\n",
+        margins.join("; ")
+    ));
+    if !chips {
+        out.push_str(&format!(
+            "            Rectangle {{ anchors.fill: parent; color: {}; radius: {} }}\n",
+            look.bar,
+            look.radius.min(thick as u32 / 2)
+        ));
+    }
+    let slot_bg = if chips {
+        look.bar.clone()
+    } else {
+        "\"transparent\"".into()
+    };
+    let layout = if vertical { "Column" } else { "Row" };
+    let spacing = bar.int("spacing", 4).max(0);
+    let zones: Vec<(&str, Vec<String>)> = if island {
+        vec![("modules-center", modules.clone())]
+    } else {
+        ZONES.iter().map(|(z, _)| (*z, bar.zone(z))).collect()
+    };
+    let mut slot = 0;
+    for (zone, list) in zones {
+        let place = match (zone, vertical) {
+            ("modules-left", false) => format!(
+                "anchors.left: parent.left; anchors.leftMargin: {}; anchors.verticalCenter: parent.verticalCenter",
+                look.pad
+            ),
+            ("modules-right", false) => format!(
+                "anchors.right: parent.right; anchors.rightMargin: {}; anchors.verticalCenter: parent.verticalCenter",
+                look.pad
+            ),
+            ("modules-left", true) => format!(
+                "anchors.top: parent.top; anchors.topMargin: {}; anchors.horizontalCenter: parent.horizontalCenter",
+                look.pad
+            ),
+            ("modules-right", true) => format!(
+                "anchors.bottom: parent.bottom; anchors.bottomMargin: {}; anchors.horizontalCenter: parent.horizontalCenter",
+                look.pad
+            ),
+            _ => "anchors.centerIn: parent".to_owned(),
+        };
+        let id = if zone == "modules-center" {
+            "id: centre; "
+        } else {
+            ""
+        };
+        out.push_str(&format!(
+            "            {layout} {{\n                {id}{place}\n                spacing: {spacing}\n"
+        ));
+        for name in &list {
+            let Some((body, visible)) = module(name, &look, bar) else {
+                continue;
+            };
+            slot += 1;
+            let inner = format!("slot{slot}");
+            let (w, h) = if vertical {
+                (
+                    format!("{thick}"),
+                    format!("{inner}.implicitHeight + {}", look.pad),
+                )
+            } else {
+                (
+                    format!("{inner}.implicitWidth + {}", 2 * look.pad),
+                    format!("{thick}"),
+                )
+            };
+            let visible = visible.map_or(String::new(), |v| format!("visible: {v}; "));
+            out.push_str(&format!(
+                "                // {name}\n                Rectangle {{\n                    {visible}color: {slot_bg}; radius: {r}\n                    implicitWidth: {w}; implicitHeight: {h}\n                    Item {{\n                        id: {inner}\n                        anchors.centerIn: parent\n                        implicitWidth: childrenRect.width; implicitHeight: childrenRect.height\n                        width: implicitWidth; height: implicitHeight\n            {body}\n                    }}\n                }}\n",
+                r = look.radius.min(thick as u32 / 2),
+            ));
+        }
+        out.push_str("            }\n");
+    }
+    out.push_str("        }\n    }\n}\n");
+    reindent(&out)
+}
+
+/// Indent each line by its brace depth (four spaces), ignoring braces in strings.
+fn reindent(qml: &str) -> String {
+    let mut out = String::with_capacity(qml.len());
+    let mut depth = 0usize;
+    for line in qml.lines() {
+        let line = line.trim();
+        let (mut opens, mut closes_first, mut closes) = (0usize, 0usize, 0usize);
+        let mut in_string = false;
+        let mut escaped = false;
+        let mut leading = true;
+        for c in line.chars() {
+            if in_string {
+                match (escaped, c) {
+                    (true, _) => escaped = false,
+                    (false, '\\') => escaped = true,
+                    (false, '"') => in_string = false,
+                    _ => {}
+                }
+                continue;
+            }
+            match c {
+                '"' => in_string = true,
+                '{' => opens += 1,
+                '}' if leading && opens == 0 => closes_first += 1,
+                '}' => closes += 1,
+                _ => {}
+            }
+            if c != '}' {
+                leading = false;
+            }
+        }
+        depth = depth.saturating_sub(closes_first);
+        if !line.is_empty() {
+            out.push_str(&"    ".repeat(depth));
+            out.push_str(line);
+        }
+        out.push('\n');
+        depth = (depth + opens).saturating_sub(closes);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    fn balanced(qml: &str) -> bool {
+        let mut depth = 0i32;
+        let mut in_string = false;
+        let mut escaped = false;
+        for c in qml.chars() {
+            if in_string {
+                match (escaped, c) {
+                    (true, _) => escaped = false,
+                    (false, '\\') => escaped = true,
+                    (false, '"') => in_string = false,
+                    _ => {}
+                }
+                continue;
+            }
+            match c {
+                '"' => in_string = true,
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+            if depth < 0 {
+                return false;
+            }
+        }
+        depth == 0 && !in_string
+    }
+    #[test]
+    fn every_design_and_position_generates_balanced_qml() {
+        for design in ["full", "floating", "pills", "island", "vertical"] {
+            for position in ["top", "bottom", "left", "right"] {
+                let mut bar = Bar::default();
+                bar.set("position", json!(position));
+                let qml = shell_qml(&bar, &Tokens::default(), design, "\"Test\"");
+                assert!(balanced(&qml), "{design} {position}:\n{qml}");
+                assert!(qml.contains("PanelWindow"));
+                assert!(qml.contains("Pipewire.defaultAudioSink"));
+            }
+        }
+    }
+    #[test]
+    fn imports_follow_the_modules_used() {
+        let mut bar = Bar::default();
+        bar.set_zone("modules-left", vec!["clock".into()]);
+        bar.set_zone("modules-center", vec![]);
+        bar.set_zone("modules-right", vec!["cpu".into()]);
+        let qml = shell_qml(&bar, &Tokens::default(), "full", "x");
+        assert!(!qml.contains("Pipewire") && !qml.contains("UPower"));
+        assert!(qml.contains("precision: SystemClock.Minutes"));
+        assert_eq!(unsupported(&bar), vec!["cpu".to_owned()]);
+        bar.set_option("clock", "format", "{:%H:%M:%S}");
+        let qml = shell_qml(&bar, &Tokens::default(), "full", "x");
+        assert!(qml.contains("SystemClock.Seconds"));
+    }
+    #[test]
+    fn clock_formats_become_qt_formats() {
+        assert_eq!(qt_format("{:%H:%M}"), ("HH:mm".into(), false));
+        assert_eq!(
+            qt_format("{:%a %d %b, %H:%M:%S}"),
+            ("ddd dd MMM, HH:mm:ss".into(), true)
+        );
+        assert_eq!(qt_format("{:it's %I %p}").0, "'it''s 'hh AP");
+    }
+    #[test]
+    fn colours_carry_opacity() {
+        assert_eq!(colour("#102030", 1.), "\"#102030\"");
+        assert_eq!(colour("#102030", 0.5), "\"#80102030\"");
+    }
+}
+/// Writes sample bars for checking with `qmllint` or a real Quickshell:
+/// `HYE_QML_OUT=<dir> cargo test -p hyprland-editor --bin hyprland-editor dump_samples -- --ignored`.
+/// Does nothing without `HYE_QML_OUT` (the GUI CI run includes ignored tests).
+#[cfg(test)]
+#[test]
+#[ignore]
+fn dump_samples_for_qmllint() {
+    let Some(dir) = std::env::var_os("HYE_QML_OUT").map(std::path::PathBuf::from) else {
+        return;
+    };
+    for design in ["full", "pills", "island", "vertical"] {
+        let mut bar = Bar::default();
+        if design == "vertical" {
+            bar.set("position", serde_json::json!("left"));
+        }
+        let d = dir.join(design);
+        std::fs::create_dir_all(&d).unwrap();
+        let qml = shell_qml(&bar, &Tokens::default(), design, "\"x\"");
+        std::fs::write(d.join("shell.qml"), qml).unwrap();
+    }
+}

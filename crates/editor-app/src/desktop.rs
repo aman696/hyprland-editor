@@ -3,6 +3,7 @@
 //! major tools for its part, says which are installed and how to install the
 //! rest, and hosts that part's designer.
 mod bar_page;
+pub(crate) mod quickshell;
 pub(crate) mod run;
 pub(crate) mod theme;
 mod theme_page;
@@ -36,7 +37,7 @@ pub(super) const SECTIONS: [Section; 7] = [
         icon: "view-continuous-symbolic",
         description:
             "The panel along a screen edge: workspaces, clock, tray, battery, network and audio.",
-        tools: &[tools::WAYBAR],
+        tools: &[tools::QUICKSHELL, tools::WAYBAR],
     },
     Section {
         name: "launcher",

@@ -263,44 +263,65 @@ pub(crate) fn palette(id: &str) -> Option<&'static Palette> {
     PALETTES.iter().find(|p| p.id == id)
 }
 
-/// A named design for one part: its token defaults (on top of the theme).
-/// Layout options belong to the part's designer.
+/// A named design for one part: its token defaults (on top of the theme) and
+/// the layout options it sets when picked (the part's designer owns them after).
 pub(crate) struct Preset {
     pub part: &'static str,
     pub id: &'static str,
+    pub title: &'static str,
+    pub summary: &'static str,
     /// A JSON object of token defaults.
     pub defaults: &'static str,
+    /// A JSON object of layout options, in the part designer's own keys.
+    pub layout: &'static str,
 }
 
-/// Bar: Full Width (edge to edge, square), Floating (inset, rounded), Pills
-/// (each module its own chip), Island (one centred block), Vertical (left edge).
 pub(crate) const PRESETS: &[Preset] = &[
     Preset {
         part: "bar",
         id: "full",
+        title: "Full Width",
+        summary: "Edge to edge along the top, square corners",
         defaults: r#"{"radius": 0}"#,
+        layout: r#"{"position": "top", "margin-top": 0, "margin-bottom": 0, "margin-left": 0, "margin-right": 0}"#,
     },
     Preset {
         part: "bar",
         id: "floating",
+        title: "Floating",
+        summary: "Inset from the screen edges, rounded",
         defaults: "{}",
+        layout: r#"{"position": "top", "margin-top": 8, "margin-bottom": 0, "margin-left": 8, "margin-right": 8}"#,
     },
     Preset {
         part: "bar",
         id: "pills",
-        defaults: r#"{"radius": 999}"#,
+        title: "Pills",
+        summary: "Each module its own rounded chip, nothing behind",
+        defaults: r#"{"radius": 60}"#,
+        layout: r#"{"position": "top", "margin-top": 6, "margin-bottom": 0, "margin-left": 8, "margin-right": 8}"#,
     },
     Preset {
         part: "bar",
         id: "island",
-        defaults: r#"{"radius": 999}"#,
+        title: "Island",
+        summary: "One compact block in the top centre",
+        defaults: r#"{"radius": 60}"#,
+        layout: r#"{"position": "top", "margin-top": 8, "margin-bottom": 0, "margin-left": 0, "margin-right": 0}"#,
     },
     Preset {
         part: "bar",
         id: "vertical",
+        title: "Vertical",
+        summary: "Along the left edge",
         defaults: "{}",
+        layout: r#"{"position": "left", "margin-top": 8, "margin-bottom": 8, "margin-left": 8, "margin-right": 0}"#,
     },
 ];
+
+pub(crate) fn presets(part: &str) -> impl Iterator<Item = &'static Preset> + '_ {
+    PRESETS.iter().filter(move |p| p.part == part)
+}
 
 pub(crate) fn preset(part: &str, id: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.part == part && p.id == id)
@@ -661,6 +682,21 @@ mod tests {
         let partial = Design::parse(r#"{"format": 1, "theme": {"radius": 3}}"#).unwrap();
         assert_eq!(partial.theme.radius, 3);
         assert_eq!(partial.theme.accent, Tokens::default().accent);
+    }
+    #[test]
+    fn presets_parse_and_stay_within_token_ranges() {
+        for p in PRESETS {
+            let defaults: Map<String, Value> = serde_json::from_str(p.defaults).unwrap();
+            let layout: Map<String, Value> = serde_json::from_str(p.layout).unwrap();
+            assert!(layout.contains_key("position"), "{}", p.id);
+            for (key, value) in &defaults {
+                let token = token_info(key).unwrap();
+                if let Kind::Int(max) = token.kind {
+                    assert!(value.as_u64().unwrap() <= max as u64, "{}: {key}", p.id);
+                }
+            }
+        }
+        assert_eq!(presets("bar").count(), 5);
     }
     #[test]
     fn saving_is_atomic_and_loads_back() {
