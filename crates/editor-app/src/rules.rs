@@ -758,7 +758,7 @@ fn details(
             status.clone(),
             id.clone(),
             version.clone(),
-            name.clone(),
+            name.downgrade(),
             predicates.clone(),
             effects.clone(),
         );
@@ -769,7 +769,12 @@ fn details(
                 .position(|r| r.id == id)
                 .ok_or("Rule was removed")?;
             let mut updated = rules[index].clone();
-            let typed = name.text().to_string();
+            // Weak: the name row's apply handler holds this closure.
+            let typed = name
+                .upgrade()
+                .ok_or("The rule page was closed")?
+                .text()
+                .to_string();
             updated.name = (!typed.is_empty()).then_some(typed);
             updated.predicates = predicates
                 .borrow()

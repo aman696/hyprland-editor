@@ -499,7 +499,9 @@ pub(super) fn test_workflow(parent: &adw::ApplicationWindow, state: &Shared) {
         descendants(window.upcast_ref())
             .into_iter()
             .filter_map(|w| w.downcast::<gtk::Button>().ok())
-            .find(|w| w.label().as_deref() == Some(text))
+            .find(|w| {
+                w.label().as_deref() == Some(text) || w.tooltip_text().as_deref() == Some(text)
+            })
             .unwrap_or_else(|| panic!("Missing button {text}"))
             .emit_clicked();
     }

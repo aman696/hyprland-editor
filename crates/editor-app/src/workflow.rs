@@ -3110,79 +3110,105 @@ pub(super) fn test_legacy_session_editing(parent: &adw::ApplicationWindow) {
     gesture_editor.destroy();
     let expected_gestures = state.borrow().gestures[BASELINE].clone();
     let device_editor = super::devices::show(parent, &state, &status, None);
-    let pick: gtk::DropDown = named(device_editor.upcast_ref(), "device-rule");
-    assert_eq!(pick.selected(), 0);
-    let field: gtk::DropDown = named(device_editor.upcast_ref(), "device-field");
-    let fields = hyprland_editor_core::device::catalogue(BASELINE);
-    assert_eq!(field.model().unwrap().n_items(), 47);
-    let index = |key: &str| fields.iter().position(|s| s.lua_key == key).unwrap() as u32;
-    field.set_selected(index("scroll_factor"));
-    let number: gtk::Entry = named(device_editor.upcast_ref(), "device-native-number");
+    let device_root: gtk::Widget = device_editor.clone().upcast();
+    let settle = || {
+        for _ in 0..5 {
+            let context = gtk::glib::MainContext::default();
+            while context.pending() {
+                context.iteration(false);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let devices_now = || state.borrow().devices[BASELINE].clone();
+    let field_row = |key: &str| -> gtk::Widget {
+        let row: adw::ExpanderRow = named(&device_root, &format!("device-field-{key}"));
+        row.set_expanded(true);
+        row.upcast()
+    };
+    let apply_field = |key: &str| {
+        named::<gtk::Button>(&field_row(key), &format!("device-field-apply-{key}")).emit_clicked();
+        settle();
+    };
+    let selected_device = |i: usize| {
+        named::<adw::ActionRow>(&device_root, &format!("device-row-{i}"))
+            .has_css_class("selected-rule")
+    };
+    let open_device = |i: usize| {
+        named::<adw::ActionRow>(&device_root, &format!("device-row-{i}"))
+            .emit_by_name::<()>("activated", &[]);
+        settle();
+    };
+    assert!(selected_device(0));
+    assert_eq!(
+        widgets(&device_root)
+            .into_iter()
+            .filter(|w| w.is::<adw::ExpanderRow>() && w.widget_name().starts_with("device-field-"))
+            .count(),
+        47
+    );
+    let number: gtk::Entry = named(&field_row("scroll_factor"), "device-native-number");
     assert_eq!(number.text(), "-1");
+    // An invalid value keeps the device selected and the text in place.
     number.set_text("invalid");
-    field.set_selected(index("repeat_rate"));
-    assert_eq!(field.selected(), index("scroll_factor"));
+    open_device(1);
+    assert!(selected_device(0));
     assert_eq!(number.text(), "invalid");
-    assert_eq!(
-        state.borrow().devices[BASELINE][0].fields["scroll_factor"],
-        Value::Float(-1.)
-    );
+    assert_eq!(devices_now()[0].fields["scroll_factor"], Value::Float(-1.));
     number.set_text("2.5");
-    field.set_selected(index("repeat_rate"));
-    assert_eq!(
-        state.borrow().devices[BASELINE][0].fields["scroll_factor"],
-        Value::Float(2.5)
-    );
-    named::<gtk::CheckButton>(device_editor.upcast_ref(), "device-native-value-mode")
+    drop(number);
+    apply_field("scroll_factor");
+    assert_eq!(devices_now()[0].fields["scroll_factor"], Value::Float(2.5));
+    named::<gtk::CheckButton>(&field_row("repeat_rate"), "device-native-value-mode")
         .set_active(true);
-    named::<gtk::Entry>(device_editor.upcast_ref(), "device-native-number").set_text("500");
-    field.set_selected(index("enabled"));
-    assert_eq!(
-        state.borrow().devices[BASELINE][0].fields["repeat_rate"],
-        Value::Int(500)
-    );
+    named::<gtk::Entry>(&field_row("repeat_rate"), "device-native-number").set_text("500");
+    apply_field("repeat_rate");
+    assert_eq!(devices_now()[0].fields["repeat_rate"], Value::Int(500));
     assert!(
-        named::<gtk::CheckButton>(device_editor.upcast_ref(), "device-native-value-mode")
+        named::<gtk::CheckButton>(&field_row("repeat_rate"), "device-native-value-mode")
             .is_active()
     );
-    named::<gtk::Entry>(device_editor.upcast_ref(), "device-native-number").set_text("3");
-    button(device_editor.upcast_ref(), "Update Device Draft").emit_clicked();
-    assert_eq!(
-        state.borrow().devices[BASELINE][0].fields["enabled"],
-        Value::Int(3)
-    );
-    named::<gtk::Expander>(device_editor.upcast_ref(), "device-target-section").set_expanded(true);
-    let name: gtk::Entry = named(device_editor.upcast_ref(), "device-name");
+    named::<gtk::Entry>(&field_row("enabled"), "device-native-number").set_text("3");
+    apply_field("enabled");
+    assert_eq!(devices_now()[0].fields["enabled"], Value::Int(3));
+    named::<adw::ExpanderRow>(&device_root, "device-target-section").set_expanded(true);
+    let name: gtk::Entry = named(&device_root, "device-name");
     name.set_text("");
-    pick.set_selected(1);
-    assert_eq!(pick.selected(), 0);
+    open_device(1);
+    assert!(selected_device(0));
     assert_eq!(name.text(), "");
     name.set_text("renamed-pointer");
-    pick.set_selected(1);
-    assert_eq!(state.borrow().devices[BASELINE][0].name, "renamed-pointer");
-    field.set_selected(index("region_size"));
-    named::<gtk::Entry>(device_editor.upcast_ref(), "device-native-x").set_text("-2.5");
-    named::<gtk::Entry>(device_editor.upcast_ref(), "device-native-y").set_text("3.25");
-    field.set_selected(index("pressure_range_min"));
+    drop(name);
+    open_device(1);
+    assert!(selected_device(1));
+    assert_eq!(devices_now()[0].name, "renamed-pointer");
+    named::<gtk::Entry>(&field_row("region_size"), "device-native-x").set_text("-2.5");
+    named::<gtk::Entry>(&field_row("region_size"), "device-native-y").set_text("3.25");
+    named::<gtk::Entry>(&field_row("pressure_range_min"), "device-native-number").set_text("-3");
+    // Apply puts every open setting's form into the draft.
+    apply_field("pressure_range_min");
     assert_eq!(
-        state.borrow().devices[BASELINE][1].fields["region_size"],
+        devices_now()[1].fields["region_size"],
         Value::Vec2([-2.5, 3.25])
     );
-    named::<gtk::Entry>(device_editor.upcast_ref(), "device-native-number").set_text("-3");
-    button(device_editor.upcast_ref(), "Update Device Draft").emit_clicked();
     assert_eq!(
-        state.borrow().devices[BASELINE][1].fields["pressure_range_min"],
+        devices_now()[1].fields["pressure_range_min"],
         Value::Float(-3.)
     );
-    button(device_editor.upcast_ref(), "Duplicate").emit_clicked();
-    assert_eq!(state.borrow().devices[BASELINE].len(), 3);
-    button(device_editor.upcast_ref(), "Undo").emit_clicked();
-    assert_eq!(state.borrow().devices[BASELINE].len(), 2);
+    widgets(&named::<gtk::Widget>(&device_root, "device-row-1"))
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .find(|b| b.tooltip_text().as_deref() == Some("Duplicate"))
+        .unwrap()
+        .emit_clicked();
+    settle();
+    assert_eq!(devices_now().len(), 3);
+    named::<gtk::Button>(&device_root, "device-undo").emit_clicked();
+    settle();
+    assert_eq!(devices_now().len(), 2);
     if let Some(path) = std::env::var_os("HYPRLAND_EDITOR_TEST_CAPTURE") {
-        pick.set_selected(0);
-        field.set_selected(index("enabled"));
-        named::<gtk::Expander>(device_editor.upcast_ref(), "device-target-section")
-            .set_expanded(false);
+        open_device(0);
+        field_row("enabled");
         let (min, _, _, _) = device_editor
             .content()
             .unwrap()
