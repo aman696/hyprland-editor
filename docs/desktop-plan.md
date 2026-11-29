@@ -16,7 +16,7 @@ Owner direction (2026-11-29): Hyprland is only the compositor. The bar, launcher
    - Lock screen: *Clock centre*, *Split*, *Minimal*.
    - Power menu: *Grid*, *Row*, *Full-screen*.
    - Hyprland: borders, gaps, rounding and shadows follow the theme too (border = accent, etc.).
-   A design is data (which modules/elements, where, sizes), not hard-coded per tool, so one design can be written for different programs where it makes sense.
+   A design is data (which modules/elements, where, sizes), not hard-coded per tool, so one design can be written for different programs where it makes sense. Besides presets, the user can build a custom design (see below).
 3. **Overrides per part**: any token can be overridden for one part only ("the bar uses a darker background"; "the lock screen uses a different font"). The UI shows inherited values as "From theme" with a reset button, and overridden ones as changed.
 
 Resolution order for a value in a part: part override → design default → theme token.
@@ -41,6 +41,20 @@ Under the header: **Hyprland | Desktop** switch with that group's sections as ch
 5. **Try:** the real program with a temporary config; follows edits; Stop/leave/close restores the user's own instance (done in `desktop/run.rs`).
 6. **Apply:** writes the real config with backup and Undo, restarts the program (done for Waybar).
 
+## Custom designs (design your own)
+
+Owner request (2026-11-29): besides picking presets, the user can **design their own** parts visually, and the app turns the design into config/code. It must stay **lightweight: no RAM hogging**, both in what it generates and in the app itself.
+
+- **Canvas:** a surface (bar, side panel, corner widget, overlay such as a dashboard or OSD) where the user places elements: text, clock, workspaces, buttons, icons/images, progress bars/sliders, shapes, groups (row/column). Drag to place, handles to size, snapping, the theme's tokens by default with per-element overrides (same Theme → Design → Override model).
+- **Data:** each element binds to a source: time, battery, volume, brightness, network, workspaces/active window (Hyprland socket events), or a user command with an interval. Clicks/scroll bind to actions (dispatchers, commands).
+- **Output, lightweight first:**
+  1. Simple bars → **Waybar** (custom modules + generated CSS): no extra runtime.
+  2. Anything Waybar can't do → **eww** (one Rust daemon for all custom widgets; generated `eww.yuck` + `eww.scss`).
+  3. Not as generated targets: runtimes known to be heavier (GJS-based ags, Qt Quick shells, anything Electron/web). Can be added later only if they meet the budget.
+- **Lightweight rules for generated code:** event-driven over polling (`deflisten` on Hyprland's event socket instead of running `hyprctl` every second); polling intervals no shorter than needed (clock 1 s only when it shows seconds, otherwise 30–60 s; battery/network 10–30 s); no shell spawned per tick where a file read works (`/sys/class/power_supply`, `/proc`); one daemon for all custom widgets, never one process per widget; images resized to their shown size; blur/shadows optional and off by default on low-end machines.
+- **Measured, not guessed:** Try shows the trial's memory and CPU (from `/proc/<pid>/status` VmRSS and `/proc/<pid>/stat`), compared with the program it replaces, and warns over a budget (set after measuring Waybar on the owner's machine). The design file records the last measurement.
+- **The app itself:** it is not a daemon. Nothing of it keeps running after closing (trials are stopped, `run::stop_all`); previews are drawn only while visible; the GUI keeps no image caches beyond the visible page.
+
 ## Status
 
 - Phase 0 done. Navigation (owner 2026-11-29 ~13:20 UTC: the sidebar looked hideous; follow general UI rules, not GNOME's): a row under the header with a Hyprland | Desktop switch and that group's sections as chips (`main::navigation`, `select_section`, `Nav` remembers each group's last section). Own dark theme in `theme.rs` (redefined libadwaita colours, cards with shadows, chip and switch styles; GTK4 toggle buttons are `button` CSS nodes; loaded above user priority so a user's `gtk-4.0/gtk.css` can't recolour the app). Header Live/Apply are hidden on Desktop sections and Live/title when narrow. `desktop.rs` (`SECTIONS`, `tools_group`, `show`), `desktop/tools.rs` (PATH detection, `/etc/os-release` → install command), `desktop/run.rs` (trials in `$XDG_RUNTIME_DIR/hyprland-editor/<tool>/`, pause/restore the user's instance by `/proc/*/comm` incl. Nix `.x-wrapped`, `stop_all` on window destroy, `restart`, `write_config` with backup; lockscreen saves through it).
@@ -57,6 +71,7 @@ Under the header: **Hyprland | Desktop** switch with that group's sections as ch
 - **F. Wallpaper (hyprpaper):** per-monitor image, "theme from wallpaper" colour extraction.
 - **G. Power menu (wlogout):** designs, layout + CSS from tokens.
 - **H. Saved designs:** switch/compare/duplicate designs, apply a whole design at once.
-- Later: second tools (rofi, swaync, swww), free-form eww/ags designer (a separate, much larger project).
+- **I. Custom designs:** first Waybar custom modules from the canvas (no new runtime), with the memory/CPU readout in Try; then the eww target for layouts Waybar can't do (panels, dashboards, OSDs). See "Custom designs" above for the lightweight rules.
+- Later: second tools (rofi, swaync, swww).
 
 Verify each phase like the rest of the app (fmt, clippy, tests, GUI smoke test under Xvfb) and add each section to the ui-review tour in `review.rs`.
