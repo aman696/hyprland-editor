@@ -276,7 +276,7 @@ pub(super) fn show(
         heading.add_css_class("heading");
         content.append(&heading);
         let frame = gtk::Frame::new(None);
-        let area = super::settings_preview::widget(before, after);
+        let area = super::settings_preview::widget(before, move || after.clone());
         area.set_content_height(180);
         frame.set_child(Some(&area));
         content.append(&frame);

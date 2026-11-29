@@ -1190,7 +1190,9 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
                     .await
                     .unwrap_or_else(|_| Err("Live worker failed".into()));
                     match result {
-                        Ok(reply) if hyprland_editor_discovery::live_accepted(&reply) => {}
+                        Ok(reply) if hyprland_editor_discovery::live_accepted(&reply) => {
+                            LIVE_TRIAL.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
                         Ok(reply) => toasts.add_toast(adw::Toast::new(&format!(
                             "Hyprland replied: {}",
                             reply.lines().next().unwrap_or_default()
@@ -1431,11 +1433,26 @@ pub fn open(parent: &adw::ApplicationWindow, state: &Shared, status: &gtk::Label
         let commit = commit.clone();
         win.connect_close_request(move |_| {
             let _ = commit();
+            // Live trials only change the running compositor; leaving the studio
+            // returns Hyprland to the config on disk.
+            revert_on_close();
             gtk::glib::Propagation::Proceed
         });
     }
     win.present();
     win
+}
+
+/// Whether a live trial is in effect on the running compositor.
+pub(super) static LIVE_TRIAL: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Reload Hyprland's config from disk if a live trial is still in effect.
+pub(super) fn revert_on_close() {
+    // Synchronous (one short IPC call) so it also completes when the app exits.
+    if LIVE_TRIAL.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        let _ = hyprland_editor_discovery::live_reload();
+    }
 }
 
 /// Reload Hyprland's on-disk configuration, discarding live trials, and report it.
@@ -1445,6 +1462,9 @@ pub(super) fn revert_live(toasts: &adw::ToastOverlay) {
         let result = gtk::gio::spawn_blocking(hyprland_editor_discovery::live_reload)
             .await
             .unwrap_or_else(|_| Err("Live worker failed".into()));
+        if result.is_ok() {
+            LIVE_TRIAL.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
         toasts.add_toast(adw::Toast::new(&match result {
             Ok(_) => "Hyprland reloaded your config from disk".into(),
             Err(e) => format!("Revert failed: {e}"),

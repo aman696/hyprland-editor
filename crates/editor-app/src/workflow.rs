@@ -952,9 +952,11 @@ pub(super) fn connect_reattach(
 }
 pub(super) fn connect_close(window: &adw::ApplicationWindow, state: &Shared) {
     let state = state.clone();
+    // Leaving the app ends any live trial: Hyprland reloads the config on disk.
+    window.connect_destroy(|_| super::studio::revert_on_close());
     window.connect_close_request(move|window|{
         if !state.borrow().dirty(){return gtk::glib::Propagation::Proceed;}
-        let dialog=adw::MessageDialog::new(Some(window),Some("Close with unsaved drafts?"),Some("Save the changed drafts before closing to keep your edits. Closing does not modify the running desktop or your original configuration files."));
+        let dialog=adw::MessageDialog::new(Some(window),Some("Close with unsaved drafts?"),Some("Save the changed drafts before closing to keep your edits. Closing does not modify your configuration files; any live trial is undone by reloading Hyprland's config."));
         dialog.add_response("cancel","Keep editing");dialog.add_response("discard","Discard unsaved drafts");dialog.set_default_response(Some("cancel"));dialog.set_close_response("cancel");dialog.set_response_appearance("discard",adw::ResponseAppearance::Destructive);
         let win=window.downgrade();dialog.connect_response(None,move|_,response|{if response=="discard"{if let Some(win)=win.upgrade(){win.destroy();}}});dialog.present();gtk::glib::Propagation::Stop
     });

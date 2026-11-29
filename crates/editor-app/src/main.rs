@@ -793,10 +793,28 @@ fn notice(window: &impl IsA<gtk::Window>, title: &str, body: &str) {
 }
 
 /// Saved (imported) values against the draft, drawn on a mock desktop.
-fn preview_group(s: &State, version: &str) -> adw::PreferencesGroup {
-    let saved = changes::baseline_values(s, version);
-    let before = settings_preview::Look::of(&saved, &s.catalogue, version);
-    let after = settings_preview::Look::of(&s.draft.values, &s.catalogue, version);
+/// The preview follows the form as you type: each frame draws the draft with
+/// the form's current value.
+fn preview_group(
+    s: &State,
+    setting: &Setting,
+    getter: Rc<dyn Fn() -> Result<Value, String>>,
+) -> adw::PreferencesGroup {
+    let version = setting.version.clone();
+    let saved = changes::baseline_values(s, &version);
+    let before = settings_preview::Look::of(&saved, &s.catalogue, &version);
+    let (values, catalogue, id) = (
+        s.draft.values.clone(),
+        s.catalogue.clone(),
+        setting.id.clone(),
+    );
+    let after = move || {
+        let mut values = values.clone();
+        if let Ok(value) = getter() {
+            values.insert(id.clone(), value);
+        }
+        settings_preview::Look::of(&values, &catalogue, &version)
+    };
     let group = adw::PreferencesGroup::new();
     group.set_title("Preview");
     group.set_description(Some(
@@ -846,7 +864,7 @@ fn detail(state: &Shared, panel: &gtk::Box, setting: &Setting, status: &gtk::Lab
     let initial = current
         .clone()
         .or_else(|| observed.as_ref().and_then(|o| o.current.clone()));
-    let getter = form(setting, initial, &fields);
+    let getter: Rc<dyn Fn() -> Result<Value, String>> = form(setting, initial, &fields).into();
     card.append(&fields);
     group.add(&card);
     let origin = if current.is_some() {
@@ -861,7 +879,7 @@ fn detail(state: &Shared, panel: &gtk::Box, setting: &Setting, status: &gtk::Lab
     group.set_description(Some(&origin));
     panel.append(&group);
     if settings_preview::COVERED.contains(&setting.id.as_str()) {
-        panel.append(&preview_group(&state.borrow(), &setting.version));
+        panel.append(&preview_group(&state.borrow(), setting, getter.clone()));
     }
     if state.borrow().legacy_sources.contains_key(&setting.version)
         && panel
@@ -1474,6 +1492,7 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
                 let toast = match result {
                     Ok(reply) => {
                         let mut text = if hyprland_editor_discovery::live_accepted(&reply) {
+                            studio::LIVE_TRIAL.store(true, std::sync::atomic::Ordering::Relaxed);
                             "Draft applied to Hyprland (not saved to disk)".to_string()
                         } else {
                             format!("Hyprland: {}", reply.lines().next().unwrap_or_default())

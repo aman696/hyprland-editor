@@ -557,16 +557,17 @@ pub(super) fn phase(t: f64) -> (f64, &'static str) {
     }
 }
 
-/// An animated before → after drawing; it stays still when nothing differs.
-pub(super) fn widget(before: Look, after: Look) -> gtk::DrawingArea {
+/// An animated before → after drawing. `after` is read on every frame, so it
+/// follows a form being edited; it stays still while nothing differs.
+pub(super) fn widget(before: Look, after: impl Fn() -> Look + 'static) -> gtk::DrawingArea {
     let area = gtk::DrawingArea::builder()
         .content_height(220)
         .hexpand(true)
         .build();
-    let same = before == after;
     let start = std::time::Instant::now();
     area.set_draw_func(move |_, cr, w, h| {
-        let (p, caption) = if same {
+        let after = after();
+        let (p, caption) = if before == after {
             (1., "no visual change in the draft")
         } else {
             phase(start.elapsed().as_secs_f64())
@@ -579,12 +580,10 @@ pub(super) fn widget(before: Look, after: Look) -> gtk::DrawingArea {
             caption,
         );
     });
-    if !same {
-        area.add_tick_callback(|area, _| {
-            area.queue_draw();
-            gtk::glib::ControlFlow::Continue
-        });
-    }
+    area.add_tick_callback(|area, _| {
+        area.queue_draw();
+        gtk::glib::ControlFlow::Continue
+    });
     area
 }
 
