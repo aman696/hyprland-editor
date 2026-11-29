@@ -8,6 +8,8 @@ fn accessible_name(widget: &impl IsA<gtk::Accessible>, text: &str) {
 fn spin(value: f64, min: f64, max: f64, digits: u32) -> gtk::SpinButton {
     let w = gtk::SpinButton::with_range(min, max, if digits == 0 { 1. } else { 0.1 });
     w.set_digits(digits);
+    // Out-of-range input snaps to the nearest bound instead of being rejected.
+    w.set_update_policy(gtk::SpinButtonUpdatePolicy::Always);
     w.set_value(value);
     w.set_width_chars(9);
     w.connect_output(|w| {

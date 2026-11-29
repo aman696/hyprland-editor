@@ -1785,9 +1785,8 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     let menu = presentation::menu_model();
     let menu_button = presentation::menu_button(&menu);
     top.pack_end(&menu_button);
-    top.pack_end(&review);
     let breakpoint =
-        adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 700sp").unwrap());
+        adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 880sp").unwrap());
     breakpoint.add_setters(&[(&split, "collapsed", true)]);
     breakpoint.add_setters(&[(&header, "visible", true)]);
     breakpoint.add_setters(&[(&review_label, "visible", false)]);
@@ -1805,19 +1804,35 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
             "Try on Hyprland: apply the whole draft to your running Hyprland (files untouched)",
         )
         .build();
-    try_live.add_css_class("suggested-action");
-    let revert_live = gtk::Button::builder()
-        .icon_name("edit-undo-symbolic")
-        .tooltip_text("Revert: reload your config from disk (hyprctl reload)")
+    // Header: Live (changes go to the running Hyprland as you make them;
+    // off reloads your config) and Apply (write the draft into your config).
+    let live = gtk::ToggleButton::builder()
+        .label("Live")
+        .tooltip_text("Live: try changes on your running Hyprland as you make them. Turn off to go back to your config. Files are not changed.")
         .build();
-    top.pack_end(&try_live);
-    top.pack_end(&revert_live);
+    let apply = gtk::Button::builder()
+        .label("Apply")
+        .tooltip_text("Write the draft into your config file (backed up first) and reload Hyprland")
+        .build();
+    apply.add_css_class("suggested-action");
+    top.pack_end(&apply);
+    top.pack_end(&live);
     {
-        let t = toasts.clone();
-        revert_live.connect_clicked(move |_| studio::revert_live(&t));
+        let (t, tl) = (toasts.clone(), try_live.downgrade());
+        live.connect_toggled(move |live| {
+            pages::LIVE_FOLLOW.store(live.is_active(), std::sync::atomic::Ordering::Relaxed);
+            if live.is_active() {
+                if let Some(tl) = tl.upgrade() {
+                    tl.emit_clicked();
+                }
+            } else {
+                studio::revert_live(&t);
+            }
+        });
     }
-    breakpoint.add_setters(&[(&try_live, "visible", false)]);
-    breakpoint.add_setters(&[(&revert_live, "visible", false)]);
+    workflow::connect_apply(
+        &apply, &window, &state, &status, &version, &selection, &panel,
+    );
     presentation::bridge(&window, "try-live", &try_live);
     {
         let s = state.clone();

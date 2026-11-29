@@ -864,6 +864,191 @@ fn review_copy(
 ) {
     super::text_export::review_replaceable(window,"Review edited Lua source copy","Scalar and structured draft edits are included. Changed declarations are rebuilt in their source slots; extra declarations follow the last slot for their family, or are added at the end. Review ordering before using this copy. Other statements and comments are preserved. Save it as a new file, or replace the imported file after a backup.","hyprland-edited.lua",text,false,target);
 }
+/// The edited copy of the imported config, computed off the main thread:
+/// the native copy for `.conf`, the Lua source copy otherwise.
+fn copy_job(
+    s: &super::State,
+) -> Result<Box<dyn FnOnce() -> Result<String, String> + Send>, String> {
+    if s.source_graphs.contains_key(&s.draft.version) {
+        return Err(
+            "This project spans several files. Use Review Source Copy to save each file.".into(),
+        );
+    }
+    if let Some(doc) = s.legacy_sources.get(&s.draft.version).cloned() {
+        let snapshot = draft_workspace(s);
+        return Ok(Box::new(move || doc.edited_copy(&snapshot)));
+    }
+    if !s.sources.contains_key(&s.draft.version) {
+        return Err("Import your config first: Apply writes your edits into it.".into());
+    }
+    let workspace = captured_workspace(s)?;
+    Ok(Box::new(move || {
+        match worker::run(worker::Request::CopyWorkspace {
+            workspace: Box::new(workspace),
+        })? {
+            worker::Response::Copy(text) => Ok(text),
+            _ => Err("The worker did not return a source copy.".into()),
+        }
+    }))
+}
+
+/// Apply: write the draft into the imported config file (after a backup, with
+/// Undo), reload Hyprland, and import the file again so the draft starts clean.
+pub(super) fn connect_apply(
+    button: &gtk::Button,
+    window: &adw::ApplicationWindow,
+    state: &Shared,
+    status: &gtk::Label,
+    version: &gtk::DropDown,
+    selection: &gtk::SingleSelection,
+    panel: &gtk::Box,
+) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static CONFIRMED: AtomicBool = AtomicBool::new(false);
+    let win = window.downgrade();
+    let (state, status, selection, panel) = (
+        state.clone(),
+        status.clone(),
+        selection.clone(),
+        panel.clone(),
+    );
+    let version = version.downgrade();
+    button.connect_clicked(move |button| {
+        let Some(win) = win.upgrade() else { return };
+        let (job, origin, generation) = {
+            let s = state.borrow();
+            let origin = s.source_origins.get(&s.draft.version).cloned();
+            (copy_job(&s), origin, s.generation)
+        };
+        let (job, origin) = match (job, origin) {
+            (Ok(job), Some(origin)) => (job, origin),
+            (Err(e), _) => {
+                notice(&win, "Cannot apply", &e);
+                return;
+            }
+            (_, None) => {
+                notice(&win, "Cannot apply", "Import your config first: Apply writes your edits into it.");
+                return;
+            }
+        };
+        let target = super::replace::Target::new(&origin);
+        let target_path = target.path.clone();
+        let selected = std::path::PathBuf::from(std::ffi::OsString::from(
+            std::str::from_utf8(&origin.selected_path).unwrap_or_default(),
+        ));
+        let write = {
+            let (state, status, selection, panel, version, win) = (
+                state.clone(),
+                status.clone(),
+                selection.clone(),
+                panel.clone(),
+                version.clone(),
+                win.downgrade(),
+            );
+            let button = button.downgrade();
+            move || {
+                if let Some(b) = button.upgrade() {
+                    b.set_sensitive(false);
+                }
+                status.set_text("Writing your config…");
+                let (state, status, selection, panel, version, win, button, target, selected) = (
+                    state.clone(),
+                    status.clone(),
+                    selection.clone(),
+                    panel.clone(),
+                    version.clone(),
+                    win.clone(),
+                    button.clone(),
+                    target.clone(),
+                    selected.clone(),
+                );
+                background(job, move |result| {
+                    if let Some(b) = button.upgrade() {
+                        b.set_sensitive(true);
+                    }
+                    let Some(win) = win.upgrade() else { return };
+                    if state.borrow().generation != generation {
+                        notice(&win, "Draft changed", "The draft changed while the config was prepared. Apply again.");
+                        return;
+                    }
+                    let text = match result {
+                        Ok(text) => text,
+                        Err(e) => {
+                            notice(&win, "Cannot apply", &e);
+                            return;
+                        }
+                    };
+                    let stamp = gtk::glib::DateTime::now_local()
+                        .and_then(|now| now.format("%Y-%m-%d-%H%M"))
+                        .map_or_else(|_| "backup".into(), |s| s.to_string());
+                    let backup = match target.replace(&text, &stamp) {
+                        Ok(backup) => backup,
+                        Err(e) => {
+                            notice(&win, "Cannot apply", &e);
+                            return;
+                        }
+                    };
+                    std::thread::spawn(|| {
+                        let _ = hyprland_editor_discovery::live_reload();
+                    });
+                    super::studio::LIVE_TRIAL.store(false, Ordering::Relaxed);
+                    if let Some(toasts) = win.content().and_downcast::<adw::ToastOverlay>() {
+                        toasts.add_toast(super::text_export::replaced_toast(&target, backup, &toasts, &status));
+                    }
+                    // The written file is the new starting point.
+                    let (catalogue, selected_version) = {
+                        let s = state.borrow();
+                        (s.catalogue.clone(), s.draft.version.clone())
+                    };
+                    let win = win.downgrade();
+                    let (state, status, selection, panel, version) =
+                        (state.clone(), status.clone(), selection.clone(), panel.clone(), version.clone());
+                    background(
+                        move || read_import_for_review(selected, catalogue, selected_version, true),
+                        move |result| {
+                            let (Some(win), Some(version)) = (win.upgrade(), version.upgrade()) else {
+                                return;
+                            };
+                            match result {
+                                Ok(imported) => {
+                                    apply_import(imported, &state, &status, &version, &selection, &panel);
+                                    status.set_text("Applied: your config was written and Hyprland reloaded. Undo is in the notification.");
+                                }
+                                Err(e) => notice(&win, "Applied, but the config could not be read back", &e),
+                            }
+                        },
+                    );
+                });
+            }
+        };
+        if CONFIRMED.load(Ordering::Relaxed) {
+            write();
+            return;
+        }
+        let write = std::cell::RefCell::new(Some(write));
+        let confirm = adw::MessageDialog::new(
+            Some(&win),
+            Some("Apply to your config?"),
+            Some(&format!(
+                "Your draft is written into {}. The current file is backed up beside it first, and Hyprland reloads. You can undo from the notification.",
+                target_path.display()
+            )),
+        );
+        confirm.add_response("cancel", "Cancel");
+        confirm.add_response("apply", "Apply");
+        confirm.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
+        confirm.set_default_response(Some("apply"));
+        confirm.set_close_response("cancel");
+        confirm.connect_response(Some("apply"), move |_, _| {
+            CONFIRMED.store(true, Ordering::Relaxed);
+            if let Some(write) = write.borrow_mut().take() {
+                write();
+            }
+        });
+        confirm.present();
+    });
+}
+
 pub(super) fn connect_source_copy(
     button: &gtk::Button,
     window: &adw::ApplicationWindow,
@@ -1565,6 +1750,27 @@ pub(super) fn test_legacy_persistence(window: &adw::ApplicationWindow) {
     assert!(state.borrow().source_origins.is_empty());
 }
 
+/// Import, waiting while the single capture worker releases an earlier run.
+#[cfg(test)]
+fn import_when_free(
+    path: &std::path::Path,
+    catalogue: &[hyprland_editor_core::Setting],
+    version: &str,
+) -> Result<Imported, String> {
+    let start = std::time::Instant::now();
+    loop {
+        match read_import(path.to_path_buf(), catalogue.to_vec(), version.into()) {
+            Err(e) if e.contains("still running") && start.elapsed() < Duration::from_secs(10) => {
+                let context = gtk::glib::MainContext::default();
+                while context.pending() {
+                    context.iteration(false);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
 /// Hyprland's own stock configs through the real import, save, reopen and copy paths.
 #[cfg(test)]
 pub(super) fn test_stock_configs(window: &adw::ApplicationWindow) {
@@ -1600,7 +1806,7 @@ pub(super) fn test_stock_configs(window: &adw::ApplicationWindow) {
         let root = super::test_support::TempDir::new("stock");
         let original = root.path().join(name);
         std::fs::write(&original, source).unwrap();
-        let imported = read_import(original.clone(), catalogue.clone(), BASELINE.into())
+        let imported = import_when_free(&original, &catalogue, BASELINE)
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         if let Some(legacy) = &imported.legacy {
             // togglesplit, dwindle:pseudotile and two pre-0.53 window rules.
@@ -1828,18 +2034,66 @@ pub(super) fn test_stock_configs(window: &adw::ApplicationWindow) {
         assert_eq!(text.lines().count(), source.lines().count(), "{name}");
         assert_eq!(changed.len(), 1, "{name}: {changed:?}");
         assert_eq!(changed[0].1.trim().trim_end_matches(','), "border_size = 6");
+        // Apply writes the draft into the config, backs it up and re-imports it.
+        let backups_before = std::fs::read_dir(root.path())
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|x| x == "bak")
+            })
+            .count();
+        let apply = gtk::Button::new();
+        connect_apply(
+            &apply, window, &state, &status, &version, &selection, &panel,
+        );
+        apply.emit_clicked();
+        if let Some(confirm) = gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<adw::MessageDialog>().ok())
+            .find(|d| d.heading().as_deref() == Some("Apply to your config?"))
+        {
+            confirm.response("apply");
+            confirm.destroy();
+        }
+        settle_until(&|| {
+            std::fs::read_to_string(&original).is_ok_and(|t| t != source)
+                && super::changes::rows(&state.borrow()).is_empty()
+        });
+        let written = std::fs::read_to_string(&original).unwrap();
+        assert_eq!(
+            written,
+            text.as_str(),
+            "{name}: Apply writes the reviewed copy"
+        );
+        assert_eq!(
+            std::fs::read_dir(root.path())
+                .unwrap()
+                .filter(|e| e
+                    .as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|x| x == "bak"))
+                .count(),
+            backups_before + 1
+        );
+        assert_eq!(
+            state.borrow().draft.values.get("general:border_size"),
+            Some(&Value::Int(6)),
+            "{name}: the draft starts from the applied file"
+        );
     }
     // For the Development Snapshot the stock Lua file is fully static, so a bind
     // edit is copied too; its workspace-key loop becomes the expanded binds.
     let root = super::test_support::TempDir::new("stock-binds");
     let original = root.path().join("hyprland.lua");
     std::fs::write(&original, STOCK[0].1).unwrap();
-    let imported = read_import(
-        original,
-        catalogue.clone(),
-        hyprland_editor_core::AUDITED_MAIN.into(),
-    )
-    .unwrap();
+    let imported =
+        import_when_free(&original, &catalogue, hyprland_editor_core::AUDITED_MAIN).unwrap();
+
     let state = super::initial_state();
     let status = gtk::Label::new(None);
     let version = gtk::DropDown::from_strings(&[BASELINE, "audited-main"]);

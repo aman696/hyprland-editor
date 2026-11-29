@@ -250,6 +250,55 @@ fn shown(state: &Shared, setting: &Setting) -> Option<Value> {
     })
 }
 
+/// While on (the header's Live toggle), each change is also tried on Hyprland.
+pub(super) static LIVE_FOLLOW: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Send one setting's value to the running Hyprland (Live mode). A removed
+/// override sends the config's value back.
+fn follow(state: &Shared, status: &gtk::Label, setting: &Setting) {
+    if !LIVE_FOLLOW.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let value = {
+        let s = state.borrow();
+        s.draft.values.get(&setting.id).cloned().or_else(|| {
+            super::changes::baseline_values(&s, &setting.version)
+                .get(&setting.id)
+                .cloned()
+                .or_else(|| setting.known_default())
+        })
+    };
+    let Some(value) = value else { return };
+    let job = match super::live_job(&state.borrow(), setting, value) {
+        Ok(job) => job,
+        Err(e) => {
+            status.set_text(&e);
+            return;
+        }
+    };
+    let status = status.downgrade();
+    gtk::glib::spawn_future_local(async move {
+        let result = gtk::gio::spawn_blocking(job)
+            .await
+            .unwrap_or_else(|_| Err("Live worker failed".into()));
+        let text = match result {
+            Ok(reply) if hyprland_editor_discovery::live_accepted(&reply) => {
+                super::studio::LIVE_TRIAL.store(true, std::sync::atomic::Ordering::Relaxed);
+                return;
+            }
+            Ok(reply) => format!(
+                "Hyprland replied: {}",
+                reply.lines().next().unwrap_or_default()
+            ),
+            Err(e) => format!("Live: {e}"),
+        };
+        if let Some(status) = status.upgrade() {
+            status.set_text(&text);
+        }
+    });
+}
+
 /// Put `value` in the draft (or remove the override for `None`), with undo.
 fn set(
     state: &Shared,
@@ -272,6 +321,7 @@ fn set(
         };
     }
     super::summary(state, status);
+    follow(state, status, setting);
     Ok(())
 }
 
@@ -390,6 +440,8 @@ fn row(state: &Shared, status: &gtk::Label, setting: &Setting) -> gtk::Widget {
                     0.1
                 };
                 let r = adw::SpinRow::with_range(low, high, step);
+                // Out-of-range input snaps to the nearest bound.
+                r.set_update_policy(gtk::SpinButtonUpdatePolicy::Always);
                 r.set_title(&title);
                 r.set_subtitle(&subtitle);
                 r.set_digits(if float { 2 } else { 0 });
@@ -410,6 +462,7 @@ fn row(state: &Shared, status: &gtk::Label, setting: &Setting) -> gtk::Widget {
             }
             ("CssGap", Some(Value::CssGap([t, r_, b, l]))) if t == r_ && t == b && t == l => {
                 let r = adw::SpinRow::with_range(0., 1000., 1.);
+                r.set_update_policy(gtk::SpinButtonUpdatePolicy::Always);
                 r.set_title(&title);
                 r.set_subtitle(&format!("{subtitle} (all sides)"));
                 r.set_value(*t as f64);

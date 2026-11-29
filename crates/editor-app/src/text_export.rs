@@ -323,7 +323,7 @@ fn connect_replace(
     });
 }
 
-fn replaced_toast(
+pub(super) fn replaced_toast(
     target: &super::replace::Target,
     backup: std::path::PathBuf,
     toasts: &adw::ToastOverlay,
