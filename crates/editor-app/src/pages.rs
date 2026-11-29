@@ -588,7 +588,7 @@ pub(super) fn build(
     state: &Shared,
     status: &gtk::Label,
     name: &str,
-    groups: &[Group],
+    groups: &'static [Group],
 ) -> adw::PreferencesPage {
     let page = adw::PreferencesPage::new();
     let (catalogue, version) = {
@@ -597,6 +597,7 @@ pub(super) fn build(
     };
     if name == "appearance" {
         page.add(&preview_group(state));
+        page.add(&theme_group(state, status, groups));
     }
     if name == "animations" {
         page.add(&studio_group(state));
@@ -627,6 +628,112 @@ pub(super) fn build(
         page.add(&pref);
     }
     page
+}
+
+/// Hyprland settings that follow the desktop theme, and their values from `t`.
+/// `kind` gives a setting's value kind in the edited version.
+pub(super) fn theme_values(
+    t: &super::desktop::theme::Tokens,
+    kind: impl Fn(&str) -> Option<String>,
+) -> Vec<(&'static str, Value)> {
+    let colour = |c: &str| {
+        super::desktop::theme::hex(c)
+            .and_then(|(h, _)| u32::from_str_radix(&h[1..], 16).ok())
+            .map(|rgb| 0xff00_0000 | rgb)
+    };
+    let mut out = Vec::new();
+    for (id, c) in [
+        ("general:col.active_border", &t.accent),
+        ("general:col.inactive_border", &t.border),
+    ] {
+        let Some(c) = colour(c) else { continue };
+        match kind(id).as_deref() {
+            Some("Gradient") => out.push((
+                id,
+                Value::Gradient {
+                    colors: vec![c],
+                    angle: 0.,
+                },
+            )),
+            Some("Color") => out.push((id, Value::Color(c))),
+            _ => {}
+        }
+    }
+    for (id, n) in [
+        ("general:gaps_in", (t.gap / 2) as i64),
+        ("general:gaps_out", t.gap as i64),
+        ("general:border_size", t.border_width as i64),
+        ("decoration:rounding", t.radius as i64),
+    ] {
+        match kind(id).as_deref() {
+            Some("CssGap") => out.push((id, Value::CssGap([n; 4]))),
+            Some("Int") => out.push((id, Value::Int(n))),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// "Use Desktop Theme": borders, gaps and rounding from the shared theme into the draft.
+fn theme_group(
+    state: &Shared,
+    status: &gtk::Label,
+    groups: &'static [Group],
+) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::new();
+    let row = adw::ActionRow::builder()
+        .title("Match the Desktop Theme")
+        .subtitle("Border colours (accent on the focused window), border width, gaps and rounding from Desktop › Theme")
+        .build();
+    let button = gtk::Button::builder()
+        .label("Use Theme")
+        .valign(gtk::Align::Center)
+        .build();
+    button.set_widget_name("use-desktop-theme");
+    row.add_suffix(&button);
+    group.add(&row);
+    let (state, status) = (state.clone(), status.clone());
+    button.connect_clicked(move |b| {
+        let tokens = super::desktop::theme::resolved("hyprland");
+        let (catalogue, version) = {
+            let s = state.borrow();
+            (s.catalogue.clone(), s.draft.version.clone())
+        };
+        let find = |id: &str| {
+            catalogue
+                .iter()
+                .find(|s| s.version == version && s.id == id)
+        };
+        let values = theme_values(&tokens, |id| find(id).map(|s| s.kind.clone()));
+        let mut applied = 0;
+        for (id, value) in values {
+            if let Some(setting) = find(id) {
+                match set(&state, &status, setting, Some(value)) {
+                    Ok(()) => applied += 1,
+                    Err(e) => status.set_text(&e),
+                }
+            }
+        }
+        if applied > 0 {
+            status.set_text(&format!("{applied} settings now follow the desktop theme"));
+        }
+        // Show the new values: rebuild this page in place.
+        let page = b.ancestor(adw::PreferencesPage::static_type());
+        let host = page
+            .as_ref()
+            .and_then(|p| p.parent())
+            .and_downcast::<gtk::Box>();
+        if let (Some(page), Some(host)) = (page, host) {
+            let (state, status) = (state.clone(), status.clone());
+            gtk::glib::idle_add_local_once(move || {
+                host.remove(&page);
+                let page = build(&state, &status, "appearance", groups);
+                page.set_vexpand(true);
+                host.append(&page);
+            });
+        }
+    });
+    group
 }
 
 /// The Animations page opens with the Studio: what it does and a big way in.
@@ -709,6 +816,35 @@ fn preview_group(state: &Shared) -> adw::PreferencesGroup {
 mod tests {
     use super::*;
     use hyprland_editor_core::{catalogue, BASELINE};
+    #[test]
+    fn the_desktop_theme_sets_borders_gaps_and_rounding() {
+        let catalogue = catalogue();
+        let t = crate::desktop::theme::Tokens {
+            accent: "#102030".into(),
+            gap: 10,
+            ..Default::default()
+        };
+        let kind = |id: &str| {
+            catalogue
+                .iter()
+                .find(|s| s.version == BASELINE && s.id == id)
+                .map(|s| s.kind.clone())
+        };
+        let values = theme_values(&t, kind);
+        assert_eq!(values.len(), 6, "{values:?}");
+        for (id, v) in &values {
+            let setting = catalogue
+                .iter()
+                .find(|s| s.version == BASELINE && s.id == *id)
+                .unwrap();
+            setting.validate(v).unwrap();
+        }
+        let active = values
+            .iter()
+            .find(|v| v.0 == "general:col.active_border")
+            .unwrap();
+        assert!(matches!(&active.1, Value::Gradient { colors, .. } if colors == &[0xff10_2030]));
+    }
     #[test]
     fn every_grouped_setting_exists_once() {
         let catalogue = catalogue();

@@ -105,6 +105,7 @@ pub fn tour(dir: PathBuf) {
                     ("layout", "01b-layout.png"),
                     ("input", "01c-input.png"),
                     ("lockscreen", "01e-lockscreen.png"),
+                    ("theme", "01f0-theme.png"),
                     ("bar", "01f-bar.png"),
                     ("launcher", "01g-launcher.png"),
                 ] {

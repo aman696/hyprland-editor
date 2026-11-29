@@ -1426,7 +1426,7 @@ fn test_desktop(window: &adw::ApplicationWindow) {
     };
     // The Desktop switch opens its first section; a chip opens its own.
     segment("desktop").emit_clicked();
-    assert_eq!(stack.visible_child_name().as_deref(), Some("bar"));
+    assert_eq!(stack.visible_child_name().as_deref(), Some("theme"));
     let chip = |name: &str| {
         chips
             .iter()
@@ -1451,6 +1451,31 @@ fn test_desktop(window: &adw::ApplicationWindow) {
     stack.set_visible_child_name("overview");
 
     let dir = test_support::TempDir::new("bar");
+    // Theme: a palette replaces the colours; the bar follows unless it overrides.
+    let design_path = dir.path().join("test.hyedesign");
+    desktop::theme::replace(Default::default(), Some(design_path.clone()));
+    let host = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    desktop::show(&host, desktop::section("theme").unwrap());
+    let named = |host: &gtk::Box, name: &str| {
+        test_support::descendants(host.upcast_ref())
+            .into_iter()
+            .find(|w| w.widget_name() == name)
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+    let _ = named(&host, "theme-preview");
+    named(&host, "palette-ember")
+        .downcast::<gtk::ToggleButton>()
+        .unwrap()
+        .emit_clicked();
+    let ember = desktop::theme::palette("ember").unwrap();
+    assert!(desktop::theme::with(|c| ember.matches(&c.design.theme)));
+    desktop::theme::save_now();
+    assert!(desktop::theme::load(&design_path).is_ok_and(|d| ember.matches(&d.theme)));
+    named(&host, "token-radius")
+        .downcast::<adw::SpinRow>()
+        .unwrap()
+        .set_value(3.);
+    assert_eq!(desktop::theme::resolved("bar").radius, 3);
     std::fs::create_dir_all(dir.path().join("waybar")).unwrap();
     let file = dir.path().join("waybar").join("config");
     std::fs::write(
@@ -1499,7 +1524,29 @@ fn test_desktop(window: &adw::ApplicationWindow) {
         text.contains("custom/x") && text.contains("\"modules-right\""),
         "{text}"
     );
+    // The bar's Look rows override the theme for the bar only, and reset back.
+    let radius = test_support::descendants(host.upcast_ref())
+        .into_iter()
+        .find(|w| w.widget_name() == "token-radius")
+        .and_then(|w| w.downcast::<adw::SpinRow>().ok())
+        .unwrap();
+    assert_eq!(radius.subtitle().as_deref(), Some("From theme"));
+    radius.set_value(12.);
+    assert_eq!(desktop::theme::resolved("bar").radius, 12);
+    assert_eq!(desktop::theme::resolved("launcher").radius, 3);
+    assert_eq!(radius.subtitle().as_deref(), Some("Changed for this part"));
+    let reset = test_support::descendants(radius.upcast_ref())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .find(|b| b.icon_name().as_deref() == Some("edit-undo-symbolic"))
+        .unwrap();
+    reset.emit_clicked();
+    assert_eq!(radius.value(), 3.);
+    assert_eq!(desktop::theme::resolved("bar").radius, 3);
+    assert!(!reset.is_visible());
     desktop::forget_bar();
+    desktop::theme::save_now();
+    desktop::theme::forget();
 }
 /// Lock Screen: a switch edits hyprlock.conf in memory; Save writes it with a backup.
 #[cfg(test)]

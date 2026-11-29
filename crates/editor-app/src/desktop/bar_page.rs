@@ -1,6 +1,6 @@
 //! The Bar section: a Waybar designer with a drawn preview, Try (a temporary
 //! Waybar that follows the form) and Apply (writes `~/.config/waybar`).
-use super::{run, tools, waybar};
+use super::{run, toast, token_rows, tools, waybar};
 use adw::prelude::*;
 use hyprland_editor_core::source::SourceIdentity;
 use serde_json::json;
@@ -16,7 +16,6 @@ struct File {
 
 pub(crate) struct Session {
     bar: Bar,
-    style: Style,
     config: File,
     css: File,
     /// Shown above the form: what was read, and what Apply will replace.
@@ -72,21 +71,21 @@ fn load() -> Session {
         }
     };
     let css_path = dir.join("style.css");
-    let (style, css_origin) = match hyprland_editor_core::storage::read_source(&css_path) {
-        Ok(captured) => match Style::from_css(&captured.content) {
-            Some(style) => (style, Some(captured.identity)),
-            None => {
-                notes.push(
-                    "Your style.css was not written here; Apply replaces it (after a backup) with one made from the Look settings.".into(),
-                );
-                (Style::default(), Some(captured.identity))
+    let css_origin = match hyprland_editor_core::storage::read_source(&css_path) {
+        Ok(captured) => {
+            match Style::from_css(&captured.content) {
+                // A bar styled before the shared theme keeps its look as bar overrides.
+                Some(style) => adopt(&style),
+                None => notes.push(
+                    "Your style.css was not written here; Apply replaces it (after a backup) with one made from the theme and the Look settings.".into(),
+                ),
             }
-        },
-        Err(_) => (Style::default(), None),
+            Some(captured.identity)
+        }
+        Err(_) => None,
     };
     Session {
         bar,
-        style,
         config: File {
             path: config_path,
             origin: config_origin,
@@ -99,22 +98,32 @@ fn load() -> Session {
     }
 }
 
+/// Take `style` as the bar's overrides, unless the design already has a bar.
+fn adopt(style: &Style) {
+    super::theme::with(|c| {
+        if c.design.parts.contains_key("bar") {
+            return;
+        }
+        c.design.part("bar").program = Some("waybar".into());
+        for (key, value) in style.tokens() {
+            c.design.set_override("bar", key, value);
+        }
+    });
+    super::theme::save_later();
+}
+
+/// The bar's style: the theme, the bar's design and its overrides.
+fn style() -> Style {
+    Style::from_tokens(&super::theme::resolved("bar"))
+}
+
 /// Write the trial files and point a running trial at them (Waybar reloads on SIGUSR2).
 fn write_trial(s: &Session) -> Result<(PathBuf, PathBuf), String> {
     let dir = run::trial_dir("waybar")?;
     let (config, css) = (dir.join("config.jsonc"), dir.join("style.css"));
     std::fs::write(&config, s.bar.text()).map_err(|e| e.to_string())?;
-    std::fs::write(&css, s.style.css()).map_err(|e| e.to_string())?;
+    std::fs::write(&css, style().css()).map_err(|e| e.to_string())?;
     Ok((config, css))
-}
-
-fn toast(widget: &impl IsA<gtk::Widget>, text: &str) -> Option<adw::Toast> {
-    let overlay = widget
-        .ancestor(adw::ToastOverlay::static_type())
-        .and_downcast::<adw::ToastOverlay>()?;
-    let toast = adw::Toast::new(text);
-    overlay.add_toast(toast.clone());
-    Some(toast)
 }
 
 /// Fill `host` with the Bar page.
@@ -142,7 +151,7 @@ pub(crate) fn show(host: &gtk::Box) {
         .build();
     area.set_widget_name("bar-preview");
     area.set_draw_func(|_, cr, w, h| {
-        with(|s| waybar::draw(cr, w as f64, h as f64, &s.bar, &s.style));
+        with(|s| waybar::draw(cr, w as f64, h as f64, &s.bar, &style()));
     });
     let frame = gtk::Frame::builder().child(&area).build();
     let preview = adw::PreferencesGroup::builder()
@@ -300,7 +309,7 @@ fn toast_later(anchor: &gtk::Widget, message: String) {
 type Undo = Box<dyn Fn() -> Result<(), String>>;
 fn apply_files(s: &mut Session) -> Result<Undo, String> {
     let config = run::write_config(&s.config.path, s.config.origin.as_ref(), &s.bar.text())?;
-    let css = match run::write_config(&s.css.path, s.css.origin.as_ref(), &s.style.css()) {
+    let css = match run::write_config(&s.css.path, s.css.origin.as_ref(), &style().css()) {
         Ok(css) => css,
         Err(e) => {
             if let Some(backup) = &config.backup {
@@ -429,79 +438,30 @@ fn bar_group(changed: &Rc<dyn Fn()>) -> adw::PreferencesGroup {
     group
 }
 
-fn color_row(title: &str, value: &str, set: impl Fn(String) + 'static) -> adw::ActionRow {
-    let row = adw::ActionRow::builder().title(title).build();
-    let button = gtk::ColorDialogButton::new(Some(gtk::ColorDialog::new()));
-    if let Some(c) = waybar::parse_color(value) {
-        button.set_rgba(&c);
-    }
-    button.set_valign(gtk::Align::Center);
-    button.connect_rgba_notify(move |b| {
-        let c = b.rgba();
-        set(format!(
-            "rgba({}, {}, {}, {:.2})",
-            (c.red() * 255.).round(),
-            (c.green() * 255.).round(),
-            (c.blue() * 255.).round(),
-            c.alpha()
-        ));
-    });
-    row.add_suffix(&button);
-    row.set_activatable_widget(Some(&button));
-    row
-}
-
 fn look_group(changed: &Rc<dyn Fn()>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title("Look")
-        .description("Written to style.css")
+        .description("From the shared theme (Desktop › Theme). A change here applies to the bar only; reset it to follow the theme again. Written to style.css.")
         .build();
-    let style = with(|s| s.style.clone()).unwrap_or_default();
-    let font = adw::EntryRow::builder()
-        .title("Font")
-        .text(&style.font)
-        .build();
-    {
-        let c = changed.clone();
-        font.connect_changed(move |e| {
-            with(|s| s.style.font = e.text().to_string());
-            c();
-        });
+    let tokens = super::theme::resolved("bar");
+    let changed = {
+        let changed = changed.clone();
+        Rc::new(move || {
+            changed();
+            super::theme::save_later();
+        }) as Rc<dyn Fn()>
+    };
+    for key in waybar::STYLE_TOKENS {
+        let Some(token) = super::theme::token_info(key) else {
+            continue;
+        };
+        let value = tokens.get(key).unwrap_or_default();
+        group.add(&token_rows::row(
+            token,
+            &value,
+            token_rows::Binding::part("bar", key, changed.clone()),
+        ));
     }
-    group.add(&font);
-    let c = changed.clone();
-    group.add(&spin("Font Size", style.font_size as f64, 48., move |v| {
-        with(|s| s.style.font_size = v as u32);
-        c();
-    }));
-    type Pick = fn(&mut Style) -> &mut String;
-    let colours: [(&str, &str, Pick); 3] = [
-        ("Background", &style.background, |s| &mut s.background),
-        ("Text", &style.foreground, |s| &mut s.foreground),
-        ("Active Workspace", &style.accent, |s| &mut s.accent),
-    ];
-    for (title, value, pick) in colours {
-        let c = changed.clone();
-        group.add(&color_row(title, value, move |v| {
-            with(|s| *pick(&mut s.style) = v);
-            c();
-        }));
-    }
-    let c = changed.clone();
-    group.add(&spin("Rounding", style.rounding as f64, 50., move |v| {
-        with(|s| s.style.rounding = v as u32);
-        c();
-    }));
-    let c = changed.clone();
-    group.add(&spin(
-        "Module Padding",
-        style.padding as f64,
-        50.,
-        move |v| {
-            with(|s| s.style.padding = v as u32);
-            c();
-        },
-    ));
     group
 }
 
@@ -727,7 +687,6 @@ mod tests {
         let origin = hyprland_editor_core::storage::read_source(&config).unwrap();
         let mut session = Session {
             bar: Bar::parse(&origin.content).unwrap(),
-            style: Style::default(),
             config: File {
                 path: config.clone(),
                 origin: Some(origin.identity),

@@ -1,0 +1,562 @@
+//! The Theme section: the shared tokens every part of the desktop reads,
+//! built-in palettes, and a preview of the whole desktop drawn together.
+use super::theme::{self, Design, Tokens};
+use super::token_rows::{self, Binding};
+use adw::prelude::*;
+use gtk::cairo::Context;
+use std::rc::Rc;
+
+/// Fill `host` with the Theme page.
+pub(crate) fn show(host: &gtk::Box) {
+    while let Some(child) = host.first_child() {
+        host.remove(&child);
+    }
+    let page = adw::PreferencesPage::new();
+    page.set_widget_name("desktop-theme");
+    page.set_vexpand(true);
+    host.append(&page);
+
+    let area = gtk::DrawingArea::builder()
+        .content_height(320)
+        .hexpand(true)
+        .build();
+    area.set_widget_name("theme-preview");
+    area.set_draw_func(|_, cr, w, h| {
+        let design = theme::with(|c| c.design.clone());
+        draw(cr, w as f64, h as f64, &design);
+    });
+    let changed: Rc<dyn Fn()> = {
+        let area = area.downgrade();
+        Rc::new(move || {
+            if let Some(a) = area.upgrade() {
+                a.queue_draw();
+            }
+            theme::save_later();
+        })
+    };
+
+    page.add(&file_group(host));
+    let preview = adw::PreferencesGroup::builder()
+        .title("Preview")
+        .description("The bar, windows, a notification and the launcher in this theme. Each part can change any of these for itself on its own page.")
+        .build();
+    preview.add(&gtk::Frame::builder().child(&area).build());
+    page.add(&preview);
+    page.add(&palette_group(host));
+    let tokens = theme::with(|c| c.design.theme.clone());
+    for (title, group_tokens) in theme::GROUPS {
+        let group = adw::PreferencesGroup::builder().title(title).build();
+        for token in group_tokens {
+            let value = tokens.get(token.key).unwrap_or_default();
+            group.add(&token_rows::row(
+                token,
+                &value,
+                Binding::theme(token.key, changed.clone()),
+            ));
+        }
+        page.add(&group);
+    }
+}
+
+/// Name, where the design is saved, and Open / Save As.
+fn file_group(host: &gtk::Box) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title("Desktop Design")
+        .description(
+            "One file holds the theme and every part's design. Changes save as you make them.",
+        )
+        .build();
+    let (name, path, note) =
+        theme::with(|c| (c.design.name.clone(), c.path.clone(), c.note.clone()));
+    let name_row = adw::EntryRow::builder().title("Name").text(&name).build();
+    name_row.connect_changed(|e| {
+        let text = e.text().to_string();
+        theme::with(|c| c.design.name = text);
+        theme::save_later();
+    });
+    group.add(&name_row);
+    let saved = adw::ActionRow::builder()
+        .title(match &path {
+            Some(p) => format!("Saved in {}", p.display()),
+            None => "Not saved to a file".to_owned(),
+        })
+        .subtitle(
+            note.as_deref()
+                .unwrap_or("Share a design by sharing this file."),
+        )
+        .build();
+    saved.set_widget_name("theme-file");
+    let open = gtk::Button::builder()
+        .label("Open…")
+        .tooltip_text("Open a saved desktop design (.hyedesign)")
+        .valign(gtk::Align::Center)
+        .build();
+    let save_as = gtk::Button::builder()
+        .label("Save As…")
+        .tooltip_text("Save this design as a new file and keep editing that file")
+        .valign(gtk::Align::Center)
+        .build();
+    saved.add_suffix(&open);
+    saved.add_suffix(&save_as);
+    group.add(&saved);
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some("Desktop designs"));
+    filter.add_pattern("*.hyedesign");
+    let filters = gtk::gio::ListStore::new::<gtk::FileFilter>();
+    filters.append(&filter);
+    {
+        let (host, filters) = (host.downgrade(), filters.clone());
+        open.connect_clicked(move |b| {
+            let dialog = gtk::FileDialog::builder()
+                .title("Open Desktop Design")
+                .filters(&filters)
+                .build();
+            let window = b.root().and_downcast::<gtk::Window>();
+            let (host, anchor) = (host.clone(), b.downgrade());
+            dialog.open(window.as_ref(), gtk::gio::Cancellable::NONE, move |file| {
+                let Some(path) = file.ok().and_then(|f| f.path()) else {
+                    return;
+                };
+                match theme::load(&path) {
+                    Ok(design) => {
+                        theme::save_now();
+                        theme::replace(design, Some(path));
+                        if let Some(host) = host.upgrade() {
+                            show(&host);
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(a) = anchor.upgrade() {
+                            super::toast(&a, &e);
+                        }
+                    }
+                }
+            });
+        });
+    }
+    {
+        let host = host.downgrade();
+        save_as.connect_clicked(move |b| {
+            let name = theme::with(|c| c.design.name.clone());
+            let dialog = gtk::FileDialog::builder()
+                .title("Save Desktop Design")
+                .filters(&filters)
+                .initial_name(format!("{}.hyedesign", file_stem(&name)))
+                .build();
+            let window = b.root().and_downcast::<gtk::Window>();
+            let (host, anchor) = (host.clone(), b.downgrade());
+            dialog.save(window.as_ref(), gtk::gio::Cancellable::NONE, move |file| {
+                let Some(mut path) = file.ok().and_then(|f| f.path()) else {
+                    return;
+                };
+                if path.extension().is_none() {
+                    path.set_extension("hyedesign");
+                }
+                let design = theme::with(|c| c.design.clone());
+                match theme::save(&design, &path) {
+                    Ok(()) => {
+                        theme::replace(design, Some(path));
+                        if let Some(host) = host.upgrade() {
+                            show(&host);
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(a) = anchor.upgrade() {
+                            super::toast(&a, &e);
+                        }
+                    }
+                }
+            });
+        });
+    }
+    group
+}
+
+/// A file name from a design name: letters, digits, `-` and `_`.
+fn file_stem(name: &str) -> String {
+    let stem: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let stem = stem.trim_matches('-').to_owned();
+    if stem.is_empty() {
+        "desktop".into()
+    } else {
+        stem
+    }
+}
+
+/// Built-in palettes as swatch cards; picking one sets the colour tokens.
+fn palette_group(host: &gtk::Box) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title("Palette")
+        .description("A starting point for the colours. Picking one replaces the theme's colours; shape and text stay.")
+        .build();
+    let flow = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .homogeneous(true)
+        .min_children_per_line(2)
+        .max_children_per_line(6)
+        .row_spacing(8)
+        .column_spacing(8)
+        .build();
+    let current = theme::with(|c| c.design.theme.clone());
+    let mut lead: Option<gtk::ToggleButton> = None;
+    for palette in &theme::PALETTES {
+        let swatch = gtk::DrawingArea::builder()
+            .content_width(96)
+            .content_height(40)
+            .build();
+        let colours = palette.colours;
+        swatch.set_draw_func(move |_, cr, w, h| {
+            let (w, h) = (w as f64, h as f64);
+            fill(cr, colours[0]);
+            cr.rectangle(0., 0., w, h);
+            let _ = cr.fill();
+            rounded(cr, 6., 6., w * 0.6, h - 12., 4.);
+            fill(cr, colours[1]);
+            let _ = cr.fill();
+            for (i, c) in [colours[4], colours[6], colours[7]].iter().enumerate() {
+                cr.arc(
+                    w * 0.72 + i as f64 * 9.,
+                    h / 2.,
+                    4.,
+                    0.,
+                    std::f64::consts::TAU,
+                );
+                fill(cr, c);
+                let _ = cr.fill();
+            }
+            cr.rectangle(12., h / 2. - 2., w * 0.35, 4.);
+            fill(cr, colours[2]);
+            let _ = cr.fill();
+        });
+        let label = gtk::Label::new(Some(palette.title));
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        content.append(&swatch);
+        content.append(&label);
+        let button = gtk::ToggleButton::builder()
+            .child(&content)
+            .tooltip_text(if palette.dark {
+                "Dark palette"
+            } else {
+                "Light palette"
+            })
+            .active(palette.matches(&current))
+            .build();
+        button.add_css_class("flat");
+        button.set_widget_name(&format!("palette-{}", palette.id));
+        button.set_group(lead.as_ref());
+        lead.get_or_insert_with(|| button.clone());
+        let (host, id) = (host.downgrade(), palette.id);
+        button.connect_clicked(move |b| {
+            if !b.is_active() {
+                return;
+            }
+            let Some(p) = theme::palette(id) else { return };
+            let already = theme::with(|c| p.matches(&c.design.theme));
+            if already {
+                return;
+            }
+            theme::with(|c| p.paint(&mut c.design.theme));
+            theme::save_later();
+            if let Some(host) = host.upgrade() {
+                // Rebuilt after the click handler returns.
+                gtk::glib::idle_add_local_once(move || show(&host));
+            }
+        });
+        flow.append(&button);
+    }
+    group.add(&flow);
+    group
+}
+
+fn rgba(color: &str) -> (f64, f64, f64, f64) {
+    gtk::gdk::RGBA::parse(color).map_or((0.5, 0.5, 0.5, 1.), |c| {
+        (
+            c.red() as f64,
+            c.green() as f64,
+            c.blue() as f64,
+            c.alpha() as f64,
+        )
+    })
+}
+fn fill(cr: &Context, color: &str) {
+    let (r, g, b, a) = rgba(color);
+    cr.set_source_rgba(r, g, b, a);
+}
+fn fill_alpha(cr: &Context, color: &str, alpha: f64) {
+    let (r, g, b, _) = rgba(color);
+    cr.set_source_rgba(r, g, b, alpha);
+}
+
+pub(crate) fn rounded(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    let r = r.min(w / 2.).min(h / 2.).max(0.);
+    use std::f64::consts::PI;
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -PI / 2., 0.);
+    cr.arc(x + w - r, y + h - r, r, 0., PI / 2.);
+    cr.arc(x + r, y + h - r, r, PI / 2., PI);
+    cr.arc(x + r, y + r, r, PI, 1.5 * PI);
+    cr.close_path();
+}
+
+fn font(cr: &Context, t: &Tokens, size: f64) {
+    cr.select_font_face(
+        &t.font,
+        gtk::cairo::FontSlant::Normal,
+        if t.font_weight >= 600 {
+            gtk::cairo::FontWeight::Bold
+        } else {
+            gtk::cairo::FontWeight::Normal
+        },
+    );
+    cr.set_font_size(size);
+}
+
+fn text(cr: &Context, x: f64, y: f64, s: &str) {
+    cr.move_to(x, y);
+    let _ = cr.show_text(s);
+}
+
+fn advance(cr: &Context, s: &str) -> f64 {
+    cr.text_extents(s).map(|e| e.x_advance()).unwrap_or(0.)
+}
+
+/// The whole desktop in `design`: wallpaper, two tiled windows (Hyprland's
+/// look from the theme), the bar, a notification and the open launcher.
+pub(crate) fn draw(cr: &Context, width: f64, height: f64, design: &Design) {
+    let t = &design.theme;
+    let s = (width / 1280.).clamp(0.3, 1.5);
+    let (br, bg, bb, _) = rgba(&t.background);
+    let (ar, ag, ab, _) = rgba(&t.accent);
+    let wall = gtk::cairo::LinearGradient::new(0., 0., width, height);
+    wall.add_color_stop_rgb(
+        0.,
+        br * 0.7 + ar * 0.3,
+        bg * 0.7 + ag * 0.3,
+        bb * 0.7 + ab * 0.3,
+    );
+    wall.add_color_stop_rgb(
+        1.,
+        br * 0.9 + ar * 0.1,
+        bg * 0.9 + ag * 0.1,
+        bb * 0.9 + ab * 0.1,
+    );
+    let _ = cr.set_source(&wall);
+    cr.rectangle(0., 0., width, height);
+    let _ = cr.fill();
+
+    // Bar along the top.
+    let bar = design.resolve("bar");
+    let gap = bar.gap as f64 * s;
+    let thick = (bar.font_size as f64 * 2.4).max(20.) * s;
+    let (bx, by, bw) = (gap, gap, width - 2. * gap);
+    rounded(cr, bx, by, bw, thick, bar.radius as f64 * s);
+    fill_alpha(cr, &bar.background, bar.opacity);
+    let _ = cr.fill();
+    let size = bar.font_size as f64 * s;
+    font(cr, &bar, size);
+    let baseline = by + thick / 2. + size * 0.35;
+    let mut x = bx + bar.padding as f64 * s;
+    for n in 1..=5 {
+        let label = n.to_string();
+        let w = advance(cr, &label) + size;
+        if n == 1 {
+            rounded(
+                cr,
+                x,
+                by + thick * 0.15,
+                w,
+                thick * 0.7,
+                bar.radius as f64 * s * 0.7,
+            );
+            fill(cr, &bar.accent);
+            let _ = cr.fill();
+            fill(cr, &bar.accent_text);
+        } else {
+            fill(cr, &bar.muted);
+        }
+        text(cr, x + size / 2., baseline, &label);
+        x += w + 2. * s;
+    }
+    fill(cr, &bar.text);
+    let clock = "09:41";
+    text(cr, bx + (bw - advance(cr, clock)) / 2., baseline, clock);
+    let status = "Vol 45%   Wi-Fi   87%";
+    fill(cr, &bar.text);
+    text(
+        cr,
+        bx + bw - advance(cr, status) - bar.padding as f64 * s,
+        baseline,
+        status,
+    );
+
+    // Two tiled windows with Hyprland's borders, gaps and rounding.
+    let wgap = t.gap as f64 * s;
+    let top = by + thick + wgap;
+    let area_h = height - top - wgap;
+    let left_w = (width - 3. * wgap) * 0.55;
+    let windows = [
+        (wgap, left_w, true),
+        (2. * wgap + left_w, width - 3. * wgap - left_w, false),
+    ];
+    for (x, w, active) in windows {
+        rounded(cr, x, top, w, area_h, t.radius as f64 * s);
+        fill(cr, &t.surface);
+        let _ = cr.fill_preserve();
+        fill(cr, if active { &t.accent } else { &t.border });
+        cr.set_line_width((t.border_width as f64 * s).max(0.5));
+        let _ = cr.stroke();
+        font(cr, t, t.font_size as f64 * s);
+        fill(cr, &t.muted);
+        for line in 0..4 {
+            let y = top + (24. + line as f64 * 20.) * s;
+            if y > top + area_h - 8. * s {
+                break;
+            }
+            cr.rectangle(x + 16. * s, y, w * (0.7 - line as f64 * 0.12), 6. * s);
+            let _ = cr.fill();
+        }
+    }
+
+    // A notification card, top right under the bar.
+    let note = design.resolve("notifications");
+    let (nw, nh) = (300. * s, 76. * s);
+    let (nx, ny) = (
+        width - nw - note.gap as f64 * s * 2.,
+        top + note.gap as f64 * s,
+    );
+    rounded(cr, nx, ny, nw, nh, note.radius as f64 * s);
+    fill_alpha(cr, &note.surface, note.opacity.max(0.6));
+    let _ = cr.fill_preserve();
+    fill(cr, &note.border);
+    cr.set_line_width((note.border_width as f64 * s).max(0.5));
+    let _ = cr.stroke();
+    let pad = note.padding as f64 * s;
+    cr.arc(
+        nx + pad + 14. * s,
+        ny + nh / 2.,
+        14. * s,
+        0.,
+        std::f64::consts::TAU,
+    );
+    fill(cr, &note.accent);
+    let _ = cr.fill();
+    let size = note.font_size as f64 * s;
+    font(cr, &note, size);
+    fill(cr, &note.text);
+    text(
+        cr,
+        nx + pad + 36. * s,
+        ny + nh / 2. - size * 0.3,
+        "Download finished",
+    );
+    fill(cr, &note.muted);
+    text(
+        cr,
+        nx + pad + 36. * s,
+        ny + nh / 2. + size * 1.1,
+        "photos.zip · 24 MB",
+    );
+
+    // The launcher, open in the middle.
+    let launch = design.resolve("launcher");
+    let (lw, lh) = (440. * s, 230. * s);
+    let (lx, ly) = ((width - lw) / 2., top + (area_h - lh) / 2.);
+    rounded(cr, lx, ly, lw, lh, launch.radius as f64 * s);
+    fill_alpha(cr, &launch.background, launch.opacity.max(0.6));
+    let _ = cr.fill_preserve();
+    fill(cr, &launch.border);
+    cr.set_line_width((launch.border_width as f64 * s).max(0.5));
+    let _ = cr.stroke();
+    let pad = launch.padding as f64 * s;
+    let size = launch.font_size as f64 * s;
+    let field = size * 2.2;
+    rounded(
+        cr,
+        lx + pad,
+        ly + pad,
+        lw - 2. * pad,
+        field,
+        launch.radius as f64 * s * 0.6,
+    );
+    fill(cr, &launch.surface);
+    let _ = cr.fill();
+    font(cr, &launch, size);
+    fill(cr, &launch.text);
+    text(
+        cr,
+        lx + 2. * pad,
+        ly + pad + field / 2. + size * 0.35,
+        "fir",
+    );
+    fill(cr, &launch.accent);
+    let cursor = lx + 2. * pad + advance(cr, "fir") + 2.;
+    cr.rectangle(cursor, ly + pad + field * 0.25, 1.5, field * 0.5);
+    let _ = cr.fill();
+    let items = ["Firefox", "Files", "Fire Calculator", "Font Viewer"];
+    let row = size * 2.;
+    for (i, item) in items.iter().enumerate() {
+        let y = ly + 2. * pad + field + i as f64 * row;
+        if y + row > ly + lh - pad / 2. {
+            break;
+        }
+        if i == 0 {
+            rounded(
+                cr,
+                lx + pad,
+                y,
+                lw - 2. * pad,
+                row,
+                launch.radius as f64 * s * 0.6,
+            );
+            fill(cr, &launch.accent);
+            let _ = cr.fill();
+            fill(cr, &launch.accent_text);
+        } else {
+            fill(cr, &launch.text);
+        }
+        text(cr, lx + 2. * pad, y + row / 2. + size * 0.35, item);
+    }
+
+    cr.select_font_face(
+        "sans-serif",
+        gtk::cairo::FontSlant::Normal,
+        gtk::cairo::FontWeight::Normal,
+    );
+    cr.set_font_size(11.);
+    cr.set_source_rgba(1., 1., 1., 0.7);
+    text(cr, 8., height - 8., "Preview");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn the_preview_draws_every_palette_and_part_override() {
+        let surface =
+            gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, 640, 360).unwrap();
+        let cr = Context::new(&surface).unwrap();
+        for p in &theme::PALETTES {
+            let mut d = Design::default();
+            p.paint(&mut d.theme);
+            d.set_override("launcher", "radius", serde_json::json!(0));
+            draw(&cr, 640., 360., &d);
+        }
+        // Tiny sizes don't panic.
+        draw(&cr, 10., 10., &Design::default());
+    }
+    #[test]
+    fn file_names_come_from_design_names() {
+        assert_eq!(file_stem("My Desktop"), "My-Desktop");
+        assert_eq!(file_stem("  /// "), "desktop");
+        assert_eq!(file_stem("a_b-c"), "a_b-c");
+    }
+}

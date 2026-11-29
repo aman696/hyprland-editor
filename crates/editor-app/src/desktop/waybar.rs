@@ -1,6 +1,7 @@
 //! Waybar designer model: the bar's JSON config (kept whole, so keys this app
 //! doesn't edit survive), a style turned into `style.css`, a drawn preview, and
 //! the files Try and Apply write.
+use super::theme::{hex, with_alpha, Tokens};
 use serde_json::{json, Map, Value};
 
 /// Built-in modules offered in the layout editor: (name, label, sample text).
@@ -43,6 +44,8 @@ pub(crate) struct Style {
     pub background: String,
     pub foreground: String,
     pub accent: String,
+    /// Text on the active workspace; empty uses the background colour.
+    pub accent_text: String,
     pub rounding: u32,
     pub padding: u32,
 }
@@ -55,6 +58,7 @@ impl Default for Style {
             background: "rgba(30, 30, 46, 0.85)".into(),
             foreground: "#cdd6f4".into(),
             accent: "#89b4fa".into(),
+            accent_text: String::new(),
             rounding: 10,
             padding: 10,
         }
@@ -63,7 +67,56 @@ impl Default for Style {
 
 const STYLE_MARKER: &str = "/* hyprland-editor style: ";
 
+/// The tokens the bar's style is made from, in the order its Look rows show them.
+pub(crate) const STYLE_TOKENS: [&str; 9] = [
+    "font",
+    "font_size",
+    "background",
+    "opacity",
+    "text",
+    "accent",
+    "accent_text",
+    "radius",
+    "padding",
+];
+
 impl Style {
+    /// The bar's style from the tokens it resolves to.
+    pub fn from_tokens(t: &Tokens) -> Style {
+        Style {
+            font: t.font.clone(),
+            font_size: t.font_size,
+            background: with_alpha(&t.background, t.opacity),
+            foreground: t.text.clone(),
+            accent: t.accent.clone(),
+            accent_text: t.accent_text.clone(),
+            rounding: t.radius,
+            padding: t.padding,
+        }
+    }
+    /// This style as token overrides (a bar styled before the shared theme).
+    pub fn tokens(&self) -> Vec<(&'static str, Value)> {
+        let mut out = vec![
+            ("font", json!(self.font)),
+            ("font_size", json!(self.font_size)),
+            ("radius", json!(self.rounding)),
+            ("padding", json!(self.padding)),
+        ];
+        if let Some((bg, alpha)) = hex(&self.background) {
+            out.push(("background", json!(bg)));
+            out.push(("opacity", json!((alpha * 100.).round() / 100.)));
+        }
+        for (key, colour) in [
+            ("text", &self.foreground),
+            ("accent", &self.accent),
+            ("accent_text", &self.accent_text),
+        ] {
+            if let Some((c, _)) = hex(colour) {
+                out.push((key, json!(c)));
+            }
+        }
+        out
+    }
     pub fn css(&self) -> String {
         let marker = serde_json::to_string(self).unwrap_or_default();
         format!(
@@ -78,7 +131,11 @@ impl Style {
             bg = self.background,
             fg = self.foreground,
             accent = self.accent,
-            bgsolid = solid(&self.background),
+            bgsolid = if self.accent_text.is_empty() {
+                solid(&self.background)
+            } else {
+                self.accent_text.clone()
+            },
             r = self.rounding,
             pad = self.padding,
         )
@@ -559,6 +616,25 @@ mod tests {
         assert!(css.contains("color: rgb(30, 30, 46)"), "{css}");
         assert_eq!(Style::from_css(&css), Some(style));
         assert_eq!(Style::from_css("window#waybar {}"), None);
+    }
+    #[test]
+    fn styles_come_from_tokens_and_old_styles_become_overrides() {
+        let t = Tokens {
+            opacity: 0.5,
+            accent_text: "#000000".into(),
+            ..Tokens::default()
+        };
+        let style = Style::from_tokens(&t);
+        assert!(style.background.ends_with("0.50)"), "{}", style.background);
+        assert!(style.css().contains("color: #000000"));
+        let mut design = super::super::theme::Design::default();
+        for (key, value) in Style::default().tokens() {
+            design.set_override("bar", key, value);
+        }
+        let back = Style::from_tokens(&design.resolve("bar"));
+        assert_eq!(back.background, Style::default().background);
+        assert_eq!(back.foreground, Style::default().foreground);
+        assert_eq!(back.rounding, Style::default().rounding);
     }
     #[test]
     fn clock_formats_use_strftime_codes() {

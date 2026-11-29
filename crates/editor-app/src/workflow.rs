@@ -1284,6 +1284,7 @@ pub(super) fn connect_close(window: &adw::ApplicationWindow, state: &Shared) {
     window.connect_destroy(|_| {
         super::studio::revert_on_close();
         super::desktop::run::stop_all();
+        super::desktop::theme::save_now();
     });
     window.connect_close_request(move|window|{
         if !state.borrow().dirty(){return gtk::glib::Propagation::Proceed;}

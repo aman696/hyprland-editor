@@ -4,6 +4,9 @@
 //! rest, and hosts that part's designer.
 mod bar_page;
 pub(crate) mod run;
+pub(crate) mod theme;
+mod theme_page;
+mod token_rows;
 pub(crate) mod tools;
 pub(crate) mod waybar;
 
@@ -19,7 +22,14 @@ pub(super) struct Section {
 }
 
 /// Sidebar order. `lockscreen` is built by `lockscreen.rs`, the rest here.
-pub(super) const SECTIONS: [Section; 6] = [
+pub(super) const SECTIONS: [Section; 7] = [
+    Section {
+        name: "theme",
+        title: "Theme",
+        icon: "applications-graphics-symbolic",
+        description: "The colours, shapes and fonts every part of the desktop shares.",
+        tools: &[],
+    },
     Section {
         name: "bar",
         title: "Bar",
@@ -135,6 +145,16 @@ pub(super) fn tools_group(section: &Section) -> adw::PreferencesGroup {
     group
 }
 
+/// Show `text` in the window's toast overlay.
+pub(super) fn toast(widget: &impl IsA<gtk::Widget>, text: &str) -> Option<adw::Toast> {
+    let overlay = widget
+        .ancestor(adw::ToastOverlay::static_type())
+        .and_downcast::<adw::ToastOverlay>()?;
+    let toast = adw::Toast::new(text);
+    overlay.add_toast(toast.clone());
+    Some(toast)
+}
+
 /// The Bar designer's config text (tests).
 #[cfg(test)]
 pub(super) fn bar_text() -> Option<String> {
@@ -150,9 +170,10 @@ pub(super) fn show(host: &gtk::Box, section: &Section) {
     while let Some(child) = host.first_child() {
         host.remove(&child);
     }
-    if section.name == "bar" {
-        bar_page::show(host);
-        return;
+    match section.name {
+        "theme" => return theme_page::show(host),
+        "bar" => return bar_page::show(host),
+        _ => {}
     }
     let page = page(section);
     page.set_vexpand(true);
@@ -180,7 +201,7 @@ mod tests {
     #[test]
     fn every_section_lists_tools_with_unique_ids() {
         let mut ids = std::collections::BTreeSet::new();
-        for s in &SECTIONS {
+        for s in SECTIONS.iter().filter(|s| s.name != "theme") {
             assert!(!s.tools.is_empty(), "{}", s.name);
             for t in s.tools {
                 assert!(ids.insert(t.id), "{} listed twice", t.id);
