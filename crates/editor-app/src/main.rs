@@ -834,7 +834,112 @@ fn overview(s: &State) -> theme::Overview {
             }),
     }
 }
-/// Saved (imported) values against the draft, drawn on a mock desktop.
+/// What Try on Hyprland sends for one setting: a keyword line for native
+/// `.conf` configs (`true`), or a Lua `hl.config` otherwise.
+fn live_payload(s: &State, setting: &Setting, value: Value) -> Result<(bool, String), String> {
+    let mut draft = Draft::new(&setting.version);
+    draft.values.insert(setting.id.clone(), value);
+    if s.legacy_sources.contains_key(&setting.version) {
+        let workspace = hyprland_editor_core::workspace::Workspace::new(draft);
+        Ok((true, live_native::keywords(&workspace, &s.catalogue)?))
+    } else {
+        Ok((false, draft.export_lua(&s.catalogue)?))
+    }
+}
+fn live_job(
+    s: &State,
+    setting: &Setting,
+    value: Value,
+) -> Result<Box<dyn FnOnce() -> Result<String, String> + Send>, String> {
+    Ok(match live_payload(s, setting, value)? {
+        (true, lines) => Box::new(move || hyprland_editor_discovery::live_keywords(&lines)),
+        (false, lua) => Box::new(move || hyprland_editor_discovery::live_eval(&lua)),
+    })
+}
+
+/// Try on Hyprland applies the form's value to the running compositor now;
+/// Revert reloads the config from disk. Files are not changed.
+fn live_row(
+    state: &Shared,
+    setting: &Setting,
+    getter: Rc<dyn Fn() -> Result<Value, String>>,
+) -> gtk::Box {
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let try_it = gtk::Button::with_label("Try on Hyprland");
+    try_it.add_css_class("suggested-action");
+    try_it.set_tooltip_text(Some(
+        "Apply this value to your running Hyprland now. Files are not changed.",
+    ));
+    let revert = gtk::Button::with_label("Revert");
+    revert.set_tooltip_text(Some("Reload your config from disk (hyprctl reload)"));
+    buttons.append(&try_it);
+    buttons.append(&revert);
+    column.append(&buttons);
+    let note = label("See the change on your desktop right away; Revert or closing the app goes back to your config.");
+    note.add_css_class("dim-label");
+    column.append(&note);
+    let (state, setting) = (state.clone(), setting.clone());
+    let report = note.downgrade();
+    try_it.connect_clicked(move |button| {
+        let job = getter().and_then(|value| live_job(&state.borrow(), &setting, value));
+        let job = match job {
+            Ok(job) => job,
+            Err(e) => {
+                if let Some(note) = report.upgrade() {
+                    note.set_text(&e);
+                }
+                return;
+            }
+        };
+        button.set_sensitive(false);
+        let (button, report) = (button.downgrade(), report.clone());
+        gtk::glib::spawn_future_local(async move {
+            let result = gtk::gio::spawn_blocking(job)
+                .await
+                .unwrap_or_else(|_| Err("Live worker failed".into()));
+            if let Some(button) = button.upgrade() {
+                button.set_sensitive(true);
+            }
+            let text = match result {
+                Ok(reply) if hyprland_editor_discovery::live_accepted(&reply) => {
+                    studio::LIVE_TRIAL.store(true, std::sync::atomic::Ordering::Relaxed);
+                    "Applied to Hyprland. Revert or close the app to go back to your config."
+                        .to_string()
+                }
+                Ok(reply) => format!(
+                    "Hyprland replied: {}",
+                    reply.lines().next().unwrap_or_default()
+                ),
+                Err(e) => format!("Could not reach Hyprland: {e}"),
+            };
+            if let Some(note) = report.upgrade() {
+                note.set_text(&text);
+            }
+        });
+    });
+    let report = note.downgrade();
+    revert.connect_clicked(move |_| {
+        let report = report.clone();
+        gtk::glib::spawn_future_local(async move {
+            let result = gtk::gio::spawn_blocking(hyprland_editor_discovery::live_reload)
+                .await
+                .unwrap_or_else(|_| Err("Live worker failed".into()));
+            if result.is_ok() {
+                studio::LIVE_TRIAL.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
+            if let Some(note) = report.upgrade() {
+                note.set_text(&match result {
+                    Ok(_) => "Hyprland reloaded your config from disk.".to_string(),
+                    Err(e) => format!("Revert failed: {e}"),
+                });
+            }
+        });
+    });
+    column
+}
+
+/// Imported (or saved) values against the draft, drawn on a mock desktop.
 /// The preview follows the form as you type: each frame draws the draft with
 /// the form's current value.
 fn preview_group(
@@ -920,6 +1025,7 @@ fn detail(state: &Shared, panel: &gtk::Box, setting: &Setting, status: &gtk::Lab
     };
     group.set_description(Some(&origin));
     panel.append(&group);
+    panel.append(&live_row(state, setting, getter.clone()));
     if settings_preview::COVERED.contains(&setting.id.as_str()) {
         panel.append(&preview_group(&state.borrow(), setting, getter.clone()));
     }
@@ -1269,6 +1375,10 @@ fn test_settings_previews(window: &adw::ApplicationWindow) {
             area.is_drawable() && area.width() > 100,
             "{id}: preview not drawn"
         );
+        assert!(test_support::descendants(panel.upcast_ref())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .any(|b| b.label().as_deref() == Some("Try on Hyprland")));
         if ["general:layout", "master:orientation"].contains(&id) {
             let picker = test_support::descendants(panel.upcast_ref())
                 .into_iter()
@@ -1277,6 +1387,15 @@ fn test_settings_previews(window: &adw::ApplicationWindow) {
             assert!(picker.model().unwrap().n_items() >= 4, "{id}");
         }
     }
+    let border = catalogue
+        .iter()
+        .find(|s| s.version == BASELINE && s.id == "general:border_size")
+        .unwrap();
+    let (native, lua) = live_payload(&state.borrow(), border, Value::Int(6)).unwrap();
+    assert!(
+        !native && lua.contains("border_size") && lua.contains('6'),
+        "{lua}"
+    );
     test_support::capture(&host, "settings-preview-border_size.png");
     host.destroy();
     // A new floating window rule shows its effect in What Changes.

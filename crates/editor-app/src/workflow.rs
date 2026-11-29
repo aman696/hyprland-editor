@@ -1714,6 +1714,19 @@ pub(super) fn test_stock_configs(window: &adw::ApplicationWindow) {
                 .insert("general:border_size".into(), Value::Int(6));
         }
         assert!(state.borrow().dirty());
+        // Try on Hyprland sends just this setting, in the config's own syntax.
+        let border = catalogue
+            .iter()
+            .find(|s| s.version == BASELINE && s.id == "general:border_size")
+            .unwrap();
+        let (native, payload) =
+            super::live_payload(&state.borrow(), border, Value::Int(6)).unwrap();
+        assert_eq!(native, name.ends_with(".conf"), "{payload}");
+        assert!(
+            payload.contains("border_size") && payload.contains('6'),
+            "{payload}"
+        );
+        assert!(!payload.contains("gaps_in"), "{payload}");
         // "What Changes" names exactly the edit.
         let rows = super::changes::rows(&state.borrow());
         assert_eq!(rows.len(), 1, "{name}: {rows:?}");
