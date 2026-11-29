@@ -1657,7 +1657,7 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     let monitor_editor = gtk::Button::with_label("Edit Monitors");
     workflow::connect_live(&live, &window, &state, &status, &selection, &panel);
     workflow::connect_source_copy(&source_copy, &window, &state);
-    changes::connect(&what_changes, &window, &state, &status);
+    changes::connect(&what_changes, &window, &state, &status, &selection);
     workflow::connect_diagnostics(&diagnostics, &window, &state);
     workflow::connect_reattach(&reattach, &window, &state, &status);
     reconciliation::connect(&reconcile, &window, &state, &status, &selection, &panel);

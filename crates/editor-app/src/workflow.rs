@@ -1564,7 +1564,7 @@ pub(super) fn test_stock_configs(window: &adw::ApplicationWindow) {
             rows[0].text.starts_with("general:border_size: ") && rows[0].text.ends_with(" → 6"),
             "{name}: {rows:?}"
         );
-        let changes = super::changes::show(window, &state, &status);
+        let changes = super::changes::show(window, &state, &status, Some(&selection));
         let context = gtk::glib::MainContext::default();
         for _ in 0..20 {
             while context.pending() {
@@ -1573,6 +1573,17 @@ pub(super) fn test_stock_configs(window: &adw::ApplicationWindow) {
             std::thread::sleep(Duration::from_millis(5));
         }
         super::test_support::capture(&changes, &format!("{name}-what-changes.png"));
+        // The test's main list is empty, so the setting row reports the filter.
+        let row = super::test_support::descendants(changes.upcast_ref())
+            .into_iter()
+            .find_map(|w| w.downcast::<adw::ActionRow>().ok())
+            .expect("a setting row");
+        adw::prelude::ActionRowExt::activate(&row);
+        assert!(
+            status.text().contains("general:border_size is hidden"),
+            "{}",
+            status.text()
+        );
         changes.destroy();
         let save = gtk::Button::new();
         connect_save_at(&save, window, &state, &status, Some(root.path().into()));

@@ -50,6 +50,8 @@ pub(super) fn baseline_values(s: &State, version: &str) -> BTreeMap<String, Valu
 pub(super) struct Row {
     pub family: &'static str,
     pub text: String,
+    /// The setting a settings row selects in the main list.
+    pub setting: Option<String>,
 }
 
 /// Setting rows: `id: old → new`, with "default" for an absent value.
@@ -65,6 +67,7 @@ pub(super) fn value_rows(
         .map(|k| Row {
             family: "Settings",
             text: format!("{k}: {} → {}", text(saved.get(k)), text(draft.get(k))),
+            setting: Some(k.clone()),
         })
         .collect()
 }
@@ -89,6 +92,7 @@ pub(super) fn line_rows(family: &'static str, saved: &str, draft: &str) -> Vec<R
         .map(|(line, what)| Row {
             family,
             text: format!("{what}: {}", line.trim()),
+            setting: None,
         })
         .collect()
 }
@@ -112,6 +116,7 @@ fn family<T: PartialEq>(
         _ => rows.push(Row {
             family,
             text: "Changed (open the editor to review)".into(),
+            setting: None,
         }),
     }
 }
@@ -191,6 +196,7 @@ pub(super) fn show(
     window: &adw::ApplicationWindow,
     state: &Shared,
     status: &gtk::Label,
+    selection: Option<&gtk::SingleSelection>,
 ) -> adw::Window {
     let rows = rows(&state.borrow());
     let (win, root, content) = super::controls::editor_window(window, "What Changes", 720);
@@ -200,7 +206,7 @@ pub(super) fn show(
     let intro = super::label(if rows.is_empty() {
         "The draft matches the imported configuration: nothing changes."
     } else {
-        "Differences between the imported configuration (or the saved project) and the draft. Select a declaration to open its editor."
+        "Differences between the imported configuration (or the saved project) and the draft. Select a row to open its setting or editor."
     });
     intro.add_css_class("dim-label");
     content.append(&intro);
@@ -222,7 +228,31 @@ pub(super) fn show(
             .title_lines(3)
             .build();
         item.add_css_class("monospace");
-        if let Some(open) = editor(row.family) {
+        if let (Some(id), Some(selection)) = (&row.setting, selection) {
+            item.set_activatable(true);
+            item.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+            let (selection, status, id) = (selection.clone(), status.clone(), id.clone());
+            let dialog = win.downgrade();
+            item.connect_activated(move |_| {
+                let found = (0..selection.n_items()).find(|i| {
+                    selection
+                        .item(*i)
+                        .and_downcast::<gtk::StringObject>()
+                        .is_some_and(|s| s.string() == id.as_str())
+                });
+                match found {
+                    Some(index) => {
+                        selection.set_selected(index);
+                        if let Some(dialog) = dialog.upgrade() {
+                            dialog.close();
+                        }
+                    }
+                    None => status.set_text(&format!(
+                        "{id} is hidden by the search or category filter; clear it to show the setting."
+                    )),
+                }
+            });
+        } else if let Some(open) = editor(row.family) {
             item.set_activatable(true);
             item.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
             let (window, state, status) = (window.downgrade(), state.clone(), status.clone());
@@ -255,11 +285,17 @@ pub(super) fn connect(
     window: &adw::ApplicationWindow,
     state: &Shared,
     status: &gtk::Label,
+    selection: &gtk::SingleSelection,
 ) {
-    let (window, state, status) = (window.downgrade(), state.clone(), status.clone());
+    let (window, state, status, selection) = (
+        window.downgrade(),
+        state.clone(),
+        status.clone(),
+        selection.clone(),
+    );
     button.connect_clicked(move |_| {
         if let Some(window) = window.upgrade() {
-            show(&window, &state, &status);
+            show(&window, &state, &status, Some(&selection));
         }
     });
 }
