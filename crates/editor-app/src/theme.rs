@@ -212,6 +212,8 @@ pub struct Overview {
     pub counts: std::collections::BTreeMap<&'static str, usize>,
     /// Number of differences from the import, for the summary row.
     pub changes: usize,
+    /// The imported Lua file loads other files with `require` that were not read.
+    pub modules: bool,
 }
 
 fn row(title: &str, subtitle: &str, icon: &str) -> adw::ActionRow {
@@ -252,6 +254,14 @@ pub fn home(panel: &gtk::Box, overview: &Overview) {
             );
             (r, "Import…", "win.import")
         }
+        Some(path) if overview.modules => {
+            let r = row(
+                &format!("{path} loads other files"),
+                "Its settings and binds live in the files it requires, which have not been read yet. Allow its folder to load them.",
+                "dialog-warning-symbolic",
+            );
+            (r, "Load Module Files…", "win.source-modules")
+        }
         Some(path) => {
             let r = row(
                 &format!("Editing {path}"),
@@ -268,7 +278,7 @@ pub fn home(panel: &gtk::Box, overview: &Overview) {
     let go = gtk::Button::with_label(button);
     go.set_valign(gtk::Align::Center);
     go.set_action_name(Some(action));
-    if overview.source.is_none() {
+    if overview.source.is_none() || overview.modules {
         go.add_css_class("suggested-action");
     }
     status.add_suffix(&go);

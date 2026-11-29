@@ -819,6 +819,16 @@ fn overview(s: &State) -> theme::Overview {
         source: s.source_origins.get(v).map(SourceIdentity::display_path),
         counts,
         changes: changes::rows(s).len(),
+        // Unresolved `require` calls and no module graph kept yet.
+        modules: !s.source_graphs.contains_key(v)
+            && s.sources.get(v).is_some_and(|doc| {
+                let lines: Vec<&str> = doc.source.lines().collect();
+                doc.report.diagnostics.iter().any(|d| {
+                    lines
+                        .get(d.line.wrapping_sub(1))
+                        .is_some_and(|l| l.contains("require"))
+                })
+            }),
     }
 }
 /// Saved (imported) values against the draft, drawn on a mock desktop.

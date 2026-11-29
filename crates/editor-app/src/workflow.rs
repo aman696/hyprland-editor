@@ -1729,9 +1729,21 @@ pub(super) fn test_stock_configs(window: &adw::ApplicationWindow) {
         let root = super::test_support::TempDir::new("hint");
         let path = root.path().join(name);
         std::fs::write(&path, source).unwrap();
-        let message = read_import(path, catalogue.clone(), BASELINE.into())
-            .unwrap()
-            .message;
+        let imported = read_import(path, catalogue.clone(), BASELINE.into()).unwrap();
+        let message = imported.message.clone();
+        if name.ends_with(".lua") {
+            // The home page says the file loads others and offers to load them.
+            let state = super::initial_state();
+            let status = gtk::Label::new(None);
+            let version = gtk::DropDown::from_strings(&[BASELINE, "audited-main"]);
+            let selection = gtk::SingleSelection::new(Some(gtk::StringList::new(&[])));
+            let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            apply_import(imported, &state, &status, &version, &selection, &panel);
+            assert!(super::test_support::descendants(panel.upcast_ref())
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Button>().ok())
+                .any(|b| b.label().as_deref() == Some("Load Module Files…")));
+        }
         if hint.is_empty() {
             assert!(!message.contains("Included Files"), "{message}");
         } else {
