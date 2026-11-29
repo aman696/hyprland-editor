@@ -123,6 +123,17 @@ struct View {
     changes: gtk::ListBox,
     config: gtk::ListBox,
     live: RefCell<Option<Vec<LiveBind>>>,
+    /// Overrides mode: Disable and Replace write `hl.unbind`/`hl.bind` to the
+    /// overrides file. A config edited directly changes binds in Edit Bindings.
+    editable: bool,
+}
+
+/// Whether the edited source is this app's overrides file.
+pub(super) fn overrides_mode(state: &Shared) -> bool {
+    let s = state.borrow();
+    s.source_origins
+        .get(&s.draft.version)
+        .is_some_and(|o| o.display_path().ends_with("/hyprland-editor.lua"))
 }
 
 fn row(title: &str, subtitle: &str) -> adw::ActionRow {
@@ -161,6 +172,7 @@ impl View {
         while let Some(child) = self.changes.first_child() {
             self.changes.remove(&child);
         }
+        self.changes.set_visible(self.editable);
         for chord in &draft.unbinds {
             let keys = chord.text();
             let state = match &live {
@@ -239,7 +251,7 @@ impl View {
                 continue;
             }
             let r = row(&bind.keys, &subtitle);
-            if bind.submap.is_empty() {
+            if bind.submap.is_empty() && self.editable {
                 if disabled(&bind.keys) {
                     r.add_css_class("dim-label");
                     let restore_b = button("Restore");
@@ -445,10 +457,30 @@ pub(super) fn show(
     status: &gtk::Label,
     live: Option<Vec<LiveBind>>,
 ) -> adw::Window {
+    let editable = overrides_mode(state);
     let (win, root, content) = super::controls::editor_window(window, "Your Shortcuts", 760);
-    let intro = label("Shortcuts your running Hyprland has. Disable or replace them here; the changes go to your draft and are written to your overrides file with Review Source Copy → Replace My Config. Try Live applies them for a test.");
+    let intro = label(if editable {
+        "Shortcuts your running Hyprland has. Disable or replace them here; the changes go to your draft and are written to your overrides file with Review Source Copy → Replace My Config. Try Live applies them for a test."
+    } else {
+        "Shortcuts your running Hyprland has, for reference. Your config is edited directly, so change its binds in Edit Bindings, where they keep their real actions. (Disabling and replacing here is for overrides mode, used with configs built by code.)"
+    });
     intro.add_css_class("dim-label");
     content.append(&intro);
+    if !editable {
+        let edit = gtk::Button::with_label("Edit Bindings…");
+        edit.set_halign(gtk::Align::Start);
+        edit.add_css_class("suggested-action");
+        let w = window.downgrade();
+        edit.connect_clicked(move |b| {
+            if let Some(w) = w.upgrade() {
+                WidgetExt::activate_action(&w, "win.bindings", None).ok();
+            }
+            if let Some(win) = b.root().and_downcast::<gtk::Window>() {
+                win.close();
+            }
+        });
+        content.append(&edit);
+    }
     let message = label("");
     content.append(&message);
     let tools = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -459,11 +491,13 @@ pub(super) fn show(
     let add = gtk::Button::with_label("Add Shortcut…");
     let refresh = gtk::Button::with_label("Refresh");
     tools.append(&search);
+    add.set_visible(editable);
     tools.append(&add);
     tools.append(&refresh);
     content.append(&tools);
     let changes_title = label("Your changes");
     changes_title.add_css_class("heading");
+    changes_title.set_visible(editable);
     content.append(&changes_title);
     let changes = gtk::ListBox::new();
     changes.add_css_class("boxed-list");
@@ -494,6 +528,7 @@ pub(super) fn show(
         changes,
         config,
         live: RefCell::new(live),
+        editable,
     });
     let v = view.clone();
     search.connect_search_changed(move |_| v.render());

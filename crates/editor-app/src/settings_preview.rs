@@ -5,7 +5,7 @@ use hyprland_editor_core::{Setting, Value};
 use std::{collections::BTreeMap, f64::consts::PI};
 
 /// Settings the preview draws, in the order the owner asked for.
-pub(super) const COVERED: [&str; 18] = [
+pub(super) const COVERED: [&str; 19] = [
     "general:gaps_in",
     "general:gaps_out",
     "general:border_size",
@@ -24,6 +24,7 @@ pub(super) const COVERED: [&str; 18] = [
     "general:layout",
     "master:mfact",
     "dwindle:default_split_ratio",
+    "master:orientation",
 ];
 
 type Rgba = [f64; 4];
@@ -47,6 +48,9 @@ pub(super) struct Look {
     /// 0 = dwindle, 1 = master.
     master: f64,
     mfact: f64,
+    /// Weights of the master orientations left, right, top, bottom, center
+    /// (one-hot for a value; mixed while morphing).
+    orientation: [f64; 5],
     split: f64,
     pub target: Target,
 }
@@ -185,6 +189,16 @@ impl Look {
                 _ => 0.,
             },
             mfact: num("master:mfact", 0.55),
+            orientation: {
+                let index = match get("master:orientation") {
+                    Some(Value::String(o)) => ORIENTATIONS.iter().position(|x| *x == o),
+                    _ => None,
+                }
+                .unwrap_or(0);
+                let mut weights = [0.; 5];
+                weights[index] = 1.;
+                weights
+            },
             split: num("dwindle:default_split_ratio", 1.),
             target: Target::default(),
         }
@@ -209,6 +223,7 @@ impl Look {
             shadow_range: l(a.shadow_range, b.shadow_range),
             shadow_color: c(a.shadow_color, b.shadow_color),
             master: l(a.master, b.master),
+            orientation: [0, 1, 2, 3, 4].map(|i| l(a.orientation[i], b.orientation[i])),
             mfact: l(a.mfact, b.mfact),
             split: l(a.split, b.split),
             target: Target {
@@ -275,20 +290,145 @@ fn dwindle(mut rest: Rect, n: usize, ratio: f64) -> Vec<Rect> {
     out.push(rest);
     out
 }
-/// Master: one window at `mfact` of the width on the left, the rest stacked.
-fn master(area: Rect, n: usize, mfact: f64) -> Vec<Rect> {
+const ORIENTATIONS: [&str; 5] = ["left", "right", "top", "bottom", "center"];
+/// Stack `n` windows in a column (or a row) filling `area`.
+fn stack(area: Rect, n: usize, column: bool) -> Vec<Rect> {
+    (0..n)
+        .map(|i| {
+            if column {
+                let h = area.h / n as f64;
+                Rect {
+                    y: area.y + h * i as f64,
+                    h,
+                    ..area
+                }
+            } else {
+                let w = area.w / n as f64;
+                Rect {
+                    x: area.x + w * i as f64,
+                    w,
+                    ..area
+                }
+            }
+        })
+        .collect()
+}
+/// Master: one window taking `mfact` of the area on the side `orientation`
+/// names (0 left … 4 center), the rest stacked beside it.
+fn master_at(area: Rect, n: usize, mfact: f64, orientation: usize) -> Vec<Rect> {
     if n == 1 {
         return vec![area];
     }
-    let w = area.w * mfact.clamp(0.05, 0.95);
-    let h = area.h / (n - 1) as f64;
-    let mut out = vec![Rect { w, ..area }];
-    out.extend((0..n - 1).map(|i| Rect {
-        x: area.x + w,
-        y: area.y + h * i as f64,
-        w: area.w - w,
-        h,
-    }));
+    let f = mfact.clamp(0.05, 0.95);
+    let (w, h) = (area.w * f, area.h * f);
+    let rest = n - 1;
+    let (main, others) = match orientation {
+        1 => (
+            Rect {
+                x: area.x + area.w - w,
+                w,
+                ..area
+            },
+            stack(
+                Rect {
+                    w: area.w - w,
+                    ..area
+                },
+                rest,
+                true,
+            ),
+        ),
+        2 => (
+            Rect { h, ..area },
+            stack(
+                Rect {
+                    y: area.y + h,
+                    h: area.h - h,
+                    ..area
+                },
+                rest,
+                false,
+            ),
+        ),
+        3 => (
+            Rect {
+                y: area.y + area.h - h,
+                h,
+                ..area
+            },
+            stack(
+                Rect {
+                    h: area.h - h,
+                    ..area
+                },
+                rest,
+                false,
+            ),
+        ),
+        4 if rest >= 2 => {
+            // Hyprland alternates the stack between the right and left sides.
+            let side = (area.w - w) / 2.;
+            let right = rest.div_ceil(2);
+            let mut others = stack(
+                Rect {
+                    x: area.x + side + w,
+                    w: side,
+                    ..area
+                },
+                right,
+                true,
+            );
+            others.extend(stack(Rect { w: side, ..area }, rest - right, true));
+            (
+                Rect {
+                    x: area.x + side,
+                    w,
+                    ..area
+                },
+                others,
+            )
+        }
+        _ => (
+            Rect { w, ..area },
+            stack(
+                Rect {
+                    x: area.x + w,
+                    w: area.w - w,
+                    ..area
+                },
+                rest,
+                true,
+            ),
+        ),
+    };
+    let mut out = vec![main];
+    out.extend(others);
+    out
+}
+/// The master layout blended over orientation weights.
+fn master(area: Rect, n: usize, mfact: f64, weights: [f64; 5]) -> Vec<Rect> {
+    let total: f64 = weights.iter().sum::<f64>().max(1e-9);
+    let mut out = vec![
+        Rect {
+            x: 0.,
+            y: 0.,
+            w: 0.,
+            h: 0.
+        };
+        n
+    ];
+    for (orientation, weight) in weights.iter().enumerate() {
+        if *weight <= 0. {
+            continue;
+        }
+        for (slot, r) in out.iter_mut().zip(master_at(area, n, mfact, orientation)) {
+            let k = weight / total;
+            slot.x += r.x * k;
+            slot.y += r.y * k;
+            slot.w += r.w * k;
+            slot.h += r.h * k;
+        }
+    }
     out
 }
 fn rounded(cr: &cairo::Context, r: Rect, radius: f64) {
@@ -359,7 +499,7 @@ pub(super) fn draw(cr: &cairo::Context, width: f64, height: f64, look: &Look, ca
     };
     let tiled = |n: usize| -> Vec<Rect> {
         let dwindle = dwindle(grown, n, look.split);
-        let master = master(grown, n, look.mfact);
+        let master = master(grown, n, look.mfact, look.orientation);
         dwindle
             .into_iter()
             .zip(master)
@@ -627,8 +767,20 @@ mod tests {
         };
         let d = dwindle(area, 3, 1.);
         assert_eq!((d[0].w, d[1].h, d[2].y), (100., 50., 50.));
-        let m = master(area, 3, 0.75);
+        let m = master(area, 3, 0.75, [1., 0., 0., 0., 0.]);
         assert_eq!((m[0].w, m[1].x, m[2].h), (150., 150., 50.));
+        let right = master(area, 3, 0.75, [0., 1., 0., 0., 0.]);
+        assert_eq!((right[0].x, right[1].x), (50., 0.));
+        let top = master(area, 3, 0.5, [0., 0., 1., 0., 0.]);
+        assert_eq!((top[0].h, top[1].y, top[2].x), (50., 50., 100.));
+        let center = master(area, 4, 0.5, [0., 0., 0., 0., 1.]);
+        assert_eq!((center[0].x, center[1].x, center[3].x), (50., 150., 0.));
+        let mut values = BTreeMap::new();
+        values.insert("master:orientation".into(), Value::String("center".into()));
+        assert_eq!(
+            Look::of(&values, &catalogue, BASELINE).orientation,
+            [0., 0., 0., 0., 1.]
+        );
         let mut values = BTreeMap::new();
         values.insert("general:layout".into(), Value::String("master".into()));
         assert_eq!(Look::of(&values, &catalogue, BASELINE).master, 1.);

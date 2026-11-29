@@ -22,6 +22,7 @@ jobs:
       - run: python3 -B scripts/native_build_probe.py --check
       - run: python3 -B scripts/native_selection_probe.py
       - run: python3 scripts/generate_catalogue.py --check
+      - run: python3 scripts/generate_setting_choices.py --check
       - run: python3 scripts/generate_actions.py --check
       - run: python3 scripts/workspace_source_probe.py
       - run: python3 scripts/rule_source_probe.py

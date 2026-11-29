@@ -250,7 +250,7 @@ fn settings_frames(dir: &std::path::Path) {
         angle,
     };
     type Example<'a> = (&'a str, Value, &'a [(&'a str, Value)]);
-    let examples: [Example; 18] = [
+    let examples: [Example; 19] = [
         ("general:gaps_in", Value::CssGap([15; 4]), &[]),
         ("general:gaps_out", Value::CssGap([60; 4]), &[]),
         ("general:border_size", Value::Int(6), &[]),
@@ -307,6 +307,11 @@ fn settings_frames(dir: &std::path::Path) {
             &[("general:layout", Value::String("master".into()))],
         ),
         ("dwindle:default_split_ratio", Value::Float(1.5), &[]),
+        (
+            "master:orientation",
+            Value::String("center".into()),
+            &[("general:layout", Value::String("master".into()))],
+        ),
     ];
     let catalogue = hyprland_editor_core::catalogue();
     for (id, value, base) in examples {

@@ -32,6 +32,66 @@ pub(super) fn color_value(b: &gtk::ColorDialogButton) -> u32 {
     let byte = |x: f32| (x.clamp(0., 1.) * 255.).round() as u32;
     (byte(c.alpha()) << 24) | (byte(c.red()) << 16) | (byte(c.green()) << 8) | byte(c.blue())
 }
+/// A dropdown of a setting's named choices. A current value that is not one
+/// of them stays selectable, and settings that take other text get "Other…".
+fn choice_form(
+    name: &str,
+    mut choices: Vec<super::choices::Choice>,
+    custom: bool,
+    value: Option<Value>,
+    box_: &gtk::Box,
+) -> Box<dyn Fn() -> Result<Value, String>> {
+    if let Some(value) = value
+        .as_ref()
+        .filter(|v| !choices.iter().any(|c| &c.value == *v))
+    {
+        let label = match value {
+            Value::String(t) => t.clone(),
+            other => super::presentation::value_text(other),
+        };
+        choices.push(super::choices::Choice {
+            value: value.clone(),
+            label: format!("Current: {label}"),
+        });
+    }
+    let mut labels: Vec<&str> = choices.iter().map(|c| c.label.as_str()).collect();
+    if custom {
+        labels.push("Other…");
+    }
+    let picker = gtk::DropDown::from_strings(&labels);
+    picker.set_halign(gtk::Align::Start);
+    accessible_name(&picker, name);
+    let selected = value
+        .as_ref()
+        .and_then(|v| choices.iter().position(|c| &c.value == v))
+        .unwrap_or(0);
+    picker.set_selected(selected as u32);
+    box_.append(&picker);
+    let other = gtk::Entry::builder()
+        .placeholder_text("Value, e.g. lua:mylayout")
+        .max_length(16384)
+        .visible(false)
+        .build();
+    box_.append(&other);
+    let count = choices.len() as u32;
+    let entry = other.clone();
+    picker.connect_selected_notify(move |p| entry.set_visible(p.selected() == count));
+    Box::new(move || {
+        let index = picker.selected();
+        if index == count {
+            let text = other.text().trim().to_string();
+            if text.is_empty() {
+                return Err("Enter a value for Other".into());
+            }
+            return Ok(Value::String(text));
+        }
+        choices
+            .get(index as usize)
+            .map(|c| c.value.clone())
+            .ok_or_else(|| "Choose a value".into())
+    })
+}
+
 pub(super) fn form(
     setting: &Setting,
     value: Option<Value>,
@@ -39,6 +99,9 @@ pub(super) fn form(
 ) -> Box<dyn Fn() -> Result<Value, String>> {
     let value = value.or_else(|| setting.known_default());
     let name = super::human_name(&setting.id);
+    if let Some((choices, custom)) = super::choices::of(&setting.id, &setting.version) {
+        return choice_form(&name, choices, custom, value, box_);
+    }
     match setting.kind.as_str() {
         "Bool" => {
             let w = gtk::Switch::builder()

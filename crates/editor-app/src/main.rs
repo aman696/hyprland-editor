@@ -3,6 +3,7 @@ mod bind_forms;
 mod bindings;
 mod capture_worker;
 mod changes;
+mod choices;
 mod compiler_check;
 #[allow(dead_code)] // Separate installed role; never selects a saved Lua 5.4 model.
 mod compiler_client;
@@ -1141,6 +1142,33 @@ fn test_live_binds(window: &adw::ApplicationWindow) {
         bind("SUPER + E", None),
         bind("SUPER + SHIFT + S", Some("Screenshot")),
     ];
+    // A config edited directly: the list is read-only and points to Edit Bindings.
+    let plain = live_binds::show(window, &state, &status, Some(live.clone()));
+    let labels: Vec<String> = test_support::descendants(plain.upcast_ref())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .filter(|b| b.is_visible())
+        .filter_map(|b| b.label().map(|l| l.to_string()))
+        .collect();
+    assert!(labels.contains(&"Edit Bindings…".to_string()), "{labels:?}");
+    assert!(
+        !labels
+            .iter()
+            .any(|l| l == "Disable" || l == "Replace…" || l == "Add Shortcut…"),
+        "{labels:?}"
+    );
+    plain.destroy();
+    // Overrides mode: the edited source is hyprland-editor.lua.
+    let dir = test_support::TempDir::new("shortcuts");
+    let file = dir.path().join("hyprland-editor.lua");
+    std::fs::write(&file, "-- overrides\n").unwrap();
+    let origin = hyprland_editor_core::storage::read_source(&file)
+        .unwrap()
+        .identity;
+    state
+        .borrow_mut()
+        .source_origins
+        .insert(BASELINE.into(), origin);
     let win = live_binds::show(window, &state, &status, Some(live));
     let settle = || {
         let context = gtk::glib::MainContext::default();
@@ -1241,6 +1269,13 @@ fn test_settings_previews(window: &adw::ApplicationWindow) {
             area.is_drawable() && area.width() > 100,
             "{id}: preview not drawn"
         );
+        if ["general:layout", "master:orientation"].contains(&id) {
+            let picker = test_support::descendants(panel.upcast_ref())
+                .into_iter()
+                .find_map(|w| w.downcast::<gtk::DropDown>().ok())
+                .unwrap_or_else(|| panic!("{id}: no dropdown"));
+            assert!(picker.model().unwrap().n_items() >= 4, "{id}");
+        }
     }
     test_support::capture(&host, "settings-preview-border_size.png");
     host.destroy();

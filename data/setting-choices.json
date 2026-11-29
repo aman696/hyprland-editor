@@ -1,0 +1,1678 @@
+{
+ "0.56.2": {
+  "binds:focus_preferred_method": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "History (recent windows first)"
+    ],
+    [
+     1,
+     "Length (longer shared edges first)"
+    ]
+   ]
+  },
+  "binds:workspace_center_on": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "The workspace"
+    ],
+    [
+     1,
+     "The last active window"
+    ]
+   ]
+  },
+  "cursor:no_break_fs_vrr": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ],
+    [
+     2,
+     "Auto"
+    ]
+   ]
+  },
+  "cursor:no_hardware_cursors": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disabled"
+    ],
+    [
+     1,
+     "Enabled"
+    ],
+    [
+     2,
+     "Auto"
+    ]
+   ]
+  },
+  "cursor:use_cpu_buffer": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ],
+    [
+     2,
+     "Auto"
+    ]
+   ]
+  },
+  "cursor:warp_on_change_workspace": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ],
+    [
+     2,
+     "Force"
+    ]
+   ]
+  },
+  "cursor:warp_on_toggle_special": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ],
+    [
+     2,
+     "Force"
+    ]
+   ]
+  },
+  "debug:damage_tracking": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Monitor"
+    ],
+    [
+     2,
+     "Full"
+    ]
+   ]
+  },
+  "debug:error_position": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Top"
+    ],
+    [
+     1,
+     "Bottom"
+    ]
+   ]
+  },
+  "debug:invalidate_fp16": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ],
+    [
+     2,
+     "Auto"
+    ]
+   ]
+  },
+  "dwindle:force_split": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Follow mouse"
+    ],
+    [
+     1,
+     "Left"
+    ],
+    [
+     2,
+     "Right"
+    ]
+   ]
+  },
+  "dwindle:split_bias": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Directional"
+    ],
+    [
+     1,
+     "Current"
+    ]
+   ]
+  },
+  "general:layout": {
+   "custom": true,
+   "kind": "String",
+   "options": [
+    "dwindle",
+    "master",
+    "scrolling",
+    "monocle"
+   ]
+  },
+  "general:resize_corner": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Top left"
+    ],
+    [
+     2,
+     "Top right"
+    ],
+    [
+     3,
+     "Bottom right"
+    ],
+    [
+     4,
+     "Bottom left"
+    ]
+   ]
+  },
+  "group:drag_into_group": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disabled"
+    ],
+    [
+     1,
+     "Enabled"
+    ],
+    [
+     2,
+     "Only into groupbar"
+    ]
+   ]
+  },
+  "input:accel_profile": {
+   "custom": false,
+   "kind": "String",
+   "options": [
+    "adaptive",
+    "flat",
+    "custom"
+   ]
+  },
+  "input:emulate_discrete_scroll": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Non standard"
+    ],
+    [
+     2,
+     "Force all"
+    ]
+   ]
+  },
+  "input:float_switch_override_focus": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disabled"
+    ],
+    [
+     1,
+     "On tiled ↔ floating switches"
+    ],
+    [
+     2,
+     "Also on floating ↔ floating switches"
+    ]
+   ]
+  },
+  "input:focus_on_close": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Next"
+    ],
+    [
+     1,
+     "Cursor"
+    ],
+    [
+     2,
+     "Mru"
+    ]
+   ]
+  },
+  "input:follow_mouse": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disabled"
+    ],
+    [
+     1,
+     "Follow"
+    ],
+    [
+     2,
+     "Detached"
+    ],
+    [
+     3,
+     "Separate"
+    ]
+   ]
+  },
+  "input:off_window_axis_events": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Ignore"
+    ],
+    [
+     1,
+     "Send"
+    ],
+    [
+     2,
+     "Clamp"
+    ],
+    [
+     3,
+     "Warp"
+    ]
+   ]
+  },
+  "input:scroll_method": {
+   "custom": false,
+   "kind": "String",
+   "options": [
+    "2fg",
+    "edge",
+    "on_button_down",
+    "no_scroll"
+   ]
+  },
+  "input:tablet:transform": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Normal"
+    ],
+    [
+     1,
+     "90°"
+    ],
+    [
+     2,
+     "180°"
+    ],
+    [
+     3,
+     "270°"
+    ],
+    [
+     4,
+     "Flipped"
+    ],
+    [
+     5,
+     "Flipped 90°"
+    ],
+    [
+     6,
+     "Flipped 180°"
+    ]
+   ]
+  },
+  "input:tablettool:eraser_button_mode": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Hardware default"
+    ],
+    [
+     1,
+     "Send a button event"
+    ]
+   ]
+  },
+  "input:touchdevice:transform": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Normal"
+    ],
+    [
+     1,
+     "90°"
+    ],
+    [
+     2,
+     "180°"
+    ],
+    [
+     3,
+     "270°"
+    ],
+    [
+     4,
+     "Flipped"
+    ],
+    [
+     5,
+     "Flipped 90°"
+    ],
+    [
+     6,
+     "Flipped 180°"
+    ]
+   ]
+  },
+  "input:touchpad:drag_3fg": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "3 finger"
+    ],
+    [
+     2,
+     "4 finger"
+    ]
+   ]
+  },
+  "input:touchpad:drag_lock": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disabled"
+    ],
+    [
+     1,
+     "Enabled, with timeout"
+    ],
+    [
+     2,
+     "Enabled, sticky"
+    ]
+   ]
+  },
+  "input:touchpad:tap_button_map": {
+   "custom": false,
+   "kind": "String",
+   "options": [
+    "lrm",
+    "lmr"
+   ]
+  },
+  "input:virtualkeyboard:share_states": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ],
+    [
+     2,
+     "Only non ime"
+    ]
+   ]
+  },
+  "master:center_master_fallback": {
+   "kind": "String",
+   "options": [
+    "left",
+    "right",
+    "top",
+    "bottom"
+   ]
+  },
+  "master:new_on_active": {
+   "kind": "String",
+   "options": [
+    "before",
+    "after",
+    "none"
+   ]
+  },
+  "master:new_status": {
+   "kind": "String",
+   "options": [
+    "master",
+    "slave",
+    "inherit"
+   ]
+  },
+  "master:orientation": {
+   "kind": "String",
+   "options": [
+    "left",
+    "right",
+    "top",
+    "bottom",
+    "center"
+   ]
+  },
+  "misc:force_default_wallpaper": {
+   "kind": "Int",
+   "options": [
+    [
+     -1,
+     "Random"
+    ],
+    [
+     0,
+     "Wallpaper 0 (no mascot)"
+    ],
+    [
+     1,
+     "Wallpaper 1 (no mascot)"
+    ],
+    [
+     2,
+     "Wallpaper 2"
+    ]
+   ]
+  },
+  "misc:initial_workspace_tracking": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disabled"
+    ],
+    [
+     1,
+     "Single-shot"
+    ],
+    [
+     2,
+     "Persistent (child windows too)"
+    ]
+   ]
+  },
+  "misc:on_focus_under_fullscreen": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Ignore"
+    ],
+    [
+     1,
+     "Take over"
+    ],
+    [
+     2,
+     "Exit fullscreen"
+    ]
+   ]
+  },
+  "misc:vrr": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Off"
+    ],
+    [
+     1,
+     "On"
+    ],
+    [
+     2,
+     "Fullscreen"
+    ],
+    [
+     3,
+     "Fullscreen game"
+    ]
+   ]
+  },
+  "quirks:prefer_hdr": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ],
+    [
+     2,
+     "Gamescope only"
+    ]
+   ]
+  },
+  "render:cm_auto_hdr": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Hdr"
+    ],
+    [
+     2,
+     "Hdredid"
+    ]
+   ]
+  },
+  "render:ctm_animation": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ],
+    [
+     2,
+     "Auto"
+    ]
+   ]
+  },
+  "render:direct_scanout": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ],
+    [
+     2,
+     "Auto"
+    ]
+   ]
+  },
+  "render:fp16_sdr_tf": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Monitor"
+    ],
+    [
+     1,
+     "Linear"
+    ]
+   ]
+  },
+  "render:keep_unmodified_copy": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ],
+    [
+     2,
+     "Auto"
+    ]
+   ]
+  },
+  "render:non_shader_cm": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Always"
+    ],
+    [
+     2,
+     "Ondemand"
+    ],
+    [
+     3,
+     "Ignore"
+    ]
+   ]
+  },
+  "render:non_shader_cm_interop": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ],
+    [
+     2,
+     "Auto"
+    ]
+   ]
+  },
+  "render:use_fp16": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ],
+    [
+     2,
+     "Auto"
+    ]
+   ]
+  },
+  "scrolling:focus_fit_method": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Center"
+    ],
+    [
+     1,
+     "Fit"
+    ]
+   ]
+  }
+ },
+ "audited-main": {
+  "binds:focus_preferred_method": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "History (recent windows first)"
+    ],
+    [
+     1,
+     "Length (longer shared edges first)"
+    ]
+   ]
+  },
+  "binds:workspace_back_and_forth": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disabled"
+    ],
+    [
+     1,
+     "All monitors"
+    ],
+    [
+     2,
+     "Per monitor"
+    ]
+   ]
+  },
+  "binds:workspace_center_on": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "The workspace"
+    ],
+    [
+     1,
+     "The last active window"
+    ]
+   ]
+  },
+  "cursor:no_break_fs_vrr": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ],
+    [
+     2,
+     "Auto"
+    ]
+   ]
+  },
+  "cursor:no_hardware_cursors": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disabled"
+    ],
+    [
+     1,
+     "Enabled"
+    ],
+    [
+     2,
+     "Auto"
+    ]
+   ]
+  },
+  "cursor:use_cpu_buffer": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ],
+    [
+     2,
+     "Auto"
+    ]
+   ]
+  },
+  "cursor:warp_on_change_workspace": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ],
+    [
+     2,
+     "Force"
+    ]
+   ]
+  },
+  "cursor:warp_on_monitor_change": {
+   "kind": "Int",
+   "options": [
+    [
+     -1,
+     "Same as warp on change workspace"
+    ],
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ],
+    [
+     2,
+     "Force"
+    ]
+   ]
+  },
+  "cursor:warp_on_toggle_special": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ],
+    [
+     2,
+     "Force"
+    ]
+   ]
+  },
+  "debug:damage_tracking": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Monitor"
+    ],
+    [
+     2,
+     "Full"
+    ]
+   ]
+  },
+  "debug:error_position": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Top"
+    ],
+    [
+     1,
+     "Bottom"
+    ]
+   ]
+  },
+  "debug:invalidate_buffers": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ]
+   ]
+  },
+  "debug:invalidate_fp16": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ],
+    [
+     2,
+     "Auto"
+    ]
+   ]
+  },
+  "decoration:blur:variant": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Kawase"
+    ],
+    [
+     1,
+     "Frost"
+    ],
+    [
+     2,
+     "Ripple"
+    ],
+    [
+     3,
+     "Drops"
+    ],
+    [
+     4,
+     "Water"
+    ],
+    [
+     5,
+     "Fluid jar"
+    ],
+    [
+     6,
+     "Prism"
+    ],
+    [
+     7,
+     "Heat shimmer"
+    ],
+    [
+     8,
+     "Acrylic"
+    ],
+    [
+     9,
+     "Aurora"
+    ],
+    [
+     10,
+     "Haze"
+    ]
+   ]
+  },
+  "dwindle:force_split": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Follow mouse"
+    ],
+    [
+     1,
+     "Left"
+    ],
+    [
+     2,
+     "Right"
+    ]
+   ]
+  },
+  "dwindle:split_bias": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Directional"
+    ],
+    [
+     1,
+     "Current"
+    ]
+   ]
+  },
+  "general:layout": {
+   "custom": true,
+   "kind": "String",
+   "options": [
+    "dwindle",
+    "master",
+    "scrolling",
+    "monocle"
+   ]
+  },
+  "general:resize_corner": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Top left"
+    ],
+    [
+     2,
+     "Top right"
+    ],
+    [
+     3,
+     "Bottom right"
+    ],
+    [
+     4,
+     "Bottom left"
+    ]
+   ]
+  },
+  "group:drag_into_group": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disabled"
+    ],
+    [
+     1,
+     "Enabled"
+    ],
+    [
+     2,
+     "Only into groupbar"
+    ]
+   ]
+  },
+  "input:accel_profile": {
+   "custom": false,
+   "kind": "String",
+   "options": [
+    "adaptive",
+    "flat",
+    "custom"
+   ]
+  },
+  "input:emulate_discrete_scroll": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Non standard"
+    ],
+    [
+     2,
+     "Force all"
+    ]
+   ]
+  },
+  "input:float_switch_override_focus": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disabled"
+    ],
+    [
+     1,
+     "On tiled ↔ floating switches"
+    ],
+    [
+     2,
+     "Also on floating ↔ floating switches"
+    ]
+   ]
+  },
+  "input:focus_on_close": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Next"
+    ],
+    [
+     1,
+     "Cursor"
+    ],
+    [
+     2,
+     "Mru"
+    ]
+   ]
+  },
+  "input:follow_mouse": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disabled"
+    ],
+    [
+     1,
+     "Follow"
+    ],
+    [
+     2,
+     "Detached"
+    ],
+    [
+     3,
+     "Separate"
+    ]
+   ]
+  },
+  "input:off_window_axis_events": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Ignore"
+    ],
+    [
+     1,
+     "Send"
+    ],
+    [
+     2,
+     "Clamp"
+    ],
+    [
+     3,
+     "Warp"
+    ]
+   ]
+  },
+  "input:scroll_method": {
+   "custom": false,
+   "kind": "String",
+   "options": [
+    "2fg",
+    "edge",
+    "on_button_down",
+    "no_scroll"
+   ]
+  },
+  "input:tablet:transform": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Normal"
+    ],
+    [
+     1,
+     "90°"
+    ],
+    [
+     2,
+     "180°"
+    ],
+    [
+     3,
+     "270°"
+    ],
+    [
+     4,
+     "Flipped"
+    ],
+    [
+     5,
+     "Flipped 90°"
+    ],
+    [
+     6,
+     "Flipped 180°"
+    ]
+   ]
+  },
+  "input:tablettool:eraser_button_mode": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Hardware default"
+    ],
+    [
+     1,
+     "Send a button event"
+    ]
+   ]
+  },
+  "input:touchdevice:transform": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Normal"
+    ],
+    [
+     1,
+     "90°"
+    ],
+    [
+     2,
+     "180°"
+    ],
+    [
+     3,
+     "270°"
+    ],
+    [
+     4,
+     "Flipped"
+    ],
+    [
+     5,
+     "Flipped 90°"
+    ],
+    [
+     6,
+     "Flipped 180°"
+    ]
+   ]
+  },
+  "input:touchpad:drag_3fg": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "3 finger"
+    ],
+    [
+     2,
+     "4 finger"
+    ]
+   ]
+  },
+  "input:touchpad:drag_lock": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disabled"
+    ],
+    [
+     1,
+     "Enabled, with timeout"
+    ],
+    [
+     2,
+     "Enabled, sticky"
+    ]
+   ]
+  },
+  "input:touchpad:tap_button_map": {
+   "custom": false,
+   "kind": "String",
+   "options": [
+    "lrm",
+    "lmr"
+   ]
+  },
+  "input:virtualkeyboard:share_states": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ],
+    [
+     2,
+     "Only non ime"
+    ]
+   ]
+  },
+  "master:center_master_fallback": {
+   "kind": "String",
+   "options": [
+    "left",
+    "right",
+    "top",
+    "bottom"
+   ]
+  },
+  "master:new_on_active": {
+   "kind": "String",
+   "options": [
+    "before",
+    "after",
+    "none"
+   ]
+  },
+  "master:new_status": {
+   "kind": "String",
+   "options": [
+    "master",
+    "slave",
+    "inherit"
+   ]
+  },
+  "master:orientation": {
+   "kind": "String",
+   "options": [
+    "left",
+    "right",
+    "top",
+    "bottom",
+    "center"
+   ]
+  },
+  "misc:exit_window_retains_fullscreen": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ],
+    [
+     2,
+     "Only when grouped"
+    ],
+    [
+     3,
+     "Only when nongrouped"
+    ]
+   ]
+  },
+  "misc:force_default_wallpaper": {
+   "kind": "Int",
+   "options": [
+    [
+     -1,
+     "Random"
+    ],
+    [
+     0,
+     "Wallpaper 0 (no mascot)"
+    ],
+    [
+     1,
+     "Wallpaper 1 (no mascot)"
+    ],
+    [
+     2,
+     "Wallpaper 2"
+    ]
+   ]
+  },
+  "misc:initial_workspace_tracking": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disabled"
+    ],
+    [
+     1,
+     "Single-shot"
+    ],
+    [
+     2,
+     "Persistent (child windows too)"
+    ]
+   ]
+  },
+  "misc:on_focus_under_fullscreen": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Ignore"
+    ],
+    [
+     1,
+     "Take over"
+    ],
+    [
+     2,
+     "Exit fullscreen"
+    ]
+   ]
+  },
+  "misc:vrr": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Off"
+    ],
+    [
+     1,
+     "On"
+    ],
+    [
+     2,
+     "Fullscreen"
+    ],
+    [
+     3,
+     "Fullscreen game"
+    ]
+   ]
+  },
+  "quirks:prefer_hdr": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ],
+    [
+     2,
+     "Gamescope only"
+    ]
+   ]
+  },
+  "render:cm_auto_hdr": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Hdr"
+    ],
+    [
+     2,
+     "Hdredid"
+    ]
+   ]
+  },
+  "render:ctm_animation": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ],
+    [
+     2,
+     "Auto"
+    ]
+   ]
+  },
+  "render:direct_scanout": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ],
+    [
+     2,
+     "Auto"
+    ]
+   ]
+  },
+  "render:fp16_sdr_tf": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Monitor"
+    ],
+    [
+     1,
+     "Linear"
+    ]
+   ]
+  },
+  "render:keep_unmodified_copy": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ],
+    [
+     2,
+     "Auto"
+    ]
+   ]
+  },
+  "render:non_shader_cm": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Always"
+    ],
+    [
+     2,
+     "Ondemand"
+    ],
+    [
+     3,
+     "Ignore"
+    ]
+   ]
+  },
+  "render:non_shader_cm_interop": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ],
+    [
+     2,
+     "Auto"
+    ]
+   ]
+  },
+  "render:not_shown_fifo_lock": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Always"
+    ],
+    [
+     1,
+     "Ignore unfocused"
+    ],
+    [
+     2,
+     "Never"
+    ]
+   ]
+  },
+  "render:use_fp16": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Disable"
+    ],
+    [
+     1,
+     "Enable"
+    ],
+    [
+     2,
+     "Auto"
+    ]
+   ]
+  },
+  "scrolling:focus_fit_method": {
+   "kind": "Int",
+   "options": [
+    [
+     0,
+     "Center"
+    ],
+    [
+     1,
+     "Fit"
+    ]
+   ]
+  }
+ }
+}
