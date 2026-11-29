@@ -1465,6 +1465,12 @@ fn test_desktop(window: &adw::ApplicationWindow) {
     let page = test_support::descendants(stack.visible_child().unwrap().upcast_ref());
     assert!(page.iter().any(|w| w.widget_name() == "wallpaper-preview"));
     assert!(page.iter().any(|w| w.widget_name() == "tool-awww"));
+    chip("power").emit_clicked();
+    let page = test_support::descendants(stack.visible_child().unwrap().upcast_ref());
+    assert!(page.iter().any(|w| w.widget_name() == "power-preview"));
+    assert!(page
+        .iter()
+        .any(|w| w.widget_name() == "power-button-shutdown"));
     chip("launcher").emit_clicked();
     desktop::theme::save_now();
     // Back to Hyprland, then Desktop again remembers Launcher.

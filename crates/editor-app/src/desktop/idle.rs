@@ -122,7 +122,7 @@ pub(crate) fn set(doc: &mut Doc, step: &Step, secs: Option<u64>, lua: bool) {
 }
 
 /// Whether Hyprland reads a Lua config (then dpms goes through `hyprctl eval`).
-fn lua_config() -> bool {
+pub(crate) fn lua_config() -> bool {
     run::config_path("hypr/hyprland.lua").is_some_and(|p| p.exists())
 }
 

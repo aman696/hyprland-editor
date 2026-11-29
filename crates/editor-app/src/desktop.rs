@@ -7,6 +7,7 @@ pub(crate) mod idle;
 mod launcher_page;
 pub(crate) mod lock_design;
 mod notifications_page;
+mod power_page;
 pub(crate) mod quickshell;
 pub(crate) mod rofi;
 pub(crate) mod run;
@@ -17,6 +18,7 @@ mod token_rows;
 pub(crate) mod tools;
 mod wallpaper_page;
 pub(crate) mod waybar;
+pub(crate) mod wleave;
 
 use adw::prelude::*;
 use tools::Tool;
@@ -79,7 +81,7 @@ pub(super) const SECTIONS: [Section; 7] = [
         title: "Power Menu",
         icon: "system-shutdown-symbolic",
         description: "The menu for locking, logging out, suspending, rebooting and shutting down.",
-        tools: &[tools::WLOGOUT],
+        tools: &[tools::WLEAVE, tools::WLOGOUT],
     },
 ];
 
@@ -184,6 +186,7 @@ pub(super) fn show(host: &gtk::Box, section: &Section) {
         "launcher" => return launcher_page::show(host),
         "notifications" => return notifications_page::show(host),
         "wallpaper" => return wallpaper_page::show(host),
+        "power" => return power_page::show(host),
         _ => {}
     }
     let page = page(section);

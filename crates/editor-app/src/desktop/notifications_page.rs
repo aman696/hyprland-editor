@@ -61,10 +61,10 @@ fn test_notification() {
 
 type Undo = Box<dyn Fn() -> Result<(), String>>;
 
-/// Write config.json and style.css into `dir` (backups first).
-pub(crate) fn apply_files(dir: &std::path::Path, config: &str, css: &str) -> Result<Undo, String> {
+/// Write two files into `dir` (backups first); on a failure the first is put back.
+pub(crate) fn apply_pair(dir: &std::path::Path, files: [(&str, &str); 2]) -> Result<Undo, String> {
     let mut steps = Vec::new();
-    for (name, text) in [("config.json", config), ("style.css", css)] {
+    for (name, text) in files {
         let path = dir.join(name);
         match run::write_config(&path, origin(&path).as_ref(), text) {
             Ok(w) => steps.push((path, w.backup, w.identity)),
@@ -262,7 +262,7 @@ pub(crate) fn show(host: &gtk::Box) {
                 t.set_active(false);
             }
             let (config, css) = files();
-            match apply_files(&dir(), &config, &css) {
+            match apply_pair(&dir(), [("config.json", &config), ("style.css", &css)]) {
                 Ok(undo) => {
                     let _ = run::spawn_once("swaync-client", &["-R"]);
                     let _ = run::spawn_once("swaync-client", &["-rs"]);
@@ -319,7 +319,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("config.json"), "{\"timeout\": 3}\n").unwrap();
         let config = swaync::config("{\"timeout\": 3}", "card");
-        let undo = apply_files(&dir, &config, "/* x */\n").unwrap();
+        let undo =
+            apply_pair(&dir, [("config.json", &config), ("style.css", "/* x */\n")]).unwrap();
         assert!(std::fs::read_to_string(dir.join("config.json"))
             .unwrap()
             .contains("positionX"));

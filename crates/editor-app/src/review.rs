@@ -110,6 +110,7 @@ pub fn tour(dir: PathBuf) {
                     ("launcher", "01g-launcher.png"),
                     ("notifications", "01h-notifications.png"),
                     ("wallpaper", "01i-wallpaper.png"),
+                    ("power", "01j-power.png"),
                 ] {
                     stack.set_visible_child_name(name);
                     settle(700).await;

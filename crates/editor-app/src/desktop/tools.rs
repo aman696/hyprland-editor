@@ -125,6 +125,19 @@ pub(crate) const AWWW: Tool = Tool {
         nix: Some("awww"),
     },
 };
+pub(crate) const WLEAVE: Tool = Tool {
+    id: "wleave",
+    name: "wleave",
+    binary: "wleave",
+    summary: "Power menu (GTK4 fork of wlogout): a JSON layout and CSS",
+    packages: Packages {
+        pacman: Some("wleave"),
+        apt: None,
+        dnf: None,
+        zypper: None,
+        nix: Some("wleave"),
+    },
+};
 pub(crate) const SWWW: Tool = Tool {
     id: "swww",
     name: "swww",
