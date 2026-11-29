@@ -68,19 +68,36 @@ pub(super) fn review(
     filename: &str,
     text: String,
 ) -> adw::Window {
-    review_format(parent, title, description, filename, text, false)
+    review_format(parent, title, description, filename, text, false, None)
 }
 
-pub(super) fn review_legacy(parent: &impl IsA<gtk::Window>, text: String) -> adw::Window {
-    review_format(parent,"Review edited legacy source copy","Supported scalar, session, monitor and legacy binding edits are included; unknown directives and comments are preserved. Includes and variable expansion remain unresolved. Save with a new filename. Other structured draft groups are not exported here.","hyprland-edited.conf",text,true)
+/// A whole-file review that may also replace the imported file it came from.
+pub(super) fn review_replaceable(
+    parent: &impl IsA<gtk::Window>,
+    title: &str,
+    description: &str,
+    filename: &str,
+    text: String,
+    legacy: bool,
+    target: Option<super::replace::Target>,
+) -> adw::Window {
+    review_format(parent, title, description, filename, text, legacy, target)
+}
+
+pub(super) fn review_legacy(
+    parent: &impl IsA<gtk::Window>,
+    text: String,
+    target: Option<super::replace::Target>,
+) -> adw::Window {
+    review_format(parent,"Review edited legacy source copy","Supported scalar, session, monitor and legacy binding edits are included; unknown directives and comments are preserved. Includes and variable expansion remain unresolved. Save it as a new file, or replace the imported file after a backup. Other structured draft groups are not exported here.","hyprland-edited.conf",text,true,target)
 }
 
 pub(super) fn review_linked_file(parent: &impl IsA<gtk::Window>, text: String) -> adw::Window {
-    review_format(parent, "Review Linked File Copy", "Save this file as a new copy. Include paths are preserved and remain relative to their source file.", "linked-file-edited.conf", text, true)
+    review_format(parent, "Review Linked File Copy", "Save this file as a new copy. Include paths are preserved and remain relative to their source file.", "linked-file-edited.conf", text, true, None)
 }
 
 pub(super) fn review_legacy_bindings(parent: &impl IsA<gtk::Window>, text: String) -> adw::Window {
-    review_format(parent,"Review legacy binding fragment","This literal fragment contains the current shortcut, submap and unbind values. Use Review Source Copy to preserve local variable references. This must not replace a whole configuration. No action has been executed.","hyprland-bindings.conf",text,true)
+    review_format(parent,"Review legacy binding fragment","This literal fragment contains the current shortcut, submap and unbind values. Use Review Source Copy to preserve local variable references. This must not replace a whole configuration. No action has been executed.","hyprland-bindings.conf",text,true,None)
 }
 
 fn review_format(
@@ -90,6 +107,7 @@ fn review_format(
     filename: &str,
     text: String,
     legacy: bool,
+    target: Option<super::replace::Target>,
 ) -> adw::Window {
     let dialog = adw::Window::builder()
         .title(title)
@@ -128,9 +146,21 @@ fn review_format(
     });
     save.add_css_class("suggested-action");
     actions.append(&copy);
+    let text: Rc<str> = text.into();
+    let toasts = adw::ToastOverlay::new();
+    if let Some(target) = target {
+        let replace = gtk::Button::with_label("Replace My Config…");
+        replace.set_tooltip_text(Some(&format!(
+            "Back up and replace {}",
+            target.path.display()
+        )));
+        // Its own row keeps the review narrow enough for small windows.
+        replace.set_halign(gtk::Align::End);
+        content.append(&replace);
+        connect_replace(&replace, &dialog, &toasts, &status, target, text.clone());
+    }
     actions.append(&save);
     content.append(&actions);
-    let text: Rc<str> = text.into();
     let snapshot = text.clone();
     let window = dialog.downgrade();
     let copied = status.clone();
@@ -217,9 +247,109 @@ fn review_format(
             }
         });
     });
-    dialog.set_content(Some(&super::controls::titled(&content)));
+    toasts.set_child(Some(&content));
+    dialog.set_content(Some(&super::controls::titled(&toasts)));
     dialog.present();
     dialog
+}
+
+fn connect_replace(
+    button: &gtk::Button,
+    dialog: &adw::Window,
+    toasts: &adw::ToastOverlay,
+    status: &gtk::Label,
+    target: super::replace::Target,
+    text: Rc<str>,
+) {
+    let window = dialog.downgrade();
+    let toasts = toasts.downgrade();
+    let status = status.downgrade();
+    button.connect_clicked(move |_| {
+        let Some(window) = window.upgrade() else {
+            return;
+        };
+        let stamp = glib::DateTime::now_local()
+            .and_then(|now| now.format("%Y-%m-%d-%H%M"))
+            .map_or_else(|_| "backup".into(), |s| s.to_string());
+        let name = target
+            .path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let via = target.link.as_ref().map_or_else(String::new, |link| {
+            format!(
+                "\n\n{} is a symlink; its target is replaced and the link is kept.",
+                link.display()
+            )
+        });
+        let confirm = adw::MessageDialog::new(
+            Some(&window),
+            Some(&format!("Replace {name}?")),
+            Some(&format!(
+                "The reviewed copy is written to {}.\nThe current file is first copied to {}.{via}\n\nIf the file changed since it was imported, nothing is written.",
+                target.path.display(),
+                target.backup_name(&stamp, 0).display()
+            )),
+        );
+        confirm.add_response("cancel", "Cancel");
+        confirm.add_response("replace", "Back Up and Replace");
+        confirm.set_response_appearance("replace", adw::ResponseAppearance::Destructive);
+        confirm.set_default_response(Some("cancel"));
+        confirm.set_close_response("cancel");
+        let target = target.clone();
+        let text = text.clone();
+        let toasts = toasts.clone();
+        let status = status.clone();
+        confirm.connect_response(Some("replace"), move |_, _| {
+            let (Some(toasts), Some(status)) = (toasts.upgrade(), status.upgrade()) else {
+                return;
+            };
+            match target.replace(&text, &stamp) {
+                Ok(backup) => {
+                    status.set_text(&format!(
+                        "Replaced {}; the previous file is at {}.",
+                        target.path.display(),
+                        backup.display()
+                    ));
+                    toasts.add_toast(replaced_toast(&target, backup, &toasts, &status));
+                }
+                Err(error) => status.set_text(&error),
+            }
+        });
+        confirm.present();
+    });
+}
+
+fn replaced_toast(
+    target: &super::replace::Target,
+    backup: std::path::PathBuf,
+    toasts: &adw::ToastOverlay,
+    status: &gtk::Label,
+) -> adw::Toast {
+    let toast = adw::Toast::builder()
+        .title("Config replaced. Hyprland reloads it on change; run hyprctl reload if not.")
+        .button_label("Undo")
+        .timeout(10)
+        .build();
+    let target = target.clone();
+    let toasts = toasts.downgrade();
+    let status = status.downgrade();
+    toast.connect_button_clicked(move |_| {
+        let message = match target.undo(&backup) {
+            Ok(()) => format!(
+                "Restored {} from {}.",
+                target.path.display(),
+                backup.display()
+            ),
+            Err(error) => error,
+        };
+        if let Some(status) = status.upgrade() {
+            status.set_text(&message);
+        }
+        if let Some(toasts) = toasts.upgrade() {
+            toasts.add_toast(adw::Toast::new(&message));
+        }
+    });
+    toast
 }
 
 #[cfg(test)]

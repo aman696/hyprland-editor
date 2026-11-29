@@ -721,8 +721,12 @@ pub(super) fn connect_live(
         });
     });
 }
-fn review_copy(window: &adw::ApplicationWindow, text: String) {
-    super::text_export::review(window,"Review edited Lua source copy","Scalar and structured draft edits are included. Changed declarations are rebuilt in their source slots; extra declarations follow the last slot for their family, or are added at the end. Review ordering before using this copy. Other statements and comments are preserved.","hyprland-edited.lua",text);
+fn review_copy(
+    window: &adw::ApplicationWindow,
+    text: String,
+    target: Option<super::replace::Target>,
+) {
+    super::text_export::review_replaceable(window,"Review edited Lua source copy","Scalar and structured draft edits are included. Changed declarations are rebuilt in their source slots; extra declarations follow the last slot for their family, or are added at the end. Review ordering before using this copy. Other statements and comments are preserved. Save it as a new file, or replace the imported file after a backup.","hyprland-edited.lua",text,false,target);
 }
 pub(super) fn connect_source_copy(
     button: &gtk::Button,
@@ -735,19 +739,20 @@ pub(super) fn connect_source_copy(
         let Some(window)=win.upgrade()else{return;};let s=state.borrow();
         if s.source_graphs.contains_key(&s.draft.version) {drop(s);super::project_copy::show(&window,&state);return;}
         if let Some(doc)=s.legacy_sources.get(&s.draft.version).cloned(){
-            let snapshot=draft_workspace(&s);
+            let snapshot=draft_workspace(&s);let target=s.source_origins.get(&s.draft.version).map(super::replace::Target::new);
             let generation=s.generation;drop(s);let state=state.clone();let win=window.downgrade();let button=button.downgrade();if let Some(button)=button.upgrade(){button.set_sensitive(false);}
             background(move||doc.edited_copy(&snapshot),move|result|{
                 if let Some(button)=button.upgrade(){button.set_sensitive(true);}let Some(win)=win.upgrade()else{return;};if state.borrow().generation!=generation{notice(&win,"Draft changed","The draft changed while the copy was prepared. Review again to use the current edits.");return;}
-                match result{Ok(source)=>{super::text_export::review_legacy(&win,source);},Err(error)=>notice(&win,"Cannot prepare legacy copy",&error)}
+                match result{Ok(source)=>{super::text_export::review_legacy(&win,source,target);},Err(error)=>notice(&win,"Cannot prepare legacy copy",&error)}
             });return;
         }
         if !s.sources.contains_key(&s.draft.version){drop(s);notice(&window,"Source required","Import a .lua or .conf source file first. Value-only JSON drafts have no original source to preserve.");return;}
         let workspace=match captured_workspace(&s){Ok(workspace)=>workspace,Err(error)=>{drop(s);notice(&window,"Cannot prepare source copy",&error);return;}};
+        let target=s.source_origins.get(&s.draft.version).map(super::replace::Target::new);
         let generation=s.generation;drop(s);let state=state.clone();let win=window.downgrade();let button=button.downgrade();if let Some(button)=button.upgrade(){button.set_sensitive(false);}
         background(move||worker::run(worker::Request::CopyWorkspace{workspace:Box::new(workspace)}),move|result|{
             if let Some(button)=button.upgrade(){button.set_sensitive(true);}let Some(win)=win.upgrade()else{return;};if state.borrow().generation!=generation{notice(&win,"Draft changed","The draft changed while the source copy was prepared. Review again to use the current edits.");return;}
-            match result{Ok(worker::Response::Copy(source))=>review_copy(&win,source),Ok(_)=>notice(&win,"Invalid parser response","The worker did not return a source copy."),Err(e)=>notice(&win,"Cannot prepare source copy",&e)}
+            match result{Ok(worker::Response::Copy(source))=>review_copy(&win,source,target),Ok(_)=>notice(&win,"Invalid parser response","The worker did not return a source copy."),Err(e)=>notice(&win,"Cannot prepare source copy",&e)}
         });
     });
 }
@@ -1448,7 +1453,7 @@ pub(super) fn test_stock_configs(window: &adw::ApplicationWindow) {
         let root = super::test_support::TempDir::new("stock");
         let original = root.path().join(name);
         std::fs::write(&original, source).unwrap();
-        let imported = read_import(original, catalogue.clone(), BASELINE.into())
+        let imported = read_import(original.clone(), catalogue.clone(), BASELINE.into())
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         if let Some(legacy) = &imported.legacy {
             // togglesplit, dwindle:pseudotile and two pre-0.53 window rules.
@@ -1582,6 +1587,32 @@ pub(super) fn test_stock_configs(window: &adw::ApplicationWindow) {
             .unwrap()
             .buffer();
         let text = text.text(&text.start_iter(), &text.end_iter(), false);
+        // Replace the imported temp-dir file after a backup, then undo.
+        let replace = super::test_support::descendants(review.upcast_ref())
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<gtk::Button>().ok())
+            .find(|button| button.label().as_deref() == Some("Replace My Config…"))
+            .unwrap_or_else(|| panic!("{name}: no replace action"));
+        replace.emit_clicked();
+        let confirm = gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<adw::MessageDialog>().ok())
+            .find(|dialog| dialog.heading().as_deref() == Some(&format!("Replace {name}?")))
+            .unwrap_or_else(|| panic!("{name}: no replace confirmation"));
+        assert!(confirm.body().contains(".bak"), "{}", confirm.body());
+        confirm.response("replace");
+        confirm.destroy();
+        assert_eq!(std::fs::read_to_string(&original).unwrap(), text.as_str());
+        let backups: Vec<_> = std::fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "bak"))
+            .collect();
+        assert_eq!(backups.len(), 1, "{name}: {backups:?}");
+        assert_eq!(std::fs::read_to_string(&backups[0]).unwrap(), source);
+        let target = super::replace::Target::new(&state.borrow().source_origins[BASELINE]);
+        target.undo(&backups[0]).unwrap();
+        assert_eq!(std::fs::read_to_string(&original).unwrap(), source);
         review.destroy();
         let changed: Vec<_> = source
             .lines()

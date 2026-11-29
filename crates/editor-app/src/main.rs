@@ -38,6 +38,7 @@ mod project_export;
 mod project_save;
 mod projection_worker;
 mod reconciliation;
+mod replace;
 mod review;
 mod rule_forms;
 mod rules;
