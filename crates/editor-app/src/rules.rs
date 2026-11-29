@@ -1026,17 +1026,24 @@ pub(super) fn show(
     feedback.set_widget_name("rule-feedback");
     feedback.add_css_class("error");
     content.append(&feedback);
-    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    // Wraps on narrow windows.
+    let actions = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .min_children_per_line(1)
+        .max_children_per_line(2)
+        .column_spacing(6)
+        .row_spacing(6)
+        .build();
     let check = gtk::Button::with_label("Check Rule Relationships");
     check.set_widget_name("rule-check");
-    actions.append(&check);
+    actions.insert(&check, -1);
     let save = gtk::Button::with_label("Save Draft");
     save.set_visible(
         parent
             .upcast_ref::<gtk::Window>()
             .is::<adw::ApplicationWindow>(),
     );
-    actions.append(&save);
+    actions.insert(&save, -1);
     content.append(&actions);
     root.append(
         &gtk::ScrolledWindow::builder()
