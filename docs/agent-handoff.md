@@ -13,7 +13,7 @@ Read this first when continuing work in a new Claude Code session. Keep it curre
 - Verification before pushing: `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace`, and the GUI smoke test under Xvfb (see `.github/workflows/ci.yml`). Changing files under `crates/editor-core/src` or the pinned data requires `python3 scripts/generate_graph_model.py`.
 - Local builds need `liblua5.4-dev` in addition to the README's GTK dependencies. `scripts/runtime_path_probe.py --check` records host library paths and fails outside CI; that is expected.
 
-## State (2026-11-29, about 08:20 UTC; stopped near 54% of the five_hour window, which resets ~10:20 UTC)
+## State (2026-11-29, about 13:05 UTC; five_hour at ~62%, window resets ~15:20 UTC; last pushed a0fe15e, main at 0d9b3ac)
 
 Done:
 - Animation Studio (`crates/editor-app/src/studio.rs`, `preview.rs`): every animation node, a simulated preview, curve presets, whole-tree presets, live trial on Hyprland (`eval` for Lua drafts, a `[[BATCH]]` of `keyword` commands for native `hyprland.conf` drafts) and revert with `reload`.
@@ -64,6 +64,7 @@ Done:
 Tools in this container (a new session must reinstall them): Nix single-user (`sh <(curl -L https://nixos.org/nix/install) --no-daemon` after `sudo mkdir -m 0755 /nix && sudo chown $(id -u) /nix`, then `. ~/.nix-profile/etc/profile.d/nix.sh`). Hyprland and hyprlang sources: `nix-build -E '(import (fetchTarball "https://channels.nixos.org/nixos-26.05/nixexprs.tar.xz") {}).hyprland.src' --no-out-link` (0.55.4, its `example/hyprland.lua`); `nixos-25.11` gives 0.52.2 with `example/hyprland.conf`; `nixpkgs-unstable` gives 0.57.2. GitHub downloads are blocked. A throwaway probe that imports a config and prints coverage: write a test under `crates/editor-core/tests/` that calls `legacy::Document::new` and `lua::parse`, run it with `--ignored --nocapture`, and never commit it.
 
 Pending (owner's overnight request: get the app into the best working condition possible; functional fixes first):
+0. **Current main task (owner request 2026-11-29 ~13:00 UTC, "plan first then go ahead"):** the Desktop plan in `docs/desktop-plan.md`: sidebar navigation, then Bar (Waybar) designer, wallpaper/idle, launcher, notifications, power menu, design-your-own. Not started yet (phase 0 next). Owner (13:05 UTC): stop the session when five_hour utilization reaches 90%.
 1. When the newest branch commit (after 7701f51) is green, fast-forward `main` to it (`git push origin <sha>:main`). If only the 26.04 jobs fail at apt, that is the runner; check the next run.
 2. Settings previews request (owner, 2026-11-29): done except workspace-rule effects; see State.
 3. Smaller gaps left: a copy is still refused when two changed families share one loop/branch/helper call, or when a loop/branch also sets scalar values (`hl.config`). Leave `require`, `os.getenv`, `pairs` (unordered) and assignments opaque.
