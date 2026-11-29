@@ -10,7 +10,8 @@ use super::theme::{hex, Tokens};
 use super::waybar::{Bar, ZONES};
 
 /// Modules the Quickshell bar can show, by Waybar module name.
-pub(crate) const SUPPORTED: [&str; 10] = [
+pub(crate) const SUPPORTED: [&str; 11] = [
+    "backlight",
     "cpu",
     "memory",
     "temperature",
@@ -28,8 +29,35 @@ pub(crate) fn unsupported(bar: &Bar) -> Vec<String> {
     ZONES
         .iter()
         .flat_map(|(z, _)| bar.zone(z))
-        .filter(|m| !SUPPORTED.contains(&m.as_str()))
+        .filter(|m| !SUPPORTED.contains(&m.as_str()) && !m.starts_with("custom/"))
         .collect()
+}
+
+/// A QML id for a custom module: `custom/weather` → `custom_weather`.
+fn custom_id(name: &str) -> String {
+    let tail: String = name
+        .trim_start_matches("custom/")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    format!("custom_{tail}")
+}
+
+/// The backlight device: Waybar's `device` option, else the first one in /sys.
+pub(crate) fn backlight_device(bar: &Bar) -> Option<String> {
+    if let Some(d) = bar
+        .option("backlight", "device")
+        .filter(|d| !d.contains('/'))
+    {
+        return Some(d);
+    }
+    let mut names: Vec<String> = std::fs::read_dir("/sys/class/backlight")
+        .ok()?
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+        .collect();
+    names.sort();
+    names.into_iter().next()
 }
 
 /// A QML colour literal: `"#rrggbb"`, or `"#aarrggbb"` below full opacity.
@@ -205,6 +233,14 @@ fn module(name: &str, look: &Look, bar: &Bar) -> Option<(String, Option<&'static
                 }}
             }}"
         ),
+        "backlight" if backlight_device(bar).is_none() => return None,
+        "backlight" => format!(
+            "Text {{ {text}; text: backlightMax.text() ? \"Light \" + Math.round(Number(backlight.text()) / Number(backlightMax.text()) * 100) + \"%\" : \"\" }}"
+        ),
+        custom if custom.starts_with("custom/") => {
+            let id = custom_id(custom);
+            format!("Text {{ {text}; text: {id}Out.text.trim() }}")
+        }
         "temperature" => format!(
             "Text {{ {text}; text: thermal.text() ? Math.round(Number(thermal.text()) / 1000) + \"°C\" : \"\" }}"
         ),
@@ -320,8 +356,17 @@ pub(crate) fn shell_qml(bar: &Bar, t: &Tokens, design: &str, title: &str) -> Str
     if uses("network") {
         imports.push("Quickshell.Networking");
     }
-    let reads = ["cpu", "memory", "temperature"].iter().any(|m| uses(m));
-    if reads {
+    let backlight = if uses("backlight") {
+        backlight_device(bar)
+    } else {
+        None
+    };
+    let reads = ["cpu", "memory", "temperature"].iter().any(|m| uses(m)) || backlight.is_some();
+    let customs: Vec<&String> = modules
+        .iter()
+        .filter(|m| m.starts_with("custom/"))
+        .collect();
+    if reads || !customs.is_empty() {
         imports.push("Quickshell.Io");
     }
     if uses("tray") {
@@ -390,10 +435,40 @@ pub(crate) fn shell_qml(bar: &Bar, t: &Tokens, design: &str, title: &str) -> Str
             ));
             reload.push("thermal.reload()");
         }
+        if let Some(device) = &backlight {
+            let dir = format!("/sys/class/backlight/{device}");
+            out.push_str(&format!(
+                "    FileView {{ id: backlight; path: {} }}\n    FileView {{ id: backlightMax; path: {} }}\n",
+                string(&format!("{dir}/brightness")),
+                string(&format!("{dir}/max_brightness"))
+            ));
+            reload.push("backlight.reload()");
+        }
         out.push_str(&format!(
             "    Timer {{ interval: 5000; running: true; repeat: true; onTriggered: {{ {} }} }}\n",
             reload.join("; ")
         ));
+    }
+    // Custom modules run their own command: once, or every `interval` seconds
+    // (at least 1 s). Each spawns a process per run, like Waybar does.
+    for name in &customs {
+        let id = custom_id(name);
+        let command = bar.option(name, "exec").unwrap_or_default();
+        let interval = bar
+            .0
+            .get(name.as_str())
+            .and_then(|m| m.get("interval"))
+            .and_then(serde_json::Value::as_u64);
+        out.push_str(&format!(
+            "    Process {{ id: {id}; command: [\"sh\", \"-c\", {}]; running: true; stdout: StdioCollector {{ id: {id}Out }} }}\n",
+            string(&command)
+        ));
+        if let Some(secs) = interval {
+            out.push_str(&format!(
+                "    Timer {{ interval: {}; running: true; repeat: true; onTriggered: {id}.running = true }}\n",
+                secs.max(1) * 1000
+            ));
+        }
     }
     let anchors = match (position.as_str(), island) {
         (_, true) => "anchors.top: true",
@@ -592,11 +667,11 @@ mod tests {
         let mut bar = Bar::default();
         bar.set_zone("modules-left", vec!["clock".into()]);
         bar.set_zone("modules-center", vec![]);
-        bar.set_zone("modules-right", vec!["backlight".into()]);
+        bar.set_zone("modules-right", vec![]);
         let qml = shell_qml(&bar, &Tokens::default(), "full", "x");
         assert!(!qml.contains("Pipewire") && !qml.contains("UPower") && !qml.contains("Timer"));
         assert!(qml.contains("precision: SystemClock.Minutes"));
-        assert_eq!(unsupported(&bar), vec!["backlight".to_owned()]);
+        assert_eq!(unsupported(&bar), Vec::<String>::new());
         bar.set_zone(
             "modules-right",
             vec!["cpu".into(), "memory".into(), "temperature".into()],
@@ -607,6 +682,27 @@ mod tests {
         bar.set_option("clock", "format", "{:%H:%M:%S}");
         let qml = shell_qml(&bar, &Tokens::default(), "full", "x");
         assert!(qml.contains("SystemClock.Seconds"));
+    }
+    #[test]
+    fn custom_modules_run_their_command() {
+        let mut bar = Bar::default();
+        bar.set_zone("modules-right", vec!["custom/my-weather".into()]);
+        bar.set_option("custom/my-weather", "exec", "curl -s 'wttr.in?format=1'");
+        bar.0["custom/my-weather"]["interval"] = serde_json::json!(600);
+        let qml = shell_qml(&bar, &Tokens::default(), "full", "x");
+        assert!(qml.contains("Process { id: custom_my_weather; command: [\"sh\", \"-c\", \"curl -s 'wttr.in?format=1'\"]"), "{qml}");
+        assert!(qml.contains("interval: 600000"));
+        assert!(qml.contains("text: custom_my_weatherOut.text.trim()"));
+        assert!(unsupported(&bar).is_empty());
+    }
+    #[test]
+    fn backlight_uses_the_configured_device() {
+        let mut bar = Bar::default();
+        bar.set_zone("modules-right", vec!["backlight".into()]);
+        bar.set_option("backlight", "device", "intel_backlight");
+        let qml = shell_qml(&bar, &Tokens::default(), "full", "x");
+        assert!(qml.contains("\"/sys/class/backlight/intel_backlight/max_brightness\""));
+        assert!(qml.contains("backlight.reload()"));
     }
     #[test]
     fn clock_formats_become_qt_formats() {
@@ -636,6 +732,11 @@ fn dump_samples_for_qmllint() {
     for design in ["full", "pills", "island", "vertical"] {
         let mut bar = Bar::default();
         bar.place("cpu", "modules-right", 0);
+        bar.place("backlight", "modules-right", 0);
+        bar.set_option("backlight", "device", "intel_backlight");
+        bar.place("custom/hello", "modules-right", 0);
+        bar.set_option("custom/hello", "exec", "echo hi");
+        bar.0["custom/hello"]["interval"] = serde_json::json!(30);
         bar.place("memory", "modules-right", 0);
         bar.place("temperature", "modules-right", 0);
         if design == "vertical" {

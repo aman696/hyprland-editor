@@ -857,6 +857,42 @@ fn look_group(changed: &Rc<dyn Fn()>) -> adw::PreferencesGroup {
     group
 }
 
+/// Where a module dropped on row `target` of `zone` goes: before that row
+/// (rows after it in the same zone shift up once it leaves).
+pub(crate) fn drop_index(bar: &Bar, module: &str, zone: &str, target: usize) -> usize {
+    let list = bar.zone(zone);
+    let target = target.min(list.len());
+    match list.iter().position(|m| m == module) {
+        Some(at) if at < target => target - 1,
+        _ => target,
+    }
+}
+
+/// A drop target that moves the dragged module to `zone` before row `target`.
+fn drop_target(
+    zone: &'static str,
+    target: usize,
+    again: Rc<dyn Fn()>,
+    changed: Rc<dyn Fn()>,
+) -> gtk::DropTarget {
+    let drop = gtk::DropTarget::new(String::static_type(), gtk::gdk::DragAction::MOVE);
+    drop.connect_drop(move |_, value, _, _| {
+        let Ok(module) = value.get::<String>() else {
+            return false;
+        };
+        with(|s| {
+            let at = drop_index(&s.bar, &module, zone, target);
+            s.bar.place(&module, zone, at);
+        });
+        changed();
+        let again = again.clone();
+        // Rebuilt after the drop finishes, not while GTK still holds the row.
+        gtk::glib::idle_add_local_once(move || again());
+        true
+    });
+    drop
+}
+
 /// Left / Centre / Right groups. Each module row moves within and between zones.
 fn layout_groups(page: &adw::PreferencesPage, changed: &Rc<dyn Fn()>) {
     let groups: Vec<adw::PreferencesGroup> = waybar::ZONES
@@ -871,7 +907,7 @@ fn layout_groups(page: &adw::PreferencesPage, changed: &Rc<dyn Fn()>) {
         .collect();
     if let Some(first) = groups.first() {
         first.set_description(Some(
-            "Order and place the bar's modules. Arrows move a module along the bar.",
+            "Drag a module onto another to move it there (onto Add Module for a zone's end), or use the arrows.",
         ));
     }
     let rows: Rc<RefCell<Vec<(adw::PreferencesGroup, gtk::Widget)>>> = Rc::default();
@@ -965,6 +1001,18 @@ fn layout_groups(page: &adw::PreferencesPage, changed: &Rc<dyn Fn()>) {
                         true,
                         Box::new(move |bar| bar.remove(&m2)),
                     ));
+                    // Drag a module onto another to put it there, or onto a zone's
+                    // Add Module row to put it at the zone's end.
+                    let drag = gtk::DragSource::new();
+                    drag.set_actions(gtk::gdk::DragAction::MOVE);
+                    {
+                        let m = m.clone();
+                        drag.connect_prepare(move |_, _, _| {
+                            Some(gtk::gdk::ContentProvider::for_value(&m.to_value()))
+                        });
+                    }
+                    row.add_controller(drag);
+                    row.add_controller(drop_target(zone_name, i, again.clone(), changed.clone()));
                     group.add(&row);
                     rows.borrow_mut().push((group.clone(), row.upcast()));
                 }
@@ -987,8 +1035,14 @@ fn layout_groups(page: &adw::PreferencesPage, changed: &Rc<dyn Fn()>) {
                         .build();
                     add.set_selected(gtk::INVALID_LIST_POSITION);
                     let ids: Vec<&'static str> = missing.iter().map(|m| m.0).collect();
-                    let (again, changed) = (again.clone(), changed.clone());
                     let zone_name = *zone;
+                    add.add_controller(drop_target(
+                        zone_name,
+                        usize::MAX,
+                        again.clone(),
+                        changed.clone(),
+                    ));
+                    let (again, changed) = (again.clone(), changed.clone());
                     add.connect_selected_notify(move |r| {
                         let Some(id) = ids.get(r.selected() as usize) else {
                             return;
@@ -1071,6 +1125,22 @@ fn module_group(changed: &Rc<dyn Fn()>, program: Program) -> adw::PreferencesGro
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dropped_modules_land_before_the_target_row() {
+        let mut bar = Bar::default();
+        bar.set_zone("modules-right", vec!["a".into(), "b".into(), "c".into()]);
+        // Down within a zone: before "c", which moves up once "a" leaves.
+        let at = drop_index(&bar, "a", "modules-right", 2);
+        bar.place("a", "modules-right", at);
+        assert_eq!(bar.zone("modules-right"), ["b", "a", "c"]);
+        // Up within a zone.
+        let at = drop_index(&bar, "c", "modules-right", 0);
+        bar.place("c", "modules-right", at);
+        assert_eq!(bar.zone("modules-right"), ["c", "b", "a"]);
+        // From another zone, and to a zone's end.
+        assert_eq!(drop_index(&bar, "clock", "modules-right", 1), 1);
+        assert_eq!(drop_index(&bar, "b", "modules-right", usize::MAX), 2);
+    }
     #[test]
     fn autostart_lines_quote_unusual_paths() {
         let [conf, _] = autostart_lines(std::path::Path::new("/home/a b/q"));
