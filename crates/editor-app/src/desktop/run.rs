@@ -83,6 +83,19 @@ fn running(binary: &str, skip: Option<u32>) -> Vec<i32> {
         .collect()
 }
 
+/// The resident memory of this user's running `binary` processes together, in kB.
+pub(crate) fn running_rss_kb(binary: &str) -> Option<u64> {
+    let pids = running(binary, None);
+    if pids.is_empty() {
+        return None;
+    }
+    Some(
+        pids.iter()
+            .filter_map(|p| rss_kb(&std::fs::read_to_string(format!("/proc/{p}/status")).ok()?))
+            .sum(),
+    )
+}
+
 pub(crate) fn is_running(binary: &str) -> bool {
     !running(binary, None).is_empty()
 }

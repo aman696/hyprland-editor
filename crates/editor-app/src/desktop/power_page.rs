@@ -76,6 +76,12 @@ fn dir() -> PathBuf {
     run::config_path("wleave").unwrap_or_else(|| PathBuf::from("wleave"))
 }
 
+/// Apply the power menu now (Apply Whole Desktop).
+pub(crate) fn apply_now() -> Result<super::bar_page::Undo, String> {
+    let (layout, css) = files();
+    super::notifications_page::apply_pair(&dir(), [("layout.json", &layout), ("style.css", &css)])
+}
+
 /// Fill `host` with the Power Menu page.
 pub(crate) fn show(host: &gtk::Box) {
     while let Some(child) = host.first_child() {

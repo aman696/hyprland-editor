@@ -90,6 +90,24 @@ pub(crate) fn apply_pair(dir: &std::path::Path, files: [(&str, &str); 2]) -> Res
     }))
 }
 
+/// Apply the notifications now (Apply Whole Desktop) and reload swaync.
+pub(crate) fn apply_now() -> Result<Undo, String> {
+    run::stop_trial("swaync");
+    let (config, css) = files();
+    let undo = apply_pair(&dir(), [("config.json", &config), ("style.css", &css)])?;
+    reload();
+    Ok(Box::new(move || {
+        undo()?;
+        reload();
+        Ok(())
+    }))
+}
+
+fn reload() {
+    let _ = run::spawn_once("swaync-client", &["-R"]);
+    let _ = run::spawn_once("swaync-client", &["-rs"]);
+}
+
 fn write_trial() -> Result<Vec<String>, String> {
     let trial = run::trial_dir("swaync")?;
     let (config, css) = files();

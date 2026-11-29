@@ -36,6 +36,7 @@ pub(crate) fn show(host: &gtk::Box) {
     };
 
     page.add(&file_group(host));
+    page.add(&whole_group());
     if let Some(saved) = saved_group(host) {
         page.add(&saved);
     }
@@ -173,6 +174,213 @@ fn file_group(host: &gtk::Box) -> adw::PreferencesGroup {
             });
         });
     }
+    group
+}
+
+/// Programs that keep running, with a rough resident size in MB used when
+/// the program isn't running to measure (not calibrated on real machines yet).
+const ESTIMATES: [(&str, u64); 5] = [
+    ("quickshell", 80),
+    ("waybar", 35),
+    ("swaync", 45),
+    ("awww-daemon", 25),
+    ("hypridle", 5),
+];
+
+/// (part title, binary) for what keeps running in this design.
+fn resident() -> Vec<(&'static str, String)> {
+    let mut out = vec![("Bar", super::bar_page::program_tool().binary.to_owned())];
+    out.push(("Notifications", "swaync".into()));
+    out.push((
+        "Wallpaper",
+        format!(
+            "{}-daemon",
+            super::wallpaper_page::client().unwrap_or("awww")
+        ),
+    ));
+    out.push(("Idle", "hypridle".into()));
+    out
+}
+
+/// Measured memory of `binary` in MB, or the estimate; and whether it was measured.
+fn memory(binary: &str) -> (u64, bool) {
+    match super::run::running_rss_kb(binary) {
+        Some(kb) => ((kb + 512) / 1024, true),
+        None => (
+            ESTIMATES
+                .iter()
+                .find(|e| e.0 == binary || (binary == "swww-daemon" && e.0 == "awww-daemon"))
+                .map_or(20, |e| e.1),
+            false,
+        ),
+    }
+}
+
+/// The parts Apply Whole Desktop writes: chosen in this design and installed.
+fn applicable() -> Vec<&'static str> {
+    let chosen = theme::with(|c| c.design.parts.keys().cloned().collect::<Vec<_>>());
+    let has = |p: &str| chosen.iter().any(|c| c == p);
+    let mut parts = Vec::new();
+    if has("bar") && super::tools::installed(&super::bar_page::program_tool()) {
+        parts.push("Bar");
+    }
+    if has("launcher") && super::tools::installed(&super::tools::ROFI) {
+        parts.push("Launcher");
+    }
+    if has("notifications") && super::tools::installed(&super::tools::SWAYNC) {
+        parts.push("Notifications");
+    }
+    if has("power") && super::tools::installed(&super::tools::WLEAVE) {
+        parts.push("Power Menu");
+    }
+    let wallpaper = super::wallpaper_page::Options::read();
+    if super::wallpaper_page::client().is_some()
+        && (!wallpaper.image.is_empty() || !wallpaper.outputs.is_empty())
+    {
+        parts.push("Wallpaper");
+    }
+    parts
+}
+
+type Undo = Box<dyn Fn() -> Result<(), String>>;
+
+/// Apply `parts`; returns what was applied, the errors, and one Undo for all.
+fn apply_parts(parts: &[&str]) -> (Vec<&'static str>, Vec<String>, Vec<Undo>) {
+    let (mut done, mut errors, mut undos) = (Vec::new(), Vec::new(), Vec::new());
+    for part in parts {
+        let result: Result<Option<Undo>, String> = match *part {
+            "Bar" => super::bar_page::apply_now().map(Some),
+            "Launcher" => super::launcher_page::apply_now().map(Some),
+            "Notifications" => super::notifications_page::apply_now().map(Some),
+            "Power Menu" => super::power_page::apply_now().map(Some),
+            "Wallpaper" => super::wallpaper_page::set_now(&super::wallpaper_page::Options::read())
+                .map(|()| None),
+            _ => continue,
+        };
+        let name: &'static str = match *part {
+            "Bar" => "Bar",
+            "Launcher" => "Launcher",
+            "Notifications" => "Notifications",
+            "Power Menu" => "Power Menu",
+            _ => "Wallpaper",
+        };
+        match result {
+            Ok(undo) => {
+                done.push(name);
+                undos.extend(undo);
+            }
+            Err(e) => errors.push(format!("{name}: {e}")),
+        }
+    }
+    (done, errors, undos)
+}
+
+/// Memory per running part, and Apply Whole Desktop.
+fn whole_group() -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title("Whole Desktop")
+        .description("What keeps running in this design, and applying every part at once. The launcher, power menu and lock screen only run while open.")
+        .build();
+    let mut total = 0;
+    let mut all_measured = true;
+    for (part, binary) in resident() {
+        let (mb, measured) = memory(&binary);
+        total += mb;
+        all_measured &= measured;
+        let row = adw::ActionRow::builder()
+            .title(part)
+            .subtitle(&binary)
+            .build();
+        let label = gtk::Label::new(Some(&if measured {
+            format!("{mb} MB")
+        } else {
+            format!("about {mb} MB")
+        }));
+        label.set_tooltip_text(Some(if measured {
+            "Measured from the running program"
+        } else {
+            "A rough estimate: the program isn't running here to measure"
+        }));
+        label.add_css_class(if measured { "numeric" } else { "dim-label" });
+        row.add_suffix(&label);
+        group.add(&row);
+    }
+    let total_row = adw::ActionRow::builder()
+        .title("Total")
+        .subtitle("Programs that stay running; the editor itself is not one of them")
+        .build();
+    total_row.set_widget_name("theme-memory-total");
+    total_row.add_suffix(&gtk::Label::new(Some(&if all_measured {
+        format!("{total} MB")
+    } else {
+        format!("about {total} MB")
+    })));
+    group.add(&total_row);
+
+    let apply_row = adw::ActionRow::builder()
+        .title("Apply Whole Desktop")
+        .subtitle("Write every part you chose a design for (programs that are installed), each backed up first. Lock & Idle save on their own page.")
+        .build();
+    let apply = gtk::Button::builder()
+        .label("Apply All…")
+        .valign(gtk::Align::Center)
+        .build();
+    apply.set_widget_name("theme-apply-all");
+    apply.add_css_class("suggested-action");
+    apply_row.add_suffix(&apply);
+    group.add(&apply_row);
+    apply.connect_clicked(|b| {
+        let parts = applicable();
+        if parts.is_empty() {
+            super::toast(b, "Nothing to apply yet: pick a design on a part's page first (with its program installed)");
+            return;
+        }
+        let dialog = adw::AlertDialog::new(
+            Some("Apply the Whole Desktop?"),
+            Some(&format!(
+                "This writes and restarts: {}. Each file is backed up first, and Undo puts them all back.",
+                parts.join(", ")
+            )),
+        );
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("apply", "Apply");
+        dialog.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
+        dialog.set_close_response("cancel");
+        let anchor = b.downgrade();
+        dialog.connect_response(None, move |_, response| {
+            if response != "apply" {
+                return;
+            }
+            let Some(b) = anchor.upgrade() else { return };
+            let (done, errors, undos) = apply_parts(&parts);
+            let mut text = if done.is_empty() {
+                "Nothing was applied".to_owned()
+            } else {
+                format!("Applied: {}", done.join(", "))
+            };
+            if !errors.is_empty() {
+                text.push_str(&format!(". Not applied: {}", errors.join("; ")));
+            }
+            if let Some(t) = super::toast(&b, &text) {
+                if !undos.is_empty() {
+                    t.set_button_label(Some("Undo"));
+                    let anchor = b.downgrade();
+                    t.connect_button_clicked(move |_| {
+                        let failed: Vec<String> = undos.iter().rev().filter_map(|u| u().err()).collect();
+                        let text = if failed.is_empty() {
+                            "Your previous desktop files are back".to_owned()
+                        } else {
+                            failed.join("; ")
+                        };
+                        if let Some(a) = anchor.upgrade() {
+                            super::toast(&a, &text);
+                        }
+                    });
+                }
+            }
+        });
+        dialog.present(b.root().as_ref());
+    });
     group
 }
 
@@ -641,6 +849,16 @@ mod tests {
         let names: Vec<String> = saved_designs(&dir).into_iter().map(|d| d.0).collect();
         assert_eq!(names, ["Evening", "Work"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn memory_falls_back_to_the_estimate() {
+        assert_eq!(memory("hye-not-running-anywhere"), (20, false));
+        assert_eq!(
+            memory("swww-daemon"),
+            (25, false),
+            "the old name uses the same estimate"
+        );
+        assert!(apply_parts(&["Nonsense"]).0.is_empty());
     }
     #[test]
     fn file_names_come_from_design_names() {

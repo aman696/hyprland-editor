@@ -1516,6 +1516,12 @@ fn test_desktop(window: &adw::ApplicationWindow) {
             .unwrap_or_else(|| panic!("{name}"))
     };
     let _ = named(&host, "theme-preview");
+    let _ = named(&host, "theme-memory-total");
+    // No part has a design yet: Apply All writes nothing.
+    named(&host, "theme-apply-all")
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
     named(&host, "palette-ember")
         .downcast::<gtk::ToggleButton>()
         .unwrap()

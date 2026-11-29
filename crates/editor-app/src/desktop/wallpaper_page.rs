@@ -34,7 +34,7 @@ pub(crate) struct Options {
 }
 
 impl Options {
-    fn read() -> Options {
+    pub(crate) fn read() -> Options {
         let o = theme::with(|c| {
             c.design
                 .parts
@@ -97,7 +97,7 @@ impl Options {
 }
 
 /// The client binary: awww, else the older swww.
-fn client() -> Option<&'static str> {
+pub(crate) fn client() -> Option<&'static str> {
     [tools::AWWW, tools::SWWW]
         .into_iter()
         .find(tools::installed)
@@ -138,7 +138,7 @@ pub(crate) fn img_calls(o: &Options) -> Vec<Vec<String>> {
 }
 
 /// Set the wallpaper now, starting the daemon first if it isn't running.
-fn set_now(o: &Options) -> Result<(), String> {
+pub(crate) fn set_now(o: &Options) -> Result<(), String> {
     let client = client().ok_or("Install awww to set the wallpaper")?;
     let calls = img_calls(o);
     if calls.is_empty() {

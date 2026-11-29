@@ -616,6 +616,28 @@ pub(crate) fn show(host: &gtk::Box) {
     page.add(&module_group(&changed, program));
 }
 
+/// Apply the bar now (Apply Whole Desktop): write its files and restart it.
+pub(crate) fn apply_now() -> Result<Undo, String> {
+    SESSION.with(|s| {
+        if s.borrow().is_none() {
+            *s.borrow_mut() = Some(load());
+        }
+    });
+    let program = with(|s| s.program).unwrap_or(Program::Quickshell);
+    run::stop_trial(program.tool().binary);
+    let undo = with(apply_files).unwrap_or(Err("No bar".into()))?;
+    restart(program)?;
+    Ok(Box::new(move || {
+        undo()?;
+        restart(program)
+    }))
+}
+
+/// The bar's program, for Apply Whole Desktop and the memory list.
+pub(crate) fn program_tool() -> tools::Tool {
+    Program::current().tool()
+}
+
 /// The lines that start the applied Quickshell bar with Hyprland.
 pub(crate) fn autostart_lines(dir: &std::path::Path) -> [(&'static str, String); 2] {
     let command = autostart_command(dir);
@@ -708,7 +730,7 @@ fn toast_later(anchor: &gtk::Widget, message: String) {
 }
 
 /// Write both files (backups first) and return how to put the old ones back.
-type Undo = Box<dyn Fn() -> Result<(), String>>;
+pub(crate) type Undo = Box<dyn Fn() -> Result<(), String>>;
 fn apply_files(s: &mut Session) -> Result<Undo, String> {
     if s.program == Program::Quickshell {
         let qml = qml(&s.bar);

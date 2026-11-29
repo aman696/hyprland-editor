@@ -93,6 +93,11 @@ pub(crate) fn apply_files(
     }))
 }
 
+/// Apply the launcher now (Apply Whole Desktop).
+pub(crate) fn apply_now() -> Result<Undo, String> {
+    apply_files(&theme_path(), &rofi_dir().join("config.rasi"))
+}
+
 /// Fill `host` with the Launcher page.
 pub(crate) fn show(host: &gtk::Box) {
     while let Some(child) = host.first_child() {
