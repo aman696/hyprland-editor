@@ -374,12 +374,17 @@ pub fn prepare(workspace: &Workspace, catalogue: &[Setting]) -> Result<String, S
                         else {
                             continue;
                         };
-                        // Top-level statements only: the source before one is a
-                        // complete chunk declaring everything that precedes it.
-                        if node.parent().is_none_or(|p| p.kind() != "chunk") {
-                            continue;
+                        // The source before the statement, with an `end` for each
+                        // enclosing `do`, declares everything that precedes it.
+                        let mut before_node = copy[..node.start_byte()].to_owned();
+                        let mut parent = node.parent();
+                        while let Some(p) = parent {
+                            if p.kind() == "do_statement" {
+                                before_node.push_str("\nend");
+                            }
+                            parent = p.parent();
                         }
-                        let Some(prior) = declared(&copy[..node.start_byte()], other.names) else {
+                        let Some(prior) = declared(&before_node, other.names) else {
                             continue;
                         };
                         others.extend(all.get(prior..prior + count).into_iter().flatten().cloned());
@@ -696,10 +701,20 @@ mod loop_tests {
                 .workspace_rules,
             "{copy}"
         );
-        // Nested in a `do` block, the other family's position is unknown.
+        // The same inside a `do` block.
         let nested = format!("do\n{mixed}end\n");
         let target = nested.replace("' + Q'", "' + W'");
-        assert!(prepare(&workspace(&nested, &target, BASELINE), &catalogue()).is_err());
+        let copy = prepare(&workspace(&nested, &target, BASELINE), &catalogue()).unwrap();
+        assert!(!copy.contains("for i"), "{copy}");
+        assert_eq!(
+            parse(&copy, BASELINE, &catalogue())
+                .unwrap()
+                .workspace_rules,
+            parse(&nested, BASELINE, &catalogue())
+                .unwrap()
+                .workspace_rules,
+            "{copy}"
+        );
         // Code after a slot on the same line is never commented out.
         let inline = "for i = 1, 2 do hl.bind('SUPER + ' .. i, hl.dsp.window.close()) --[[a]] -- b\nend hl.bind('SUPER + Q', hl.dsp.window.close())\n";
         let target = inline.replace("+ Q'", "+ W'");

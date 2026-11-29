@@ -152,7 +152,7 @@ const SESSION_VARIABLES_MODEL: &str =
 const LUA_FORMAT_FROM: &str = "5cf02717d27d7eeb0a9644ca12754dc87b25922b2d96e2ffb857dc327f4c3fcf";
 const LUA_FORMAT_MODEL: &str =
     include_str!("../../../data/migrations/graph-model-before-lua-format.json");
-const TO: &str = "256b09fac80de6e9ffe35a1e93188298b3342b144d68ec08d9724df3d91d512e";
+const TO: &str = "47fcb0eeac22ea2c892ea8973ba3460d09076ac81cac335cc2675ca84300550c";
 const OLD: &str = include_str!("../../../data/migrations/graph-model-before-projection.json");
 const FROM_PROJECTION: &str = "046fb098cb5c1f38d6922f37274cfcba56818ec35c68dbcd5d78fc1e5e4d7371";
 const PROJECTION: &str = include_str!("../../../data/migrations/graph-model-projection.json");
