@@ -331,7 +331,7 @@ fn set(
     Ok(())
 }
 
-fn short_help(setting: &Setting) -> String {
+pub(super) fn short_help(setting: &Setting) -> String {
     let help = presentation::help(setting);
     if help.is_empty() {
         return String::new();
@@ -351,30 +351,56 @@ fn short_help(setting: &Setting) -> String {
 /// One setting as a row with its native control and a reset button that shows
 /// while the draft overrides it.
 fn row(state: &Shared, status: &gtk::Label, setting: &Setting) -> gtk::Widget {
-    let title = super::human_name(&setting.id);
-    let subtitle = short_help(setting);
-    let value = shown(state, setting);
+    let is_set: std::rc::Rc<dyn Fn() -> bool> = {
+        let (state, id) = (state.clone(), setting.id.clone());
+        std::rc::Rc::new(move || state.borrow().draft.values.contains_key(&id))
+    };
+    let apply: std::rc::Rc<dyn Fn(Option<Value>)> = {
+        let (state, status, setting) = (state.clone(), status.clone(), setting.clone());
+        std::rc::Rc::new(move |value| {
+            if let Err(e) = set(&state, &status, &setting, value) {
+                status.set_text(&e);
+            }
+        })
+    };
+    let widget = control_row(
+        setting,
+        &super::human_name(&setting.id),
+        &short_help(setting),
+        shown(state, setting),
+        "Use your config's value (remove from the draft)",
+        is_set,
+        apply,
+    );
+    widget.set_widget_name(&setting.id);
+    widget
+}
+
+/// A row for `setting` showing `value`, with its native control. Every change
+/// calls `apply` at once; a reset button (`apply(None)`) shows while `is_set`.
+pub(super) fn control_row(
+    setting: &Setting,
+    title: &str,
+    subtitle: &str,
+    value: Option<Value>,
+    reset_tip: &str,
+    is_set: std::rc::Rc<dyn Fn() -> bool>,
+    apply: std::rc::Rc<dyn Fn(Option<Value>)>,
+) -> gtk::Widget {
+    let (title, subtitle) = (title.to_owned(), subtitle.to_owned());
     let reset = gtk::Button::builder()
         .icon_name("edit-undo-symbolic")
-        .tooltip_text("Use your config's value (remove from the draft)")
+        .tooltip_text(reset_tip)
         .valign(gtk::Align::Center)
         .build();
     reset.add_css_class("flat");
-    reset.set_visible(state.borrow().draft.values.contains_key(&setting.id));
+    reset.set_visible(is_set());
     let apply: std::rc::Rc<dyn Fn(Option<Value>)> = {
-        let (state, status, setting, reset) = (
-            state.clone(),
-            status.clone(),
-            setting.clone(),
-            reset.downgrade(),
-        );
+        let reset = reset.downgrade();
         std::rc::Rc::new(move |value| {
-            match set(&state, &status, &setting, value) {
-                Ok(()) => {}
-                Err(e) => status.set_text(&e),
-            }
+            apply(value);
             if let Some(reset) = reset.upgrade() {
-                reset.set_visible(state.borrow().draft.values.contains_key(&setting.id));
+                reset.set_visible(is_set());
             }
         })
     };
@@ -579,7 +605,6 @@ fn row(state: &Shared, status: &gtk::Label, setting: &Setting) -> gtk::Widget {
         }
     };
     widget.set_tooltip_text(Some(tooltip));
-    widget.set_widget_name(&setting.id);
     widget
 }
 

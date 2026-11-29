@@ -2864,32 +2864,32 @@ pub(super) fn test_legacy_session_editing(parent: &adw::ApplicationWindow) {
     }
     block_editor.destroy();
     let workspace_editor = super::workspaces::show(parent, &state, &status);
-    assert_eq!(
-        named::<gtk::DropDown>(workspace_editor.upcast_ref(), "workspace-rule").selected(),
-        0
-    );
-    let field: gtk::DropDown = named(workspace_editor.upcast_ref(), "workspace-field");
-    let fields: Vec<_> = hyprland_editor_core::workspace_rule::catalogue(BASELINE)
+    let settle = || {
+        let context = gtk::glib::MainContext::default();
+        while context.pending() {
+            context.iteration(false);
+        }
+    };
+    let first: adw::ActionRow = named(workspace_editor.upcast_ref(), "workspace-rule-0");
+    assert!(first.has_css_class("selected-rule"));
+    let field_rows = widgets(workspace_editor.upcast_ref())
         .into_iter()
-        .filter(|s| s.lua_key != "float_gaps")
-        .collect();
-    assert_eq!(field.model().unwrap().n_items(), 14);
-    let enabled: gtk::DropDown = named(workspace_editor.upcast_ref(), "workspace-enabled");
+        .filter(|w| w.widget_name().starts_with("workspace-field-"))
+        .count();
+    assert_eq!(field_rows, 14, "imported rules have no float_gaps row");
+    let enabled: adw::ComboRow = named(workspace_editor.upcast_ref(), "workspace-enabled");
     assert!(!enabled.is_visible());
-    field.set_selected(
-        fields
-            .iter()
-            .position(|s| s.lua_key == "no_border")
-            .unwrap() as u32,
+    // A field changes the draft at once, without an Update button.
+    let no_border: adw::SwitchRow =
+        named(workspace_editor.upcast_ref(), "workspace-field-no_border");
+    assert!(no_border.is_active());
+    no_border.set_active(false);
+    assert_eq!(
+        state.borrow().workspace_rules[BASELINE][0].fields["no_border"],
+        Value::Bool(false),
+        "{}",
+        named::<gtk::Label>(workspace_editor.upcast_ref(), "workspace-feedback").text()
     );
-    let field_body: gtk::Box = named(workspace_editor.upcast_ref(), "workspace-field-value");
-    let toggle = widgets(field_body.upcast_ref())
-        .into_iter()
-        .find_map(|w| w.downcast::<gtk::Switch>().ok())
-        .unwrap();
-    assert!(toggle.is_active());
-    toggle.set_active(false);
-    assert!(!toggle.is_active());
     for expander in widgets(workspace_editor.upcast_ref())
         .into_iter()
         .filter_map(|w| w.downcast::<gtk::Expander>().ok())
@@ -2902,34 +2902,30 @@ pub(super) fn test_legacy_session_editing(parent: &adw::ApplicationWindow) {
     let option_name: gtk::Entry = named(workspace_editor.upcast_ref(), "workspace-option-name");
     option_name.set_text("custom");
     option_value.set_text("one:two");
-    button(workspace_editor.upcast_ref(), "Update Workspace Draft").emit_clicked();
-    assert_eq!(
-        state.borrow().workspace_rules[BASELINE][0].fields["no_border"],
-        Value::Bool(false),
-        "{}",
-        named::<gtk::Label>(workspace_editor.upcast_ref(), "workspace-feedback").text()
-    );
+    button(workspace_editor.upcast_ref(), "Apply Options").emit_clicked();
     assert_eq!(
         state.borrow().workspace_rules[BASELINE][0].layout_options["orientation"],
-        Value::String("center".into())
+        Value::String("center".into()),
+        "{}",
+        named::<gtk::Label>(workspace_editor.upcast_ref(), "workspace-feedback").text()
     );
     assert_eq!(
         state.borrow().workspace_rules[BASELINE][0].layout_options["custom"],
         Value::String("one:two".into())
     );
-    button(workspace_editor.upcast_ref(), "Duplicate").emit_clicked();
+    settle();
+    let first: adw::ActionRow = named(workspace_editor.upcast_ref(), "workspace-rule-0");
+    widgets(first.upcast_ref())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .find(|b| b.tooltip_text().as_deref() == Some("Duplicate"))
+        .unwrap()
+        .emit_clicked();
+    settle();
     assert_eq!(state.borrow().workspace_rules[BASELINE].len(), 3);
-    button(workspace_editor.upcast_ref(), "Undo").emit_clicked();
+    named::<gtk::Button>(workspace_editor.upcast_ref(), "workspace-undo").emit_clicked();
     assert_eq!(state.borrow().workspace_rules[BASELINE].len(), 2);
-    // Keep the compact native form captured before returning to the main review.
     if let Some(path) = std::env::var_os("HYPRLAND_EDITOR_TEST_CAPTURE") {
-        named::<gtk::DropDown>(workspace_editor.upcast_ref(), "workspace-rule").set_selected(0);
-        named::<gtk::DropDown>(workspace_editor.upcast_ref(), "workspace-field").set_selected(
-            fields
-                .iter()
-                .position(|s| s.lua_key == "no_border")
-                .unwrap() as u32,
-        );
         workspace_editor.set_default_size(360, 760);
         for _ in 0..10 {
             let context = gtk::glib::MainContext::default();

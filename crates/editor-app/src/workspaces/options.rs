@@ -1,5 +1,6 @@
 //! Focused option editor; only one value form is resident at a time.
 use super::*;
+use crate::monitors::{choices, compact};
 use std::collections::BTreeMap;
 type Options = BTreeMap<String, Value>;
 pub(super) fn form(
