@@ -319,7 +319,6 @@ pub(super) fn show(host: &gtk::Box, session: &Shared, window: &adw::ApplicationW
                     "Hyprland's lock screen is hyprlock, configured in {}. Start from hyprlock's own example and adjust it here.",
                     path.display()
                 ))
-                .vexpand(true)
                 .build();
             let start = gtk::Button::with_label("Start From the Example");
             start.set_halign(gtk::Align::Center);
@@ -339,6 +338,10 @@ pub(super) fn show(host: &gtk::Box, session: &Shared, window: &adw::ApplicationW
                 }
             });
             host.append(&page);
+            // Idle settings are their own file: editable without a lock screen config.
+            let idle = adw::PreferencesPage::new();
+            idle.add(&super::desktop::idle::group());
+            host.append(&idle);
             return;
         }
     }
