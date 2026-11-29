@@ -2,6 +2,7 @@ mod animations;
 mod bind_forms;
 mod bindings;
 mod capture_worker;
+mod changes;
 mod compiler_check;
 #[allow(dead_code)] // Separate installed role; never selects a saved Lua 5.4 model.
 mod compiler_client;
@@ -112,6 +113,8 @@ struct State {
     saved_rules: BTreeMap<String, Vec<hyprland_editor_core::rule::Rule>>,
     workspace_rules: BTreeMap<String, Vec<hyprland_editor_core::workspace_rule::Rule>>,
     saved_workspace_rules: BTreeMap<String, Vec<hyprland_editor_core::workspace_rule::Rule>>,
+    /// Every family as last imported, for "What Changes" and previews.
+    imported: BTreeMap<String, changes::Baseline>,
 }
 /// Whether one version's family differs from its saved copy; a missing entry
 /// compares as `empty`.
@@ -791,13 +794,13 @@ fn notice(window: &impl IsA<gtk::Window>, title: &str, body: &str) {
 
 /// Saved (imported) values against the draft, drawn on a mock desktop.
 fn preview_group(s: &State, version: &str) -> adw::PreferencesGroup {
-    let saved = s.saved.get(version).cloned().unwrap_or_default();
+    let saved = changes::baseline_values(s, version);
     let before = settings_preview::Look::of(&saved, &s.catalogue, version);
     let after = settings_preview::Look::of(&s.draft.values, &s.catalogue, version);
     let group = adw::PreferencesGroup::new();
     group.set_title("Preview");
     group.set_description(Some(
-        "A simulation of the saved values against the draft. Use Try Live for the real result.",
+        "A simulation of the imported (or saved) values against the draft. Use Try Live for the real result.",
     ));
     let frame = gtk::Frame::new(None);
     frame.set_child(Some(&settings_preview::widget(before, after)));
@@ -1142,6 +1145,7 @@ fn initial_state() -> Shared {
         saved_rules: BTreeMap::new(),
         workspace_rules: BTreeMap::new(),
         saved_workspace_rules: BTreeMap::new(),
+        imported: BTreeMap::new(),
     }))
 }
 fn build(app: &adw::Application) -> adw::ApplicationWindow {
@@ -1624,6 +1628,7 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     );
     let live = gtk::Button::with_label("Refresh Desktop Values");
     let source_copy = gtk::Button::with_label("Review Source Copy");
+    let what_changes = gtk::Button::with_label("What Changes");
     let diagnostics = gtk::Button::with_label("Import Diagnostics");
     let source_modules = gtk::Button::with_label("Inspect Source Modules");
     let prepare_preview = gtk::Button::with_label("Prepare Preview Draft");
@@ -1652,6 +1657,7 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     let monitor_editor = gtk::Button::with_label("Edit Monitors");
     workflow::connect_live(&live, &window, &state, &status, &selection, &panel);
     workflow::connect_source_copy(&source_copy, &window, &state);
+    changes::connect(&what_changes, &window, &state, &status);
     workflow::connect_diagnostics(&diagnostics, &window, &state);
     workflow::connect_reattach(&reattach, &window, &state, &status);
     reconciliation::connect(&reconcile, &window, &state, &status, &selection, &panel);
@@ -1665,6 +1671,7 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
         ("coverage", &coverage),
         ("read-live", &live),
         ("source-copy", &source_copy),
+        ("what-changes", &what_changes),
         ("diagnostics", &diagnostics),
         ("source-modules", &source_modules),
         ("prepare-preview", &prepare_preview),

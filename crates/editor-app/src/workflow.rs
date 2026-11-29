@@ -882,6 +882,8 @@ fn apply_import(
     }
     s.session
         .insert(imported.draft.version.clone(), imported.session);
+    let baseline = super::changes::Baseline::capture(&s, &imported.draft);
+    s.imported.insert(imported.draft.version.clone(), baseline);
     s.draft = imported.draft;
     s.undo.clear();
     s.generation += 1;
@@ -1555,6 +1557,23 @@ pub(super) fn test_stock_configs(window: &adw::ApplicationWindow) {
                 .insert("general:border_size".into(), Value::Int(6));
         }
         assert!(state.borrow().dirty());
+        // "What Changes" names exactly the edit.
+        let rows = super::changes::rows(&state.borrow());
+        assert_eq!(rows.len(), 1, "{name}: {rows:?}");
+        assert!(
+            rows[0].text.starts_with("general:border_size: ") && rows[0].text.ends_with(" → 6"),
+            "{name}: {rows:?}"
+        );
+        let changes = super::changes::show(window, &state, &status);
+        let context = gtk::glib::MainContext::default();
+        for _ in 0..20 {
+            while context.pending() {
+                context.iteration(false);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        super::test_support::capture(&changes, &format!("{name}-what-changes.png"));
+        changes.destroy();
         let save = gtk::Button::new();
         connect_save_at(&save, window, &state, &status, Some(root.path().into()));
         save.emit_clicked();
