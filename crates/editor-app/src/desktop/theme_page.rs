@@ -36,6 +36,9 @@ pub(crate) fn show(host: &gtk::Box) {
     };
 
     page.add(&file_group(host));
+    if let Some(saved) = saved_group(host) {
+        page.add(&saved);
+    }
     let preview = adw::PreferencesGroup::builder()
         .title("Preview")
         .description("The bar, windows, a notification and the launcher in this theme. Each part can change any of these for itself on its own page.")
@@ -142,6 +145,7 @@ fn file_group(host: &gtk::Box) -> adw::PreferencesGroup {
                 .title("Save Desktop Design")
                 .filters(&filters)
                 .initial_name(format!("{}.hyedesign", file_stem(&name)))
+                .initial_folder(&gtk::gio::File::for_path(designs_dir()))
                 .build();
             let window = b.root().and_downcast::<gtk::Window>();
             let (host, anchor) = (host.clone(), b.downgrade());
@@ -170,6 +174,74 @@ fn file_group(host: &gtk::Box) -> adw::PreferencesGroup {
         });
     }
     group
+}
+
+/// Where saved designs are listed: the folder of the default design file.
+pub(crate) fn designs_dir() -> std::path::PathBuf {
+    theme::default_path()
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+}
+
+/// The `.hyedesign` files in `dir` with their names, sorted by name.
+pub(crate) fn saved_designs(dir: &std::path::Path) -> Vec<(String, std::path::PathBuf)> {
+    let mut found: Vec<(String, std::path::PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "hyedesign"))
+        .filter_map(|p| theme::load(&p).ok().map(|d| (d.name, p)))
+        .collect();
+    found.sort();
+    found
+}
+
+/// Saved designs to switch between (the current one is saved first).
+fn saved_group(host: &gtk::Box) -> Option<adw::PreferencesGroup> {
+    let current = theme::with(|c| c.path.clone());
+    let designs = saved_designs(&designs_dir());
+    if designs.len() < 2 {
+        return None;
+    }
+    let group = adw::PreferencesGroup::builder()
+        .title("Saved Designs")
+        .description(
+            "Switch to another design to compare. Your changes to this one are already saved.",
+        )
+        .build();
+    for (name, path) in designs {
+        let row = adw::ActionRow::builder()
+            .title(&name)
+            .subtitle(path.file_name().and_then(|n| n.to_str()).unwrap_or(""))
+            .build();
+        if current.as_deref() == Some(path.as_path()) {
+            let mark = gtk::Label::new(Some("Current"));
+            mark.add_css_class("dim-label");
+            row.add_suffix(&mark);
+        } else {
+            let open = gtk::Button::builder()
+                .label("Switch")
+                .valign(gtk::Align::Center)
+                .build();
+            let host = host.downgrade();
+            open.connect_clicked(move |b| match theme::load(&path) {
+                Ok(design) => {
+                    theme::save_now();
+                    theme::replace(design, Some(path.clone()));
+                    if let Some(host) = host.upgrade() {
+                        gtk::glib::idle_add_local_once(move || show(&host));
+                    }
+                }
+                Err(e) => {
+                    super::toast(b, &e);
+                }
+            });
+            row.add_suffix(&open);
+        }
+        group.add(&row);
+    }
+    Some(group)
 }
 
 /// A file name from a design name: letters, digits, `-` and `_`.
@@ -552,6 +624,23 @@ mod tests {
         }
         // Tiny sizes don't panic.
         draw(&cr, 10., 10., &Design::default());
+    }
+    #[test]
+    fn saved_designs_are_listed_by_name() {
+        let dir = std::env::temp_dir().join(format!("hye-saved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for name in ["Work", "Evening"] {
+            let d = Design {
+                name: name.into(),
+                ..Design::default()
+            };
+            theme::save(&d, &dir.join(format!("{}.hyedesign", file_stem(name)))).unwrap();
+        }
+        std::fs::write(dir.join("broken.hyedesign"), "{").unwrap();
+        std::fs::write(dir.join("other.txt"), "x").unwrap();
+        let names: Vec<String> = saved_designs(&dir).into_iter().map(|d| d.0).collect();
+        assert_eq!(names, ["Evening", "Work"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
     fn file_names_come_from_design_names() {
