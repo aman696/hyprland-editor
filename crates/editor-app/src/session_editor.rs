@@ -2,6 +2,10 @@
 use super::{label, worker, workflow, Shared};
 use adw::prelude::*;
 use hyprland_editor_core::session::{Draft, Entry, PermissionMode, PermissionType, Trigger};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 fn current(state: &Shared) -> Draft {
     let s = state.borrow();
     s.session.get(&s.draft.version).cloned().unwrap_or_default()
@@ -214,34 +218,87 @@ fn form(panel: &gtk::Box, entry: &Entry, legacy: bool) -> GetEntry {
         }
     }
 }
-fn render(
+/// A small flat icon button.
+fn icon(name: &str, tip: &str, enabled: bool) -> gtk::Button {
+    let b = gtk::Button::builder()
+        .icon_name(name)
+        .tooltip_text(tip)
+        .valign(gtk::Align::Center)
+        .sensitive(enabled)
+        .build();
+    b.add_css_class("flat");
+    b
+}
+/// A new entry of the kind picked from the Add rows.
+fn template(kind: u8, legacy: bool) -> Entry {
+    match kind {
+        0 => Entry::Environment {
+            name: "NEW_VARIABLE".into(),
+            value: String::new(),
+            dbus: None,
+        },
+        1 if legacy => Entry::LegacyCommand {
+            command: "application".into(),
+            trigger: Trigger::Start,
+            raw: false,
+        },
+        1 => Entry::Command {
+            command: "application".into(),
+            trigger: Trigger::Start,
+        },
+        _ => Entry::Permission {
+            binary: "^/usr/bin/application$".into(),
+            permission: PermissionType::Screencopy,
+            mode: PermissionMode::Ask,
+        },
+    }
+}
+/// The page for one entry: its form and Update Entry, which checks the entry
+/// in the worker before it goes into the draft.
+fn details(
+    host: &gtk::Box,
     window: &adw::Window,
     state: &Shared,
-    selection: &gtk::DropDown,
-    panel: &gtk::Box,
-    status: &gtk::Label,
-    feedback: &gtk::Label,
+    index: usize,
+    entry: &Entry,
+    labels: (&gtk::Label, &gtk::Label),
+    redraw: Rc<dyn Fn()>,
 ) {
-    while let Some(child) = panel.first_child() {
-        panel.remove(&child);
-    }
-    let index = selection.selected() as usize;
-    let draft = current(state);
-    let Some(entry) = draft.entries.get(index) else {
-        panel.append(&label("Add an entry to begin."));
-        return;
-    };
+    let (status, feedback) = labels;
     let legacy = {
         let s = state.borrow();
         s.legacy_sources.contains_key(&s.draft.version)
     };
-    let getter = form(panel, entry, legacy);
+    let group = adw::PreferencesGroup::builder()
+        .title(gtk::glib::markup_escape_text(&entry.label()))
+        .build();
+    group.set_widget_name("session-details");
+    host.append(&group);
+    let row = adw::ExpanderRow::builder()
+        .title(match entry {
+            Entry::Environment { .. } => "Environment Variable",
+            Entry::Command { .. } | Entry::LegacyCommand { .. } => "Startup Command",
+            Entry::Permission { .. } => "Permission Rule",
+        })
+        .subtitle("Nothing runs and no permission changes while editing")
+        .expanded(true)
+        .build();
+    row.set_widget_name("session-entry");
+    let panel = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    panel.set_margin_top(10);
+    panel.set_margin_bottom(12);
+    panel.set_margin_start(12);
+    panel.set_margin_end(12);
+    let getter = form(&panel, entry, legacy);
     let update = gtk::Button::with_label("Update Entry");
+    update.set_widget_name("session-update");
+    update.set_halign(gtk::Align::End);
     update.add_css_class("suggested-action");
     panel.append(&update);
+    row.add_row(&panel);
+    group.add(&row);
     let state = state.clone();
     let win = window.downgrade();
-    let selection = selection.downgrade();
     let panel = panel.downgrade();
     let status = status.downgrade();
     let feedback = feedback.downgrade();
@@ -265,12 +322,14 @@ fn render(
         if let Some(panel) = panel.upgrade() {
             panel.set_sensitive(false);
         }
-        let win = win.clone();
-        let state = state.clone();
-        let selection = selection.clone();
-        let panel = panel.clone();
-        let status = status.clone();
-        let feedback = feedback.clone();
+        let (win, state, panel, status, feedback, redraw) = (
+            win.clone(),
+            state.clone(),
+            panel.clone(),
+            status.clone(),
+            feedback.clone(),
+            redraw.clone(),
+        );
         let button = button.downgrade();
         workflow::background(
             move || {
@@ -286,21 +345,18 @@ fn render(
                 if let Some(panel) = panel.upgrade() {
                     panel.set_sensitive(true);
                 }
-                let (Some(window), Some(selection), Some(panel), Some(status), Some(feedback)) = (
-                    win.upgrade(),
-                    selection.upgrade(),
-                    panel.upgrade(),
-                    status.upgrade(),
-                    feedback.upgrade(),
-                ) else {
+                let (Some(window), Some(status), Some(feedback)) =
+                    (win.upgrade(), status.upgrade(), feedback.upgrade())
+                else {
                     return;
                 };
                 if !window.is_visible() {
                     return;
                 }
-                if state.borrow().generation != epoch || selection.selected() as usize != index {
+                // The page is gone once another entry was picked.
+                if state.borrow().generation != epoch || button.upgrade().is_none() {
                     feedback.set_text("The draft or selection changed. Review this entry again.");
-                    render(&window, &state, &selection, &panel, &status, &feedback);
+                    redraw();
                     return;
                 }
                 match result {
@@ -309,9 +365,7 @@ fn render(
                         let Some(entry) = draft.entries.get_mut(index) else {
                             feedback
                                 .set_text("This entry is no longer available. Select it again.");
-                            refresh(
-                                &window, &state, &selection, &panel, &status, &feedback, index,
-                            );
+                            redraw();
                             return;
                         };
                         *entry = proposed;
@@ -320,9 +374,7 @@ fn render(
                             Err(error) => feedback.set_text(&error),
                         }
                         super::summary(&state, &status);
-                        refresh(
-                            &window, &state, &selection, &panel, &status, &feedback, index,
-                        );
+                        redraw();
                     }
                     Ok(_) => feedback.set_text("Unexpected validation response."),
                     Err(error) => feedback.set_text(&error),
@@ -331,213 +383,221 @@ fn render(
         );
     });
 }
-fn refresh(
-    window: &adw::Window,
-    state: &Shared,
-    selection: &gtk::DropDown,
-    panel: &gtk::Box,
-    status: &gtk::Label,
-    feedback: &gtk::Label,
-    index: usize,
-) {
-    let names = current(state)
-        .entries
-        .iter()
-        .map(Entry::label)
-        .collect::<Vec<_>>();
-    selection.set_model(Some(&gtk::StringList::new(
-        &names.iter().map(String::as_str).collect::<Vec<_>>(),
-    )));
-    if !names.is_empty() {
-        selection.set_selected(index.min(names.len() - 1) as u32);
-    }
-    render(window, state, selection, panel, status, feedback);
-}
 pub(super) fn show(
     parent: &impl IsA<gtk::Window>,
     state: &Shared,
     status: &gtk::Label,
 ) -> adw::Window {
-    let window = adw::Window::builder()
-        .title("Environment and Startup")
-        .transient_for(parent)
-        .modal(true)
-        .default_width(620)
-        .default_height(700)
-        .build();
-    window.set_size_request(320, 420);
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    content.set_margin_start(16);
-    content.set_margin_end(16);
-    content.set_margin_top(16);
-    content.set_margin_bottom(16);
-    content.append(&label("Stage environment, startup commands and permission rules. Their order is retained. Nothing runs or changes permissions while editing."));
-    let selection = gtk::DropDown::from_strings(&[]);
-    selection.set_widget_name("session-entries");
-    let factory = gtk::SignalListItemFactory::new();
-    factory.connect_setup(|_, item| {
-        let item = item.downcast_ref::<gtk::ListItem>().unwrap();
-        item.set_child(Some(
-            &gtk::Label::builder()
-                .ellipsize(gtk::pango::EllipsizeMode::End)
-                .max_width_chars(24)
-                .xalign(0.0)
-                .build(),
-        ));
-    });
-    factory.connect_bind(|_, item| {
-        let item = item.downcast_ref::<gtk::ListItem>().unwrap();
-        item.child().and_downcast::<gtk::Label>().unwrap().set_text(
-            &item
-                .item()
-                .and_downcast::<gtk::StringObject>()
-                .unwrap()
-                .string(),
-        );
-    });
-    selection.set_factory(Some(&factory));
-    content.append(&selection);
-    let actions = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    let kind = gtk::DropDown::from_strings(&[
-        "Choose an entry type…",
-        "Environment variable",
-        "Startup command",
-        "Permission rule",
-    ]);
-    actions.append(&kind);
-    let add = gtk::Button::with_label("Add Entry");
-    add.set_sensitive(false);
-    actions.append(&add);
-    let more = gtk::Grid::builder()
-        .row_spacing(6)
-        .column_spacing(6)
-        .column_homogeneous(true)
-        .build();
-    let duplicate = gtk::Button::with_label("Duplicate");
-    let remove = gtk::Button::with_label("Remove");
-    let up = gtk::Button::with_label("Up");
-    let down = gtk::Button::with_label("Down");
-    for (index, button) in [&duplicate, &remove, &up, &down].into_iter().enumerate() {
-        button.set_hexpand(true);
-        more.attach(button, (index % 2) as i32, (index / 2) as i32, 1, 1);
-    }
-    actions.append(&more);
-    content.append(&actions);
-    let fields = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    content.append(
-        &gtk::ScrolledWindow::builder()
-            .child(&fields)
-            .vexpand(true)
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .build(),
-    );
+    let (window, root, content) =
+        super::controls::editor_window(parent, "Environment and Startup", 620);
+    let intro = label("Environment variables, startup commands and permission rules, in order. Nothing runs or changes permissions while editing.");
+    intro.add_css_class("dim-label");
+    content.append(&intro);
+    let list = adw::PreferencesGroup::builder().title("Entries").build();
+    list.set_widget_name("session-entries");
+    let undo = icon("edit-undo-symbolic", "Undo the last change", true);
+    undo.set_widget_name("session-undo");
+    list.set_header_suffix(Some(&undo));
+    content.append(&list);
+    let host = gtk::Box::new(gtk::Orientation::Vertical, 18);
+    content.append(&host);
     let feedback = label("");
     feedback.set_widget_name("session-editor-status");
     content.append(&feedback);
-    window.set_content(Some(&super::controls::titled(&content)));
-    let add_weak = add.downgrade();
-    kind.connect_selected_notify(move |kind| {
-        if let Some(add) = add_weak.upgrade() {
-            add.set_sensitive(kind.selected() > 0);
-        }
-    });
-    let win = window.downgrade();
-    let state_c = state.clone();
-    let fields_c = fields.clone();
-    let status_c = status.clone();
-    let feedback_c = feedback.clone();
-    selection.connect_selected_notify(move |selection| {
-        if let Some(window) = win.upgrade() {
-            render(
-                &window,
-                &state_c,
-                selection,
-                &fields_c,
-                &status_c,
-                &feedback_c,
-            );
-        }
-    });
-    for (button, operation) in [(add, 0), (duplicate, 1), (remove, 2), (up, 3), (down, 4)] {
+    root.append(
+        &gtk::ScrolledWindow::builder()
+            .child(
+                &adw::Clamp::builder()
+                    .maximum_size(760)
+                    .child(&content)
+                    .build(),
+            )
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .build(),
+    );
+    window.set_content(Some(&root));
+    let legacy = {
+        let s = state.borrow();
+        s.legacy_sources.contains_key(&s.draft.version)
+    };
+    let selected = Rc::new(Cell::new(0usize));
+    let rows: Rc<RefCell<Vec<gtk::Widget>>> = Rc::default();
+    type Fill = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+    let fill_cell: Fill = Rc::default();
+    let fill: Rc<dyn Fn()> = {
+        let (state, status, feedback, list, host, selected, rows, fill_cell) = (
+            state.clone(),
+            status.clone(),
+            feedback.clone(),
+            list.clone(),
+            host.clone(),
+            selected.clone(),
+            rows.clone(),
+            fill_cell.clone(),
+        );
         let win = window.downgrade();
-        let state = state.clone();
-        let selection = selection.clone();
-        let fields = fields.clone();
-        let status = status.clone();
-        let feedback = feedback.clone();
-        let kind = kind.clone();
-        button.connect_clicked(move |_| {
-            let Some(window) = win.upgrade() else {
-                return;
-            };
-            let mut draft = current(&state);
-            let mut index = selection.selected() as usize;
-            match operation {
-                0 => {
-                    let entry = match kind.selected() {
-                        1 => Entry::Environment {
-                            name: "NEW_VARIABLE".into(),
-                            value: String::new(),
-                            dbus: None,
-                        },
-                        2 => {
-                            let s = state.borrow();
-                            if s.legacy_sources.contains_key(&s.draft.version) {
-                                Entry::LegacyCommand {
-                                    command: "application".into(),
-                                    trigger: Trigger::Start,
-                                    raw: false,
-                                }
-                            } else {
-                                Entry::Command {
-                                    command: "application".into(),
-                                    trigger: Trigger::Start,
-                                }
-                            }
+        Rc::new(move || {
+            let again: Rc<dyn Fn()> = {
+                let cell = fill_cell.clone();
+                Rc::new(move || {
+                    let cell = cell.clone();
+                    gtk::glib::idle_add_local_once(move || {
+                        if let Some(f) = cell.borrow().clone() {
+                            f()
                         }
-                        3 => Entry::Permission {
-                            binary: "^/usr/bin/application$".into(),
-                            permission: PermissionType::Screencopy,
-                            mode: PermissionMode::Ask,
-                        },
+                    });
+                })
+            };
+            for row in rows.borrow_mut().drain(..) {
+                list.remove(&row);
+            }
+            let draft = current(&state);
+            let len = draft.entries.len();
+            if selected.get() >= len {
+                selected.set(len.saturating_sub(1));
+            }
+            // 0–2 add (environment, command, permission), 3 duplicate,
+            // 4 remove, 5 up, 6 down.
+            let change = {
+                let (state, status, feedback, selected, again) = (
+                    state.clone(),
+                    status.clone(),
+                    feedback.clone(),
+                    selected.clone(),
+                    again.clone(),
+                );
+                Rc::new(move |op: u8, index: usize| {
+                    let mut draft = current(&state);
+                    let n = draft.entries.len();
+                    let target = match op {
+                        0..=2 => {
+                            draft.entries.push(template(op, legacy));
+                            n
+                        }
+                        3 if index < n => {
+                            let entry = draft.entries[index].clone();
+                            draft.entries.insert(index + 1, entry);
+                            index + 1
+                        }
+                        4 if index < n => {
+                            draft.entries.remove(index);
+                            index.saturating_sub(1)
+                        }
+                        5 if index > 0 && index < n => {
+                            draft.entries.swap(index, index - 1);
+                            index - 1
+                        }
+                        6 if index + 1 < n => {
+                            draft.entries.swap(index, index + 1);
+                            index + 1
+                        }
                         _ => return,
                     };
-                    draft.entries.push(entry);
-                    index = draft.entries.len() - 1;
+                    let result = state.borrow_mut().replace_session(draft);
+                    match result {
+                        Ok(()) => {
+                            super::summary(&state, &status);
+                            feedback.set_text("");
+                            selected.set(target);
+                            again();
+                        }
+                        Err(error) => feedback.set_text(&error),
+                    }
+                })
+            };
+            for (i, entry) in draft.entries.iter().enumerate() {
+                let row = adw::ActionRow::builder()
+                    .title(gtk::glib::markup_escape_text(&entry.label()))
+                    .activatable(true)
+                    .build();
+                row.set_widget_name(&format!("session-row-{i}"));
+                row.set_title_lines(2);
+                let mark = gtk::Image::from_icon_name("object-select-symbolic");
+                mark.set_opacity(if i == selected.get() { 1. } else { 0. });
+                row.add_prefix(&mark);
+                if i == selected.get() {
+                    row.add_css_class("selected-rule");
                 }
-                1 if index < draft.entries.len() => {
-                    let entry = draft.entries[index].clone();
-                    draft.entries.insert(index + 1, entry);
-                    index += 1;
+                for (op, name, tip, enabled) in [
+                    (5u8, "go-up-symbolic", "Move up", i > 0),
+                    (6, "go-down-symbolic", "Move down", i + 1 < len),
+                    (3, "edit-copy-symbolic", "Duplicate", true),
+                    (4, "user-trash-symbolic", "Remove", true),
+                ] {
+                    let b = icon(name, tip, enabled);
+                    let change = change.clone();
+                    b.connect_clicked(move |_| change(op, i));
+                    row.add_suffix(&b);
                 }
-                2 if index < draft.entries.len() => {
-                    draft.entries.remove(index);
-                    index = index.saturating_sub(1);
+                {
+                    let (selected, again) = (selected.clone(), again.clone());
+                    row.connect_activated(move |_| {
+                        if selected.get() != i {
+                            selected.set(i);
+                            again();
+                        }
+                    });
                 }
-                3 if index > 0 && index < draft.entries.len() => {
-                    draft.entries.swap(index, index - 1);
-                    index -= 1;
-                }
-                4 if index < draft.entries.len().saturating_sub(1) => {
-                    draft.entries.swap(index, index + 1);
-                    index += 1;
-                }
-                _ => return,
+                list.add(&row);
+                rows.borrow_mut().push(row.upcast());
             }
-            let result = state.borrow_mut().replace_session(draft);
-            match result {
-                Ok(()) => {
-                    super::summary(&state, &status);
-                    feedback.set_text("Session draft updated.");
-                    refresh(
-                        &window, &state, &selection, &fields, &status, &feedback, index,
-                    );
-                }
-                Err(error) => feedback.set_text(&error),
+            for (op, title, name) in [
+                (0u8, "Add Environment Variable", "session-add-environment"),
+                (1, "Add Startup Command", "session-add-command"),
+                (2, "Add Permission Rule", "session-add-permission"),
+            ] {
+                let add = adw::ActionRow::builder()
+                    .title(title)
+                    .activatable(true)
+                    .build();
+                add.set_widget_name(name);
+                add.add_prefix(&gtk::Image::from_icon_name("list-add-symbolic"));
+                let change = change.clone();
+                add.connect_activated(move |_| change(op, 0));
+                list.add(&add);
+                rows.borrow_mut().push(add.upcast());
+            }
+            while let Some(child) = host.first_child() {
+                host.remove(&child);
+            }
+            let Some(window) = win.upgrade() else { return };
+            if let Some(entry) = draft.entries.get(selected.get()) {
+                details(
+                    &host,
+                    &window,
+                    &state,
+                    selected.get(),
+                    entry,
+                    (&status, &feedback),
+                    again.clone(),
+                );
+            } else {
+                let empty = label("No entries yet. Add an environment variable, a command to run at startup, or a permission rule.");
+                empty.add_css_class("dim-label");
+                host.append(&empty);
+            }
+        })
+    };
+    *fill_cell.borrow_mut() = Some(fill.clone());
+    {
+        let (state, status, cell) = (state.clone(), status.clone(), fill_cell.clone());
+        undo.connect_clicked(move |_| {
+            state.borrow_mut().undo_last();
+            super::summary(&state, &status);
+            if let Some(fill) = cell.borrow().clone() {
+                fill();
             }
         });
     }
-    refresh(&window, state, &selection, &fields, status, &feedback, 0);
+    {
+        let cell = fill_cell.clone();
+        window.connect_destroy(move |_| {
+            cell.borrow_mut().take();
+        });
+    }
+    fill();
+    drop(fill);
     window.present();
     window
 }
@@ -626,7 +686,29 @@ pub(super) fn test_editor(parent: &adw::ApplicationWindow) {
     std::fs::remove_file(&original).unwrap();
     let initial = current(&state);
     let window = show(parent, &state, &status);
-    let selection: gtk::DropDown = named(&window, "session-entries");
+    let settle = || {
+        for _ in 0..5 {
+            let context = gtk::glib::MainContext::default();
+            while context.pending() {
+                context.iteration(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let pick = |i: usize| {
+        named::<adw::ActionRow>(&window, &format!("session-row-{i}"))
+            .emit_by_name::<()>("activated", &[]);
+        settle();
+    };
+    let tip = |i: usize, tip: &str| {
+        widgets(named::<gtk::Widget>(&window, &format!("session-row-{i}")).upcast_ref())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| b.tooltip_text().as_deref() == Some(tip))
+            .unwrap_or_else(|| panic!("{tip}"))
+            .emit_clicked();
+        settle();
+    };
     let name: gtk::Entry = named(&window, "session-env-name");
     name.set_text("GUI_THEME");
     let value: gtk::TextView = named(&window, "session-env-value");
@@ -648,7 +730,7 @@ pub(super) fn test_editor(parent: &adw::ApplicationWindow) {
     assert!(state.borrow().dirty_version(&version));
     state.borrow_mut().undo_last();
     assert_eq!(current(&state), initial);
-    selection.set_selected(1);
+    pick(1);
     let command: gtk::Entry = named(&window, "session-command");
     command.set_text("printf 'GUI_COMMAND_NEVER_RUN'");
     let trigger: gtk::DropDown = named(&window, "session-command-trigger");
@@ -656,7 +738,8 @@ pub(super) fn test_editor(parent: &adw::ApplicationWindow) {
     let generation = state.borrow().generation;
     button(&window, "Update Entry").emit_clicked();
     wait(|| state.borrow().generation != generation);
-    selection.set_selected(2);
+    settle();
+    pick(2);
     let matching: gtk::DropDown = named(&window, "session-permission-match");
     assert_eq!(
         matching.selected(),
@@ -687,12 +770,13 @@ pub(super) fn test_editor(parent: &adw::ApplicationWindow) {
     assert!(
         matches!(&current(&state).entries[2],Entry::Permission{binary,mode:PermissionMode::Deny,..}if binary=="^/usr/bin/application\\+literal$")
     );
+    settle();
     let count = current(&state).entries.len();
-    button(&window, "Duplicate").emit_clicked();
+    tip(2, "Duplicate");
     assert_eq!(current(&state).entries.len(), count + 1);
-    button(&window, "Up").emit_clicked();
-    button(&window, "Down").emit_clicked();
-    button(&window, "Remove").emit_clicked();
+    tip(3, "Move up");
+    tip(2, "Move down");
+    tip(3, "Remove");
     assert_eq!(current(&state).entries.len(), count);
     let snapshot = super::project_save::Snapshot::capture(&state.borrow()).unwrap();
     let saved = root.path().join("session.hye");

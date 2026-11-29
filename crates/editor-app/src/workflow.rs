@@ -2724,7 +2724,6 @@ pub(super) fn test_legacy_session_editing(parent: &adw::ApplicationWindow) {
     }
     shortcuts.destroy();
     let window = super::session_editor::show(parent, &state, &status);
-    let choice: gtk::DropDown = named(window.upcast_ref(), "session-entries");
     let value: gtk::TextView = named(window.upcast_ref(), "session-env-value");
     value.buffer().set_text("New##theme,{{literal}}");
     let flag: gtk::DropDown = named(window.upcast_ref(), "session-env-dbus");
@@ -2732,7 +2731,13 @@ pub(super) fn test_legacy_session_editing(parent: &adw::ApplicationWindow) {
     let epoch = state.borrow().generation;
     button(window.upcast_ref(), "Update Entry").emit_clicked();
     wait(|| state.borrow().generation != epoch);
-    choice.set_selected(1);
+    named::<adw::ActionRow>(window.upcast_ref(), "session-row-1")
+        .emit_by_name::<()>("activated", &[]);
+    wait(|| {
+        widgets(window.upcast_ref())
+            .iter()
+            .any(|w| w.widget_name() == "session-command")
+    });
     let command: gtk::Entry = named(window.upcast_ref(), "session-command");
     command.set_text("new startup application");
     let mode: gtk::DropDown = named(window.upcast_ref(), "session-command-legacy-mode");
