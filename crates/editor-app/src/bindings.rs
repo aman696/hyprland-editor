@@ -1,32 +1,14 @@
 //! Focused bindings/submaps editor; actions are data and are never dispatched by the editor.
-use super::{
-    bind_forms, label,
-    monitors::{choices, compact},
-    Shared,
-};
+use super::{bind_forms, label, Shared};
 use adw::prelude::*;
 use hyprland_editor_core::{
     action::{self, Action},
     binding::{self, Bind, DeviceFilter, Draft, Submap},
     AUDITED_MAIN,
 };
-fn wrap_check(check: &gtk::CheckButton) {
-    if let Some(label) = check.child().and_downcast::<gtk::Label>() {
-        label.set_wrap(true);
-        label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-    }
-}
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
-type Redraw = Rc<RefCell<Option<std::rc::Weak<dyn Fn()>>>>;
-fn redraw(redraw: &Redraw) {
-    if let Some(r) = redraw.borrow().as_ref().and_then(std::rc::Weak::upgrade) {
-        r();
-    }
-}
+use std::{cell::RefCell, rc::Rc};
 type Submit = Rc<dyn Fn() -> Result<(), String>>;
+type ActionGetter = Box<dyn Fn() -> Result<Action, String>>;
 pub(super) fn action_name(name: &str) -> String {
     match name {
         "exec_cmd" => "Run Command".into(),
@@ -42,20 +24,6 @@ fn current(state: &Shared) -> Draft {
         .get(&s.draft.version)
         .cloned()
         .unwrap_or_default()
-}
-fn commit(state: &Shared, draft: Draft, status: &gtk::Label, feedback: &gtk::Label) -> bool {
-    let result = state.borrow_mut().replace_bindings(draft);
-    match result {
-        Ok(()) => {
-            super::summary(state, status);
-            feedback.set_text("Binding draft updated; no action was executed.");
-            true
-        }
-        Err(e) => {
-            feedback.set_text(&e);
-            false
-        }
-    }
 }
 fn unique(draft: &Draft, prefix: &str) -> String {
     (0..)
@@ -92,331 +60,624 @@ pub(super) fn show(
     }
     show_lua(parent, state, status)
 }
-pub(super) fn show_lua(
-    parent: &impl IsA<gtk::Window>,
-    state: &Shared,
-    status: &gtk::Label,
-) -> adw::Window {
-    let (win, root, content) = super::controls::editor_window(parent, "Binding Drafts", 780);
-    content.append(&label("Build shortcuts, ordered actions and submaps in your draft. Actions and shortcuts are not applied to the desktop."));
-    let model = gtk::StringList::new(&[]);
-    let selected = gtk::DropDown::builder().model(&model).build();
-    compact(&selected);
-    selected.set_widget_name("binding-rule");
-    content.append(&selected);
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let add = gtk::Button::with_label("Add Binding");
-    let map = gtk::Button::with_label("Add Submap");
-    let remove = gtk::Button::with_label("Remove");
-    for b in [&add, &map] {
-        row.append(b);
-    }
-    content.append(&row);
-    let order = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let up = gtk::Button::with_label("↑");
-    let down = gtk::Button::with_label("↓");
-    let duplicate = gtk::Button::with_label("Duplicate");
-    let undo = gtk::Button::with_label("Undo");
-    for b in [&up, &down, &duplicate, &undo] {
-        order.append(b);
-    }
-    let manage = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    manage.append(&order);
-    manage.append(&remove);
-    let expander = gtk::Expander::builder()
-        .label("Manage Bindings and Submaps")
-        .child(&manage)
+/// A small flat icon button.
+fn icon(name: &str, tip: &str, enabled: bool) -> gtk::Button {
+    let b = gtk::Button::builder()
+        .icon_name(name)
+        .tooltip_text(tip)
+        .valign(gtk::Align::Center)
+        .sensitive(enabled)
         .build();
-    content.append(&expander);
-    let panel = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    content.append(&panel);
-    let feedback = label("");
-    feedback.set_widget_name("binding-feedback");
-    content.append(&feedback);
-    let check = gtk::Button::with_label("Check Draft Relationships");
-    content.append(&check);
-    let review = gtk::Button::with_label("Review Binding Lua");
-    content.append(&review);
-    let save = gtk::Button::with_label("Save Draft");
-    save.set_visible(
-        parent
-            .upcast_ref::<gtk::Window>()
-            .is::<adw::ApplicationWindow>(),
-    );
-    content.append(&save);
-    root.append(
-        &gtk::ScrolledWindow::builder()
-            .child(&content)
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vexpand(true)
-            .build(),
-    );
-    win.set_content(Some(&root));
-    let redraw: Redraw = Rc::new(RefCell::new(None));
-    let busy = Rc::new(Cell::new(false));
-    let active = Rc::new(Cell::new(gtk::INVALID_LIST_POSITION));
-    let submit = Rc::new(RefCell::new(None::<Submit>));
-    let flush: Submit = Rc::new({
-        let submit = submit.clone();
-        move || {
-            if let Some(submit) = submit.borrow().as_ref() {
-                submit()?;
-            }
-            Ok(())
-        }
-    });
-    let state_c = state.clone();
-    let feedback_c = feedback.clone();
-    let flush_c = flush.clone();
-    check.connect_clicked(move |_| {
-        if let Err(e)=flush_c(){feedback_c.set_text(&e);return;}
-        let findings=current(&state_c).findings();
-        feedback_c.set_text(&if findings.is_empty() {
-            "No literal relationship warnings. Runtime collisions, device coverage and escape delivery are unverified.".into()
-        } else { format!("Static draft findings (up to 256):\n{}\nThese do not simulate runtime delivery.",findings.join("\n")) });
-    });
-    let parent = parent.downgrade();
-    let flush_c = flush.clone();
-    let feedback_c = feedback.clone();
-    save.connect_clicked(move |_| {
-        if let Err(e) = flush_c() {
-            feedback_c.set_text(&e);
-            return;
-        }
-        if let Some(parent) = parent.upgrade() {
-            if let Some(a) = parent
-                .upcast_ref::<gtk::Window>()
-                .downcast_ref::<adw::ApplicationWindow>()
-                .and_then(|window| window.lookup_action("save-draft"))
-            {
-                a.activate(None);
-            }
-        }
-    });
-    let refresh: Rc<dyn Fn()> = Rc::new({
-        let state = state.clone();
-        let status = status.clone();
-        let feedback = feedback.clone();
-        let panel = panel.clone();
-        let model = model.clone();
-        let selected = selected.clone();
-        let win = win.downgrade();
-        let busy = busy.clone();
-        let submit = submit.clone();
-        let active = active.clone();
-        let redraw = redraw.clone();
-        move || {
-            if busy.replace(true) {
-                return;
-            }
-            let draft = current(&state);
-            let index = super::controls::shown_index(selected.selected(), draft.order.len());
-            let bind_index = std::collections::BTreeMap::<_, _>::from_iter(
-                draft.binds.iter().map(|b| (b.id.as_str(), b)),
-            );
-            let map_index = std::collections::BTreeMap::<_, _>::from_iter(
-                draft.submaps.iter().map(|m| (m.id.as_str(), m)),
-            );
-            let names: Vec<_> = draft
-                .order
-                .iter()
-                .map(|id| {
-                    if let Some(b) = bind_index.get(id.as_str()) {
-                        format!(
-                            "{} · {}",
-                            b.chord.text(),
-                            b.submap.as_deref().unwrap_or("Global")
-                        )
-                    } else {
-                        format!(
-                            "Submap: {}",
-                            map_index
-                                .get(id.as_str())
-                                .map(|m| m.name.as_str())
-                                .unwrap_or("Unknown")
-                        )
-                    }
-                })
-                .collect();
-            if model.n_items() as usize != names.len()
-                || names
-                    .iter()
-                    .enumerate()
-                    .any(|(i, name)| model.string(i as u32).as_deref() != Some(name))
-            {
-                model.splice(
-                    0,
-                    model.n_items(),
-                    &names.iter().map(String::as_str).collect::<Vec<_>>(),
-                );
-            }
-            selected.set_selected(if draft.order.is_empty() {
-                gtk::INVALID_LIST_POSITION
-            } else {
-                index as u32
-            });
-            while let Some(child) = panel.first_child() {
-                panel.remove(&child);
-            }
-            active.set(selected.selected());
-            *submit.borrow_mut() = None;
-            if let (Some(id), Some(win)) = (draft.order.get(index), win.upgrade()) {
-                if let Some(bind) = draft.binds.iter().find(|b| b.id == *id) {
-                    *submit.borrow_mut() = Some(edit_bind(
-                        &panel,
-                        &win,
-                        &state,
-                        bind,
-                        (&status, &feedback),
-                        &redraw,
-                    ));
-                } else if let Some(map) = draft.submaps.iter().find(|m| m.id == *id) {
-                    *submit.borrow_mut() =
-                        Some(edit_map(&panel, &state, map, (&status, &feedback), &redraw));
-                }
-            } else {
-                panel.append(&label("Add a binding or submap to begin."));
-            }
-            busy.set(false);
-        }
-    });
-    *redraw.borrow_mut() = Some(Rc::downgrade(&refresh));
-    let weak = Rc::downgrade(&refresh);
-    let flush_c = flush.clone();
-    let busy_c = busy.clone();
-    let active_c = active.clone();
-    let feedback_c = feedback.clone();
-    selected.connect_selected_notify(move |selected| {
-        if busy_c.get() {
-            return;
-        }
-        if let Err(e) = flush_c() {
-            busy_c.set(true);
-            selected.set_selected(active_c.get());
-            busy_c.set(false);
-            feedback_c.set_text(&format!(
-                "Fix or remove the current draft before switching: {e}"
-            ));
-            return;
-        }
-        if let Some(r) = weak.upgrade() {
-            r();
-        }
-    });
-    for (button, op) in [
-        (&add, 0),
-        (&map, 1),
-        (&remove, 2),
-        (&up, 3),
-        (&down, 4),
-        (&duplicate, 5),
-    ] {
-        let state = state.clone();
-        let status = status.clone();
-        let feedback = feedback.clone();
-        let selected = selected.clone();
-        let refresh = refresh.clone();
-        let flush_c = flush.clone();
-        button.connect_clicked(move |_| {
-            if op!=2 {if let Err(e)=flush_c(){feedback.set_text(&e);return;}}
-            let mut draft=current(&state);
-            let index=selected.selected() as usize;
-            let chosen=draft.order.get(index).cloned();
-            let mut selection=chosen.clone();
-            match op {
-                0=>{
-                    let id=unique(&draft,"bind");
-                    let action=Action::new(action::find("no_op",&state.borrow().draft.version).unwrap());
-                    draft.binds.push(Bind{id:id.clone(),chord:binding::Chord::parse("SUPER + Q"),actions:vec![action],flags:Default::default(),description:None,description_alias:false,device:None,submap:None});
-                    selection=Some(id.clone());draft.order.push(id);
-                }
-                1=>{
-                    let id=unique(&draft,"map");
-                    let name=(0..).map(|n|format!("submap-{n}")).find(|name|draft.submaps.iter().all(|m|m.name!=*name)).unwrap();
-                    draft.submaps.push(Submap{id:id.clone(),name,parent:None,reset:None});
-                    selection=Some(id.clone());draft.order.push(id);
-                }
-                2=>{
-                    let Some(id)=chosen else{return;};
-                    if draft.binds.iter().any(|b|b.submap.as_deref()==Some(&id))||draft.submaps.iter().any(|m|m.parent.as_deref()==Some(&id)){
-                        feedback.set_text("Move or remove this submap's children first; they will not be discarded.");return;
-                    }
-                    draft.binds.retain(|b|b.id!=id);draft.submaps.retain(|m|m.id!=id);draft.order.retain(|i|*i!=id);selection=None;
-                }
-                3 if index>0=>draft.order.swap(index,index-1),
-                4 if index+1<draft.order.len()=>draft.order.swap(index,index+1),
-                5=>{
-                    let Some(id)=chosen else{return;};
-                    if let Some(b)=draft.binds.iter().find(|b|b.id==id){
-                        let mut b=b.clone();b.id=unique(&draft,"bind");selection=Some(b.id.clone());draft.order.push(b.id.clone());draft.binds.push(b);
-                    }else{
-                        match draft.duplicate_submap(&id,&state.borrow().draft.version){Ok(id)=>selection=Some(id),Err(e)=>{feedback.set_text(&e);return;}}
-                    }
-                }
-                _=>return,
-            }
-            let next=selection.and_then(|id|draft.order.iter().position(|i|*i==id)).unwrap_or_else(||index.min(draft.order.len().saturating_sub(1)));
-            if commit(&state,draft,&status,&feedback){refresh();selected.set_selected(next as u32);}
-        });
-    }
-    let state_c = state.clone();
-    let status_c = status.clone();
-    let refresh_c = refresh.clone();
-    undo.connect_clicked(move |_| {
-        state_c.borrow_mut().undo_last();
-        super::summary(&state_c, &status_c);
-        refresh_c();
-    });
-    let state_c = state.clone();
-    let win_c = win.downgrade();
-    let flush_c = flush.clone();
-    let feedback_c = feedback.clone();
-    review.connect_clicked(move |_|{if let Err(e)=flush_c(){feedback_c.set_text(&e);return;}let mut lua_draft=current(&state_c);lua_draft.legacy=None;let text=match lua_draft.export_lua(&state_c.borrow().draft.version){Ok(t)=>t,Err(_)=>return};let Some(parent)=win_c.upgrade()else{return;};let review=adw::Window::builder().title("Review Binding Lua").transient_for(&parent).modal(true).default_width(720).default_height(560).build();let box_=gtk::Box::new(gtk::Orientation::Vertical,12);box_.append(&label("This is a binding draft fragment. It does not apply shortcuts and must not replace a full configuration."));let view=gtk::TextView::builder().editable(false).monospace(true).wrap_mode(gtk::WrapMode::WordChar).build();view.buffer().set_text(&text);box_.append(&gtk::ScrolledWindow::builder().child(&view).vexpand(true).build());let copy=gtk::Button::with_label("Copy Reviewed Binding Lua");box_.append(&copy);let w=review.downgrade();copy.connect_clicked(move |_|{if let Some(w)=w.upgrade(){w.clipboard().set_text(&text);}});review.set_content(Some(&super::controls::titled(&box_)));review.present();});
-    super::controls::confirm_discard_on_close(&win, {
-        let flush = flush.clone();
-        move || flush()
-    });
-    refresh();
-    win.present();
-    win
+    b.add_css_class("flat");
+    b
 }
-fn scopes(
-    panel: &gtk::Box,
-    draft: &Draft,
-    selected: Option<&str>,
-) -> (gtk::DropDown, Vec<Option<String>>) {
+
+/// A box with the usual padding inside an expander row.
+fn inset() -> gtk::Box {
+    let b = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    b.set_margin_top(10);
+    b.set_margin_bottom(12);
+    b.set_margin_start(12);
+    b.set_margin_end(12);
+    b
+}
+
+/// An "Apply" button for a form without change signals.
+fn apply_button(text: &str, name: &str) -> gtk::Button {
+    let b = gtk::Button::with_label(text);
+    b.set_widget_name(name);
+    b.set_halign(gtk::Align::End);
+    b.add_css_class("suggested-action");
+    b
+}
+
+/// One line about what a bind does, for its list row.
+fn bind_summary(bind: &Bind, draft: &Draft) -> String {
+    let mut parts: Vec<String> = bind
+        .actions
+        .iter()
+        .map(|a| action_name(&a.constructor))
+        .collect();
+    if parts.is_empty() {
+        parts.push("No action".into());
+    }
+    if let Some(map) = bind
+        .submap
+        .as_deref()
+        .and_then(|id| draft.submaps.iter().find(|m| m.id == id))
+    {
+        parts.push(format!("in {}", map.name));
+    }
+    if let Some(d) = &bind.description {
+        parts.insert(0, d.clone());
+    }
+    parts.join(" · ")
+}
+
+/// Scope choices: Global, then every submap.
+fn scope_choices(draft: &Draft) -> (Vec<Option<String>>, Vec<String>) {
     let mut ids = vec![None];
     let mut names = vec!["Global".to_string()];
     for m in &draft.submaps {
         ids.push(Some(m.id.clone()));
         names.push(m.name.clone());
     }
-    let picker = choices(
-        panel,
-        &names.iter().map(String::as_str).collect::<Vec<_>>(),
-        ids.iter()
-            .position(|id| id.as_deref() == selected)
-            .unwrap_or(0) as u32,
-    );
-    (picker, ids)
+    (ids, names)
 }
-fn edit_map(
-    panel: &gtk::Box,
+
+type Report = Rc<dyn Fn(Result<(), String>)>;
+
+/// Change the draft and report; `true` when it was accepted.
+fn change(
     state: &Shared,
-    map: &Submap,
-    labels: (&gtk::Label, &gtk::Label),
-    redraw_handle: &Redraw,
-) -> Submit {
-    let name = gtk::Entry::builder().text(&map.name).build();
+    status: &gtk::Label,
+    report: &Report,
+    f: impl FnOnce(&mut Draft) -> Result<(), String>,
+) -> bool {
+    let mut draft = current(state);
+    if let Err(e) = f(&mut draft) {
+        report(Err(e));
+        return false;
+    }
+    let result = state.borrow_mut().replace_bindings(draft);
+    let ok = result.is_ok();
+    if ok {
+        super::summary(state, status);
+    }
+    report(result);
+    ok
+}
+
+pub(super) fn show_lua(
+    parent: &impl IsA<gtk::Window>,
+    state: &Shared,
+    status: &gtk::Label,
+) -> adw::Window {
+    let (win, root, content) = super::controls::editor_window(parent, "Shortcuts", 780);
+    let intro = label("Your shortcuts and submaps. Pick one to edit it; changes go into your draft at once. Nothing runs while you edit.");
+    intro.add_css_class("dim-label");
+    content.append(&intro);
+    let list = adw::PreferencesGroup::builder()
+        .title("Shortcuts and Submaps")
+        .build();
+    list.set_widget_name("binding-list");
+    let undo = icon("edit-undo-symbolic", "Undo the last change", true);
+    undo.set_widget_name("binding-undo");
+    list.set_header_suffix(Some(&undo));
+    content.append(&list);
+    let host = gtk::Box::new(gtk::Orientation::Vertical, 18);
+    content.append(&host);
+    let feedback = label("");
+    feedback.set_widget_name("binding-feedback");
+    content.append(&feedback);
+    // Wraps onto more lines in a narrow window.
+    let actions_row = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .column_spacing(6)
+        .row_spacing(6)
+        .max_children_per_line(3)
+        .homogeneous(false)
+        .halign(gtk::Align::Start)
+        .build();
+    let check = gtk::Button::with_label("Check for Conflicts");
+    let review = gtk::Button::with_label("Review Lua");
+    let save = gtk::Button::with_label("Save Draft");
+    save.set_visible(
+        parent
+            .upcast_ref::<gtk::Window>()
+            .is::<adw::ApplicationWindow>(),
+    );
+    for b in [&check, &review, &save] {
+        actions_row.insert(b, -1);
+    }
+    content.append(&actions_row);
+    root.append(
+        &gtk::ScrolledWindow::builder()
+            .child(
+                &adw::Clamp::builder()
+                    .maximum_size(820)
+                    .child(&content)
+                    .build(),
+            )
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .build(),
+    );
+    win.set_content(Some(&root));
+
+    let report: Report = {
+        let feedback = feedback.clone();
+        Rc::new(move |r| match r {
+            Ok(()) => feedback.set_text(""),
+            Err(e) => feedback.set_text(&e),
+        })
+    };
+    let selected = Rc::new(RefCell::new(None::<String>));
+    let pending = Rc::new(RefCell::new(None::<Submit>));
+    let flush: Submit = {
+        let pending = pending.clone();
+        Rc::new(move || match pending.borrow().as_ref() {
+            Some(p) => p(),
+            None => Ok(()),
+        })
+    };
+    let rows: Rc<RefCell<Vec<gtk::Widget>>> = Rc::default();
+    type Fill = Rc<RefCell<Option<Rc<dyn Fn(bool)>>>>;
+    let cell: Fill = Rc::default();
+    let again: Rc<dyn Fn(bool)> = {
+        let cell = cell.clone();
+        Rc::new(move |all| {
+            if let Some(f) = cell.borrow().clone() {
+                f(all)
+            }
+        })
+    };
+    let fill: Rc<dyn Fn(bool)> = {
+        let (state, status, report, list, host, selected, pending, rows, again, flush) = (
+            state.clone(),
+            status.clone(),
+            report.clone(),
+            list.clone(),
+            host.clone(),
+            selected.clone(),
+            pending.clone(),
+            rows.clone(),
+            again.clone(),
+            flush.clone(),
+        );
+        Rc::new(move |all| {
+            for row in rows.borrow_mut().drain(..) {
+                list.remove(&row);
+            }
+            let draft = current(&state);
+            {
+                let mut sel = selected.borrow_mut();
+                if !sel.as_ref().is_some_and(|id| draft.order.contains(id)) {
+                    *sel = draft.order.first().cloned();
+                }
+            }
+            let chosen = selected.borrow().clone();
+            let len = draft.order.len();
+            // Reorder, duplicate or remove the entry at `index`, then select `next`.
+            let op = {
+                let (state, status, report, selected, again, flush) = (
+                    state.clone(),
+                    status.clone(),
+                    report.clone(),
+                    selected.clone(),
+                    again.clone(),
+                    flush.clone(),
+                );
+                Rc::new(move |op: u8, index: usize| {
+                    if op != 2 {
+                        if let Err(e) = flush() {
+                            report(Err(e));
+                            return;
+                        }
+                    }
+                    let version = state.borrow().draft.version.clone();
+                    let mut next = None;
+                    let ok = change(&state, &status, &report, |draft| {
+                        let id = draft.order.get(index).cloned();
+                        match op {
+                            0 => {
+                                let id = unique(draft, "bind");
+                                let action = Action::new(action::find("no_op", &version).unwrap());
+                                draft.binds.push(Bind {
+                                    id: id.clone(),
+                                    chord: binding::Chord::parse("SUPER + Q"),
+                                    actions: vec![action],
+                                    flags: Default::default(),
+                                    description: None,
+                                    description_alias: false,
+                                    device: None,
+                                    submap: None,
+                                });
+                                draft.order.push(id.clone());
+                                next = Some(id);
+                            }
+                            1 => {
+                                let id = unique(draft, "map");
+                                let name = (0..)
+                                    .map(|n| format!("submap-{n}"))
+                                    .find(|name| draft.submaps.iter().all(|m| m.name != *name))
+                                    .unwrap();
+                                draft.submaps.push(Submap {
+                                    id: id.clone(),
+                                    name,
+                                    parent: None,
+                                    reset: None,
+                                });
+                                draft.order.push(id.clone());
+                                next = Some(id);
+                            }
+                            2 => {
+                                let id = id.ok_or("Nothing to remove")?;
+                                if draft.binds.iter().any(|b| b.submap.as_deref() == Some(&id))
+                                    || draft
+                                        .submaps
+                                        .iter()
+                                        .any(|m| m.parent.as_deref() == Some(&id))
+                                {
+                                    return Err("Move or remove this submap's shortcuts and submaps first; they are not discarded with it.".into());
+                                }
+                                draft.binds.retain(|b| b.id != id);
+                                draft.submaps.retain(|m| m.id != id);
+                                draft.order.retain(|i| *i != id);
+                                next = draft
+                                    .order
+                                    .get(index.min(draft.order.len().saturating_sub(1)))
+                                    .cloned();
+                            }
+                            3 if index > 0 => {
+                                draft.order.swap(index, index - 1);
+                                next = id;
+                            }
+                            4 if index + 1 < draft.order.len() => {
+                                draft.order.swap(index, index + 1);
+                                next = id;
+                            }
+                            5 => {
+                                let id = id.ok_or("Nothing to duplicate")?;
+                                if let Some(b) = draft.binds.iter().find(|b| b.id == id) {
+                                    let mut b = b.clone();
+                                    b.id = unique(draft, "bind");
+                                    next = Some(b.id.clone());
+                                    let at = draft
+                                        .order
+                                        .iter()
+                                        .position(|i| *i == id)
+                                        .map_or(draft.order.len(), |p| p + 1);
+                                    draft.order.insert(at, b.id.clone());
+                                    draft.binds.push(b);
+                                } else {
+                                    next = Some(draft.duplicate_submap(&id, &version)?);
+                                }
+                            }
+                            _ => return Err(String::new()),
+                        }
+                        Ok(())
+                    });
+                    if ok {
+                        if next.is_some() {
+                            *selected.borrow_mut() = next;
+                        }
+                        let again = again.clone();
+                        gtk::glib::idle_add_local_once(move || again(true));
+                    }
+                })
+            };
+            for (i, id) in draft.order.iter().enumerate() {
+                let (title, subtitle) = if let Some(b) = draft.binds.iter().find(|b| b.id == *id) {
+                    (b.chord.text(), bind_summary(b, &draft))
+                } else if let Some(m) = draft.submaps.iter().find(|m| m.id == *id) {
+                    let count = draft
+                        .binds
+                        .iter()
+                        .filter(|b| b.submap.as_deref() == Some(id))
+                        .count();
+                    (
+                        format!("Submap {}", m.name),
+                        format!("{count} shortcut{}", if count == 1 { "" } else { "s" }),
+                    )
+                } else {
+                    continue;
+                };
+                let row = adw::ActionRow::builder()
+                    .title(gtk::glib::markup_escape_text(&title))
+                    .subtitle(gtk::glib::markup_escape_text(&subtitle))
+                    .activatable(true)
+                    .build();
+                row.set_widget_name(&format!("binding-row-{i}"));
+                let is_chosen = chosen.as_deref() == Some(id.as_str());
+                let mark = gtk::Image::from_icon_name("object-select-symbolic");
+                mark.set_opacity(if is_chosen { 1. } else { 0. });
+                row.add_prefix(&mark);
+                if is_chosen {
+                    row.add_css_class("selected-rule");
+                }
+                for (code, name, tip, enabled) in [
+                    (3u8, "go-up-symbolic", "Move up", i > 0),
+                    (4, "go-down-symbolic", "Move down", i + 1 < len),
+                    (5, "edit-copy-symbolic", "Duplicate", true),
+                    (2, "user-trash-symbolic", "Remove", true),
+                ] {
+                    let b = icon(name, tip, enabled);
+                    let op = op.clone();
+                    b.connect_clicked(move |_| op(code, i));
+                    row.add_suffix(&b);
+                }
+                {
+                    let (selected, report, again, flush, id) = (
+                        selected.clone(),
+                        report.clone(),
+                        again.clone(),
+                        flush.clone(),
+                        id.clone(),
+                    );
+                    row.connect_activated(move |_| {
+                        if selected.borrow().as_deref() == Some(id.as_str()) {
+                            return;
+                        }
+                        if let Err(e) = flush() {
+                            report(Err(format!("Fix or apply the current shortcut first: {e}")));
+                            return;
+                        }
+                        *selected.borrow_mut() = Some(id.clone());
+                        let again = again.clone();
+                        gtk::glib::idle_add_local_once(move || again(true));
+                    });
+                }
+                list.add(&row);
+                rows.borrow_mut().push(row.upcast());
+            }
+            for (code, title, name) in [
+                (0u8, "Add Shortcut", "binding-add"),
+                (1, "Add Submap", "binding-add-submap"),
+            ] {
+                let add = adw::ActionRow::builder()
+                    .title(title)
+                    .activatable(true)
+                    .build();
+                add.set_widget_name(name);
+                add.add_prefix(&gtk::Image::from_icon_name("list-add-symbolic"));
+                let op = op.clone();
+                add.connect_activated(move |_| op(code, 0));
+                list.add(&add);
+                rows.borrow_mut().push(add.upcast());
+            }
+            if !all {
+                return;
+            }
+            while let Some(child) = host.first_child() {
+                host.remove(&child);
+            }
+            let only_list: Rc<dyn Fn()> = {
+                let again = again.clone();
+                Rc::new(move || again(false))
+            };
+            let whole: Rc<dyn Fn()> = {
+                let again = again.clone();
+                Rc::new(move || {
+                    let again = again.clone();
+                    gtk::glib::idle_add_local_once(move || again(true));
+                })
+            };
+            *pending.borrow_mut() = None;
+            let Some(id) = chosen else {
+                let empty = label("No shortcuts yet. Add one to begin.");
+                empty.add_css_class("dim-label");
+                host.append(&empty);
+                return;
+            };
+            let ctx = Ctx {
+                state: state.clone(),
+                status: status.clone(),
+                report: report.clone(),
+                list_changed: only_list,
+                rebuild: whole,
+            };
+            if let Some(bind) = draft.binds.iter().find(|b| b.id == id) {
+                *pending.borrow_mut() = Some(edit_bind(&host, &ctx, bind));
+            } else if let Some(map) = draft.submaps.iter().find(|m| m.id == id) {
+                *pending.borrow_mut() = Some(edit_map(&host, &ctx, map));
+            }
+        })
+    };
+    *cell.borrow_mut() = Some(fill.clone());
+    {
+        let (state, status, again) = (state.clone(), status.clone(), again.clone());
+        undo.connect_clicked(move |_| {
+            state.borrow_mut().undo_last();
+            super::summary(&state, &status);
+            again(true);
+        });
+    }
+    {
+        let (state, report, flush) = (state.clone(), report.clone(), flush.clone());
+        let feedback = feedback.clone();
+        check.connect_clicked(move |_| {
+            if let Err(e) = flush() {
+                report(Err(e));
+                return;
+            }
+            let findings = current(&state).findings();
+            feedback.set_text(&if findings.is_empty() {
+                "No conflicts found in the draft. How keys reach programs is only checked live."
+                    .into()
+            } else {
+                format!("Found in the draft (up to 256):\n{}", findings.join("\n"))
+            });
+        });
+    }
+    {
+        let (flush, report) = (flush.clone(), report.clone());
+        let parent = parent.downgrade();
+        save.connect_clicked(move |_| {
+            if let Err(e) = flush() {
+                report(Err(e));
+                return;
+            }
+            if let Some(parent) = parent.upgrade() {
+                if let Some(a) = parent
+                    .upcast_ref::<gtk::Window>()
+                    .downcast_ref::<adw::ApplicationWindow>()
+                    .and_then(|window| window.lookup_action("save-draft"))
+                {
+                    a.activate(None);
+                }
+            }
+        });
+    }
+    {
+        let (state, flush, report) = (state.clone(), flush.clone(), report.clone());
+        let win_c = win.downgrade();
+        review.connect_clicked(move |_| {
+            if let Err(e) = flush() {
+                report(Err(e));
+                return;
+            }
+            let mut lua_draft = current(&state);
+            lua_draft.legacy = None;
+            let Ok(text) = lua_draft.export_lua(&state.borrow().draft.version) else {
+                return;
+            };
+            let Some(parent) = win_c.upgrade() else {
+                return;
+            };
+            let review = adw::Window::builder()
+                .title("Review Shortcuts Lua")
+                .transient_for(&parent)
+                .modal(true)
+                .default_width(720)
+                .default_height(560)
+                .build();
+            let box_ = gtk::Box::new(gtk::Orientation::Vertical, 12);
+            box_.append(&label(
+                "A fragment with only your shortcuts. It is not a full configuration.",
+            ));
+            let view = gtk::TextView::builder()
+                .editable(false)
+                .monospace(true)
+                .wrap_mode(gtk::WrapMode::WordChar)
+                .build();
+            view.buffer().set_text(&text);
+            box_.append(
+                &gtk::ScrolledWindow::builder()
+                    .child(&view)
+                    .vexpand(true)
+                    .build(),
+            );
+            let copy = gtk::Button::with_label("Copy");
+            box_.append(&copy);
+            let w = review.downgrade();
+            copy.connect_clicked(move |_| {
+                if let Some(w) = w.upgrade() {
+                    w.clipboard().set_text(&text);
+                }
+            });
+            review.set_content(Some(&super::controls::titled(&box_)));
+            review.present();
+        });
+    }
+    {
+        let (cell, pending) = (cell.clone(), pending.clone());
+        win.connect_destroy(move |_| {
+            cell.borrow_mut().take();
+            pending.borrow_mut().take();
+        });
+    }
+    super::controls::confirm_discard_on_close(&win, {
+        let flush = flush.clone();
+        move || flush()
+    });
+    fill(true);
+    drop(fill);
+    win.present();
+    win
+}
+
+/// What a detail page needs from the editor.
+struct Ctx {
+    state: Shared,
+    status: gtk::Label,
+    report: Report,
+    /// Redraw the list (summaries) but keep the page.
+    list_changed: Rc<dyn Fn()>,
+    /// Rebuild the list and the page, after the current signal.
+    rebuild: Rc<dyn Fn()>,
+}
+
+fn edit_map(host: &gtk::Box, ctx: &Ctx, map: &Submap) -> Submit {
+    let draft = current(&ctx.state);
+    let group = adw::PreferencesGroup::builder()
+        .title(format!("Submap {}", map.name))
+        .description("A set of shortcuts that only work after you enter it. Names are global; nesting does not prefix them.")
+        .build();
+    group.set_widget_name("submap-details");
+    host.append(&group);
+    let name = adw::EntryRow::builder()
+        .title("Name")
+        .text(&map.name)
+        .show_apply_button(true)
+        .build();
     name.set_widget_name("submap-name");
-    panel.append(&label("Submap Name"));
-    panel.append(&name);
-    panel.append(&label(
-        "Parent Scope (names are global; nesting does not prefix them)",
-    ));
-    let (parent, ids) = scopes(panel, &current(state), map.parent.as_deref());
-    let draft = current(state);
-    let mut destinations = vec!["reset".to_string()];
+    group.add(&name);
+    let id = map.id.clone();
+    {
+        let (state, status, report, rebuild, id) = (
+            ctx.state.clone(),
+            ctx.status.clone(),
+            ctx.report.clone(),
+            ctx.rebuild.clone(),
+            id.clone(),
+        );
+        name.connect_apply(move |r| {
+            let text = r.text().to_string();
+            if change(&state, &status, &report, |d| {
+                d.rename_submap(&id, &text).map(|_| ())
+            }) {
+                rebuild();
+            }
+        });
+    }
+    let (ids, names) = scope_choices(&draft);
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let parent = adw::ComboRow::builder()
+        .title("Inside")
+        .model(&gtk::StringList::new(&refs))
+        .selected(
+            ids.iter()
+                .position(|i| i.as_deref() == map.parent.as_deref())
+                .unwrap_or(0) as u32,
+        )
+        .build();
+    parent.set_widget_name("submap-parent");
+    {
+        let (state, status, report, changed, id) = (
+            ctx.state.clone(),
+            ctx.status.clone(),
+            ctx.report.clone(),
+            ctx.list_changed.clone(),
+            id.clone(),
+        );
+        parent.connect_selected_notify(move |r| {
+            let value = ids.get(r.selected() as usize).cloned().flatten();
+            change(&state, &status, &report, |d| {
+                let m = d
+                    .submaps
+                    .iter_mut()
+                    .find(|m| m.id == id)
+                    .ok_or("Submap was removed")?;
+                m.parent = value;
+                Ok(())
+            });
+            changed();
+        });
+    }
+    group.add(&parent);
+    // After any shortcut in it: stay, or go to a submap (reset = global).
+    let mut destinations = vec!["Stay in this submap".to_string(), "reset".to_string()];
     for m in &draft.submaps {
         if !destinations.contains(&m.name) {
             destinations.push(m.name.clone());
@@ -427,546 +688,620 @@ fn edit_map(
             destinations.push(r.clone());
         }
     }
-    let reset = choices(
-        panel,
-        &destinations.iter().map(String::as_str).collect::<Vec<_>>(),
-        destinations
-            .iter()
-            .position(|r| Some(r) == map.reset.as_ref())
-            .unwrap_or(0) as u32,
-    );
-    reset.set_widget_name("submap-reset");
-    let has_reset = gtk::CheckButton::with_label("Set Automatic Transition After a Binding");
-    wrap_check(&has_reset);
-    has_reset.set_active(map.reset.is_some());
-    panel.append(&has_reset);
-    let escape = gtk::Button::with_label("Add Escape Binding");
-    panel.append(&escape);
-    let state_c = state.clone();
-    let id_c = map.id.clone();
-    let status = labels.0.clone();
-    let feedback = labels.1.clone();
-    let redraw_c = redraw_handle.clone();
-    escape.connect_clicked(move |_| {
-        let mut draft = current(&state_c);
-        let id = unique(&draft, "bind");
-        let mut action =
-            Action::new(action::find("submap", &state_c.borrow().draft.version).unwrap());
-        action.fields.insert(
-            "argument".into(),
-            hyprland_editor_core::Value::String("reset".into()),
+    let refs: Vec<&str> = destinations.iter().map(String::as_str).collect();
+    let after = adw::ComboRow::builder()
+        .title("After a Shortcut, Go To")
+        .subtitle("reset returns to your global shortcuts")
+        .model(&gtk::StringList::new(&refs))
+        .selected(match &map.reset {
+            None => 0,
+            Some(r) => destinations.iter().position(|d| d == r).unwrap_or(0) as u32,
+        })
+        .build();
+    after.set_widget_name("submap-reset");
+    {
+        let (state, status, report, changed, id) = (
+            ctx.state.clone(),
+            ctx.status.clone(),
+            ctx.report.clone(),
+            ctx.list_changed.clone(),
+            id.clone(),
         );
-        draft.binds.push(Bind {
-            id: id.clone(),
-            chord: binding::Chord::parse("Escape"),
-            actions: vec![action],
-            flags: Default::default(),
-            description: Some("Return to global shortcuts".into()),
-            description_alias: false,
-            device: None,
-            submap: Some(id_c.clone()),
+        after.connect_selected_notify(move |r| {
+            let i = r.selected() as usize;
+            let value = (i > 0).then(|| destinations.get(i).cloned()).flatten();
+            change(&state, &status, &report, |d| {
+                let m = d
+                    .submaps
+                    .iter_mut()
+                    .find(|m| m.id == id)
+                    .ok_or("Submap was removed")?;
+                m.reset = value;
+                Ok(())
+            });
+            changed();
         });
-        draft.order.push(id);
-        if commit(&state_c, draft, &status, &feedback) {
-            redraw(&redraw_c);
+    }
+    group.add(&after);
+    let escape = adw::ActionRow::builder()
+        .title("Add an Escape Shortcut")
+        .subtitle("Escape returns to your global shortcuts")
+        .activatable(true)
+        .build();
+    escape.set_widget_name("submap-escape");
+    escape.add_prefix(&gtk::Image::from_icon_name("list-add-symbolic"));
+    {
+        let (state, status, report, changed, id) = (
+            ctx.state.clone(),
+            ctx.status.clone(),
+            ctx.report.clone(),
+            ctx.list_changed.clone(),
+            id.clone(),
+        );
+        escape.connect_activated(move |_| {
+            let version = state.borrow().draft.version.clone();
+            change(&state, &status, &report, |d| {
+                let bind_id = unique(d, "bind");
+                let mut action = Action::new(action::find("submap", &version).unwrap());
+                action.fields.insert(
+                    "argument".into(),
+                    hyprland_editor_core::Value::String("reset".into()),
+                );
+                d.binds.push(Bind {
+                    id: bind_id.clone(),
+                    chord: binding::Chord::parse("Escape"),
+                    actions: vec![action],
+                    flags: Default::default(),
+                    description: Some("Return to global shortcuts".into()),
+                    description_alias: false,
+                    device: None,
+                    submap: Some(id.clone()),
+                });
+                d.order.push(bind_id);
+                Ok(())
+            });
+            changed();
+        });
+    }
+    group.add(&escape);
+    // The name only changes with its apply button; pending text is applied
+    // before switching or closing.
+    let (state, status, report) = (ctx.state.clone(), ctx.status.clone(), ctx.report.clone());
+    let old = map.name.clone();
+    Rc::new(move || {
+        let text = name.text().to_string();
+        if text == old {
+            return Ok(());
         }
-    });
-    let apply = gtk::Button::with_label("Update Submap Draft");
-    panel.append(&apply);
-    let old_name = map.name.clone();
-    let id = map.id.clone();
-    let state = state.clone();
-    let status = labels.0.clone();
-    let feedback = labels.1.clone();
-    let submit: Submit = Rc::new(move || {
-        let mut draft = current(&state);
-        let new_name = name.text().to_string();
-        draft.rename_submap(&id, &new_name)?;
-        let m = draft.submaps.iter_mut().find(|m| m.id == id).unwrap();
-        m.parent = ids[parent.selected() as usize].clone();
-        m.reset = has_reset.is_active().then(|| {
-            let selected = &destinations[reset.selected() as usize];
-            if *selected == old_name {
-                new_name.clone()
-            } else {
-                selected.clone()
+        let mut d = current(&state);
+        d.rename_submap(&id, &text)?;
+        state.borrow_mut().replace_bindings(d)?;
+        super::summary(&state, &status);
+        report(Ok(()));
+        Ok(())
+    })
+}
+
+fn edit_bind(host: &gtk::Box, ctx: &Ctx, bind: &Bind) -> Submit {
+    let version = ctx.state.borrow().draft.version.clone();
+    let draft = current(&ctx.state);
+    let id = bind.id.clone();
+    // Change this bind in the draft.
+    let update = {
+        let (state, status, report, id) = (
+            ctx.state.clone(),
+            ctx.status.clone(),
+            ctx.report.clone(),
+            id.clone(),
+        );
+        Rc::new(move |f: &dyn Fn(&mut Bind) -> Result<(), String>| {
+            change(&state, &status, &report, |d| {
+                let b = d
+                    .binds
+                    .iter_mut()
+                    .find(|b| b.id == id)
+                    .ok_or("Shortcut was removed")?;
+                f(b)
+            })
+        })
+    };
+
+    // Keys and scope.
+    let group = adw::PreferencesGroup::builder()
+        .title(bind.chord.text())
+        .build();
+    group.set_widget_name("binding-details");
+    host.append(&group);
+    let keys = adw::ExpanderRow::builder()
+        .title("Keys")
+        .subtitle(gtk::glib::markup_escape_text(&bind.chord.text()))
+        .build();
+    keys.set_widget_name("binding-keys");
+    let body = inset();
+    let chord = bind_forms::chord(&body, &bind.chord, &version);
+    let apply_keys = apply_button("Apply Keys", "binding-keys-apply");
+    body.append(&apply_keys);
+    keys.add_row(&body);
+    group.add(&keys);
+    let (scope_ids, scope_names) = scope_choices(&draft);
+    let refs: Vec<&str> = scope_names.iter().map(String::as_str).collect();
+    let scope = adw::ComboRow::builder()
+        .title("Works In")
+        .model(&gtk::StringList::new(&refs))
+        .selected(
+            scope_ids
+                .iter()
+                .position(|i| i.as_deref() == bind.submap.as_deref())
+                .unwrap_or(0) as u32,
+        )
+        .build();
+    scope.set_widget_name("binding-scope");
+    {
+        let (update, changed) = (update.clone(), ctx.list_changed.clone());
+        scope.connect_selected_notify(move |r| {
+            let value = scope_ids.get(r.selected() as usize).cloned().flatten();
+            update(&|b| {
+                b.submap = value.clone();
+                Ok(())
+            });
+            changed();
+        });
+    }
+    group.add(&scope);
+
+    // Actions, in order. Each is a row with its form; the type changes at once.
+    let actions = adw::PreferencesGroup::builder()
+        .title("Does")
+        .description("Actions run in order when the keys are pressed.")
+        .build();
+    actions.set_widget_name("binding-actions");
+    host.append(&actions);
+    let defs = action::catalogue(&version);
+    let def_names: Vec<String> = defs.iter().map(|d| action_name(&d.name)).collect();
+    let getters: Rc<RefCell<Vec<ActionGetter>>> = Rc::default();
+    let count = bind.actions.len();
+    for (i, a) in bind.actions.iter().enumerate() {
+        let row = adw::ExpanderRow::builder()
+            .title(format!("{} · {}", i + 1, action_name(&a.constructor)))
+            .subtitle(
+                match a.definition(&version).ok().map(|d| d.effect.as_str()) {
+                    Some("external-command") => "Runs a command",
+                    Some("session-or-power") => "Can change session or power state",
+                    Some("input-or-capture") => "Can send or route input",
+                    Some("process-termination-or-signal") => {
+                        "Can close a window or signal a process"
+                    }
+                    Some("external-or-layout") => {
+                        "Can call an external action or change layout state"
+                    }
+                    Some("inert") => "Does nothing",
+                    _ => "Changes window, workspace or cursor state",
+                },
+            )
+            .expanded(count == 1)
+            .build();
+        row.set_widget_name(&format!("binding-action-{i}"));
+        // An expander row stacks suffixes right to left, so add them reversed.
+        for (code, name, tip, enabled) in [
+            (2u8, "user-trash-symbolic", "Remove action", count > 1),
+            (1, "go-down-symbolic", "Run later", i + 1 < count),
+            (0, "go-up-symbolic", "Run earlier", i > 0),
+        ] {
+            let b = icon(name, tip, enabled);
+            let (update, rebuild, getters) = (update.clone(), ctx.rebuild.clone(), getters.clone());
+            b.connect_clicked(move |_| {
+                // Keep edits in the other action forms.
+                let edited: Result<Vec<Action>, String> =
+                    getters.borrow().iter().map(|g| g()).collect();
+                let Ok(mut list) = edited else { return };
+                match code {
+                    0 => list.swap(i, i - 1),
+                    1 => list.swap(i, i + 1),
+                    _ => {
+                        list.remove(i);
+                    }
+                }
+                if update(&|b| {
+                    b.actions = list.clone();
+                    Ok(())
+                }) {
+                    rebuild();
+                }
+            });
+            row.add_suffix(&b);
+        }
+        let body = inset();
+        let refs: Vec<&str> = def_names.iter().map(String::as_str).collect();
+        let kind = gtk::DropDown::from_strings(&refs);
+        kind.set_selected(
+            defs.iter()
+                .position(|d| d.name == a.constructor)
+                .unwrap_or(0) as u32,
+        );
+        kind.set_widget_name("binding-constructor");
+        super::monitors::compact(&kind);
+        body.append(&label("Action"));
+        body.append(&kind);
+        {
+            let (update, rebuild, getters, defs) = (
+                update.clone(),
+                ctx.rebuild.clone(),
+                getters.clone(),
+                defs.clone(),
+            );
+            kind.connect_selected_notify(move |k| {
+                let Some(def) = defs.get(k.selected() as usize) else {
+                    return;
+                };
+                let mut list: Vec<Action> = getters
+                    .borrow()
+                    .iter()
+                    .map(|g| g().unwrap_or_else(|_| Action::new(def)))
+                    .collect();
+                if let Some(slot) = list.get_mut(i) {
+                    *slot = Action::new(def);
+                }
+                if update(&|b| {
+                    b.actions = list.clone();
+                    Ok(())
+                }) {
+                    rebuild();
+                }
+            });
+        }
+        getters
+            .borrow_mut()
+            .push(bind_forms::action(&body, a, &version));
+        let apply = apply_button("Apply", &format!("binding-action-apply-{i}"));
+        body.append(&apply);
+        row.add_row(&body);
+        apply.set_tooltip_text(Some("Put this action's values into the draft"));
+        actions.add(&row);
+    }
+    let add_action = adw::ActionRow::builder()
+        .title("Add Action")
+        .activatable(true)
+        .build();
+    add_action.set_widget_name("binding-add-action");
+    add_action.add_prefix(&gtk::Image::from_icon_name("list-add-symbolic"));
+    {
+        let (update, rebuild, getters, defs) = (
+            update.clone(),
+            ctx.rebuild.clone(),
+            getters.clone(),
+            defs.clone(),
+        );
+        add_action.connect_activated(move |_| {
+            let edited: Result<Vec<Action>, String> =
+                getters.borrow().iter().map(|g| g()).collect();
+            let Ok(mut list) = edited else { return };
+            if list.len() >= 64 {
+                return;
+            }
+            list.push(Action::new(
+                defs.iter().find(|d| d.name == "no_op").unwrap(),
+            ));
+            if update(&|b| {
+                b.actions = list.clone();
+                Ok(())
+            }) {
+                rebuild();
             }
         });
-        state.borrow_mut().replace_bindings(draft)?;
-        super::summary(&state, &status);
-        Ok(())
-    });
-    let submit_c = submit.clone();
-    let redraw_c = redraw_handle.clone();
-    apply.connect_clicked(move |_| match submit_c() {
-        Ok(()) => {
-            feedback
-                .set_text("Submap draft updated, including exact literal transition references.");
-            redraw(&redraw_c);
-        }
-        Err(e) => feedback.set_text(&e),
-    });
-    submit
-}
-fn edit_bind(
-    panel: &gtk::Box,
-    window: &adw::Window,
-    state: &Shared,
-    bind: &Bind,
-    labels: (&gtk::Label, &gtk::Label),
-    redraw_handle: &Redraw,
-) -> Submit {
-    let stack = gtk::Stack::new();
-    stack.set_widget_name("binding-pages");
-    stack.set_hhomogeneous(false);
-    stack.set_vhomogeneous(false);
-    let pages = choices(panel, &["Shortcut", "Options", "Actions"], 0);
-    pages.set_widget_name("binding-page");
-    let weak = stack.downgrade();
-    pages.connect_selected_notify(move |p| {
-        if let Some(stack) = weak.upgrade() {
-            stack.set_visible_child_name(["shortcut", "options", "actions"][p.selected() as usize]);
-        }
-    });
-    panel.append(&stack);
-    let shortcut = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    let options = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    let actions = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    stack.add_titled(&shortcut, Some("shortcut"), "Shortcut");
-    stack.add_titled(&options, Some("options"), "Options");
-    stack.add_titled(&actions, Some("actions"), "Actions");
-    let chord = bind_forms::chord(&shortcut, &bind.chord, &state.borrow().draft.version);
-    shortcut.append(&label("Submap"));
-    let (scope, scope_ids) = scopes(&shortcut, &current(state), bind.submap.as_deref());
-    let flags = binding::FLAGS
+    }
+    actions.add(&add_action);
+
+    // Options: flags and the description change at once; the device list with its button.
+    let options = adw::PreferencesGroup::builder().title("Options").build();
+    options.set_widget_name("binding-options");
+    host.append(&options);
+    for flag in binding::FLAGS
         .iter()
-        .filter(|flag| **flag != "mouse" || state.borrow().draft.version == AUDITED_MAIN)
-        .map(|flag| {
-            let check = gtk::CheckButton::with_label(&super::presentation::setting_name(flag));
-            check.set_active(bind.flags.contains(*flag));
-            options.append(&check);
-            ((*flag).to_string(), check)
-        })
-        .collect::<Vec<_>>();
-    let description = gtk::Entry::builder()
+        .filter(|flag| **flag != "mouse" || version == AUDITED_MAIN)
+    {
+        let row = adw::SwitchRow::builder()
+            .title(super::presentation::setting_name(flag))
+            .active(bind.flags.contains(*flag))
+            .build();
+        row.set_widget_name(&format!("binding-flag-{flag}"));
+        let (update, flag) = (update.clone(), (*flag).to_owned());
+        row.connect_active_notify(move |r| {
+            let on = r.is_active();
+            update(&|b| {
+                if on {
+                    b.flags.insert(flag.clone());
+                } else {
+                    b.flags.remove(&flag);
+                }
+                Ok(())
+            });
+        });
+        options.add(&row);
+    }
+    let description = adw::EntryRow::builder()
+        .title("Description")
         .text(bind.description.as_deref().unwrap_or(""))
+        .show_apply_button(true)
         .build();
-    options.append(&label("Description"));
-    options.append(&description);
-    let describe = gtk::CheckButton::with_label("Set Description");
-    describe.set_active(bind.description.is_some());
-    options.append(&describe);
-    let alias = gtk::CheckButton::with_label("Use desc Alias");
-    alias.set_active(bind.description_alias);
-    options.append(&alias);
-    let target = gtk::CheckButton::with_label("Set Device / Tag Filter");
-    target.set_active(bind.device.is_some());
-    options.append(&target);
-    let inclusive = choices(
-        &options,
-        &["Include Listed Names / Tags", "Exclude Listed Names / Tags"],
-        if bind.device.as_ref().is_none_or(|d| d.inclusive) {
-            0
-        } else {
-            1
-        },
-    );
-    let targets = gtk::TextView::builder()
+    description.set_widget_name("binding-description");
+    {
+        let (update, changed) = (update.clone(), ctx.list_changed.clone());
+        description.connect_apply(move |r| {
+            let text = r.text().to_string();
+            update(&|b| {
+                b.description = (!text.is_empty()).then(|| text.clone());
+                Ok(())
+            });
+            changed();
+        });
+    }
+    options.add(&description);
+    let alias = adw::SwitchRow::builder()
+        .title("Write the Description as desc")
+        .active(bind.description_alias)
+        .build();
+    alias.set_widget_name("binding-alias");
+    {
+        let update = update.clone();
+        alias.connect_active_notify(move |r| {
+            let on = r.is_active();
+            update(&|b| {
+                b.description_alias = on;
+                Ok(())
+            });
+        });
+    }
+    options.add(&alias);
+    let devices = adw::ExpanderRow::builder()
+        .title("Only for Some Devices")
+        .subtitle("Device names or tags, one per line")
+        .show_enable_switch(true)
+        .enable_expansion(bind.device.is_some())
+        .build();
+    devices.set_widget_name("binding-devices");
+    let body = inset();
+    let mode = gtk::DropDown::from_strings(&["Only these", "All but these"]);
+    mode.set_selected(u32::from(
+        bind.device.as_ref().is_some_and(|d| !d.inclusive),
+    ));
+    body.append(&mode);
+    let items = gtk::TextView::builder()
         .wrap_mode(gtk::WrapMode::WordChar)
         .build();
-    targets.buffer().set_text(
+    items.buffer().set_text(
         &bind
             .device
             .as_ref()
             .map(|d| d.items.join("\n"))
             .unwrap_or_default(),
     );
-    options.append(&label(
-        "One device name or tag per line. Names/tags can overlap; live capabilities are unknown.",
-    ));
-    options.append(
+    body.append(
         &gtk::ScrolledWindow::builder()
-            .child(&targets)
+            .child(&items)
             .min_content_height(80)
             .build(),
     );
-    let action_model = gtk::StringList::new(
-        &bind
-            .actions
-            .iter()
-            .enumerate()
-            .map(|(i, a)| format!("{} · {}", i + 1, action_name(&a.constructor)))
-            .collect::<Vec<_>>()
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>(),
-    );
-    let action_pick = gtk::DropDown::builder().model(&action_model).build();
-    compact(&action_pick);
-    action_pick.set_widget_name("binding-action");
-    actions.append(&action_pick);
-    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let add = gtk::Button::with_label("Add Action");
-    let remove = gtk::Button::with_label("Remove Action");
-    let up = gtk::Button::with_label("↑");
-    let down = gtk::Button::with_label("↓");
-    for b in [&add, &remove] {
-        controls.append(b);
-    }
-
-    let reorder = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    reorder.append(&up);
-    reorder.append(&down);
-    let manage = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    manage.append(&controls);
-    manage.append(&reorder);
-    actions.append(
-        &gtk::Expander::builder()
-            .label("Manage Actions")
-            .child(&manage)
-            .build(),
-    );
-    let defs = action::catalogue(&state.borrow().draft.version);
-    actions.append(&label("Action Type"));
-    let constructors = choices(
-        &actions,
-        &defs
-            .iter()
-            .map(|d| action_name(&d.name))
-            .collect::<Vec<_>>()
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>(),
-        0,
-    );
-    constructors.set_widget_name("binding-constructor");
-    let fields = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    actions.append(&fields);
-    let local = Rc::new(RefCell::new(bind.actions.clone()));
-    let getter = Rc::new(RefCell::new(
-        None::<Box<dyn Fn() -> Result<Action, String>>>,
-    ));
-    let version = state.borrow().draft.version.clone();
-    let busy = Rc::new(Cell::new(false));
-    let active = Rc::new(Cell::new(gtk::INVALID_LIST_POSITION));
-    let flush: Rc<dyn Fn() -> Result<(), String>> = Rc::new({
-        let local = local.clone();
-        let getter = getter.clone();
-        let active = active.clone();
+    let apply_devices = apply_button("Apply Devices", "binding-devices-apply");
+    body.append(&apply_devices);
+    devices.add_row(&body);
+    options.add(&devices);
+    let device_filter = {
+        let (devices, mode, items) = (devices.clone(), mode.clone(), items.clone());
         move || {
-            let value = getter.borrow().as_ref().map(|get| get()).transpose()?;
-            if let Some(a) = value {
-                if let Some(slot) = local.borrow_mut().get_mut(active.get() as usize) {
-                    *slot = a;
-                }
-            }
-            Ok(())
+            let buffer = items.buffer();
+            devices.enables_expansion().then(|| DeviceFilter {
+                inclusive: mode.selected() == 0,
+                items: buffer
+                    .text(&buffer.start_iter(), &buffer.end_iter(), true)
+                    .lines()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect(),
+            })
         }
-    });
-    let render: Rc<dyn Fn()> = Rc::new({
-        let local = local.clone();
-        let getter = getter.clone();
-        let fields = fields.clone();
-        let defs = defs.clone();
-        let pick = action_pick.clone();
-        let constructors = constructors.clone();
-        let model = action_model.clone();
-        let version = version.clone();
-        let busy = busy.clone();
-        let active = active.clone();
-        move || {
-            if busy.replace(true) {
+    };
+    {
+        let (update, device_filter) = (update.clone(), device_filter.clone());
+        devices.connect_enable_expansion_notify(move |r| {
+            if r.enables_expansion() && device_filter().is_some_and(|d| d.items.is_empty()) {
+                // Turned on with no names yet: wait for the list.
                 return;
             }
-            let list = local.borrow();
-            let index = super::controls::shown_index(pick.selected(), list.len());
-            model.splice(
-                0,
-                model.n_items(),
-                &list
-                    .iter()
-                    .enumerate()
-                    .map(|(i, a)| format!("{} · {}", i + 1, action_name(&a.constructor)))
-                    .collect::<Vec<_>>()
-                    .iter()
-                    .map(String::as_str)
-                    .collect::<Vec<_>>(),
-            );
-            pick.set_selected(if list.is_empty() {
-                gtk::INVALID_LIST_POSITION
-            } else {
-                index as u32
+            let value = device_filter();
+            update(&|b| {
+                b.device = value.clone();
+                Ok(())
             });
-            while let Some(child) = fields.first_child() {
-                fields.remove(&child);
-            }
-            active.set(pick.selected());
-            if let Some(a) = list.get(index) {
-                let def = defs.iter().find(|d| d.name == a.constructor).unwrap();
-                constructors.set_selected(defs.iter().position(|d|d.name==a.constructor).unwrap() as u32);
-                fields.append(&label(match def.effect.as_str() {
-                    "external-command" => "Runs a command when activated.",
-                    "session-or-power" => "Can change session or power state when activated.",
-                    "input-or-capture" => "Can send or route input when activated.",
-                    "process-termination-or-signal" => {
-                        "Can close a window or signal a process when activated."
-                    }
-                    "external-or-layout" => {
-                        "Can call an external action or change layout state when activated."
-                    }
-                    "inert" => "Performs no operation.",
-                    _ => "Changes window, workspace or cursor state when activated.",
-                }));
-                *getter.borrow_mut() = Some(bind_forms::action(&fields, a, &version));
-            } else {
-                *getter.borrow_mut() = None;
-            }
-            busy.set(false);
-        }
-    });
-    let weak = Rc::downgrade(&render);
-    let flush_c = flush.clone();
-    let busy_c = busy.clone();
-    let active_c = active.clone();
-    let feedback = labels.1.clone();
-    action_pick.connect_selected_notify(move |pick| {
-        if busy_c.get() {
-            return;
-        }
-        if let Err(e) = flush_c() {
-            busy_c.set(true);
-            pick.set_selected(active_c.get());
-            busy_c.set(false);
-            feedback.set_text(&format!("Fix the current action before switching: {e}"));
-            return;
-        }
-        if let Some(r) = weak.upgrade() {
-            r();
-        }
-    });
-    let local_c = local.clone();
-    let pick_c = action_pick.clone();
-    let defs_c = defs.clone();
-    let busy_c = busy.clone();
-    let render_c = Rc::downgrade(&render);
-    constructors.connect_selected_notify(move |p| {
-        if busy_c.get() {
-            return;
-        }
-        if let Some(a) = local_c.borrow_mut().get_mut(pick_c.selected() as usize) {
-            *a = Action::new(&defs_c[p.selected() as usize]);
-        }
-        if let Some(r) = render_c.upgrade() {
-            r();
-        }
-    });
-    for (button, op) in [(&add, 0), (&remove, 1), (&up, 2), (&down, 3)] {
-        let local = local.clone();
-        let pick = action_pick.clone();
-        let render = Rc::downgrade(&render);
-        let defs = defs.clone();
-        let flush = flush.clone();
-        let feedback = labels.1.clone();
-        let busy = busy.clone();
-        button.connect_clicked(move |_| {
-            if op != 1 {
-                if let Err(e) = flush() {
-                    feedback.set_text(&e);
-                    return;
-                }
-            }
-            let mut list = local.borrow_mut();
-            let index = pick.selected() as usize;
-            match op {
-                0 if list.len() < 64 => list.push(Action::new(
-                    defs.iter().find(|d| d.name == "no_op").unwrap(),
-                )),
-                1 if index < list.len() => {
-                    list.remove(index);
-                }
-                2 if index > 0 && index < list.len() => list.swap(index, index - 1),
-                3 if index + 1 < list.len() => list.swap(index, index + 1),
-                _ => return,
-            }
-            let next = match op {
-                0 => list.len() - 1,
-                2 => index - 1,
-                3 => index + 1,
-                _ => index.min(list.len().saturating_sub(1)),
-            };
-            drop(list);
-            busy.set(true);
-            pick.set_selected(next as u32);
-            busy.set(false);
-            if let Some(r) = render.upgrade() {
-                r();
-            }
         });
     }
-    render();
-    let apply = gtk::Button::with_label("Update Binding Draft");
-    apply.add_css_class("suggested-action");
-    panel.append(&apply);
-    let id = bind.id.clone();
-    let state = state.clone();
-    let status = labels.0.clone();
-    let feedback = labels.1.clone();
-    let submit: Submit = Rc::new(move || {
-        let _ = &render;
-        let mut draft = current(&state);
-        let bind = draft
-            .binds
-            .iter_mut()
-            .find(|b| b.id == id)
-            .ok_or("Binding was removed")?;
-        let c = chord()?;
-        bind.chord = c;
-        bind.submap = scope_ids[scope.selected() as usize].clone();
-        bind.flags = flags
-            .iter()
-            .filter(|(_, c)| c.is_active())
-            .map(|(f, _)| f.clone())
-            .collect();
-        bind.description = describe.is_active().then(|| description.text().into());
-        bind.description_alias = alias.is_active();
-        let buffer = targets.buffer();
-        bind.device = target.is_active().then(|| DeviceFilter {
-            inclusive: inclusive.selected() == 0,
-            items: buffer
-                .text(&buffer.start_iter(), &buffer.end_iter(), true)
-                .lines()
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect(),
+
+    // Everything typed into the forms (keys, action values, device list) is
+    // applied by its button, and before switching or closing.
+    let commit: Submit = {
+        let (update, getters, changed) =
+            (update.clone(), getters.clone(), ctx.list_changed.clone());
+        Rc::new(move || {
+            let c = chord()?;
+            let list: Vec<Action> = getters
+                .borrow()
+                .iter()
+                .map(|g| g())
+                .collect::<Result<_, _>>()?;
+            let device = device_filter();
+            let ok = update(&|b| {
+                b.chord = c.clone();
+                b.actions = list.clone();
+                b.device = device.clone();
+                Ok(())
+            });
+            changed();
+            if ok {
+                Ok(())
+            } else {
+                Err("The shortcut was not updated".into())
+            }
+        })
+    };
+    let buttons: Vec<gtk::Button> = descendants_buttons(host);
+    for b in buttons {
+        let commit = commit.clone();
+        let (report, rebuild) = (ctx.report.clone(), ctx.rebuild.clone());
+        let keys = b.widget_name() == "binding-keys-apply";
+        b.connect_clicked(move |_| match commit() {
+            Ok(()) => {
+                if keys {
+                    rebuild();
+                }
+            }
+            Err(e) => report(Err(e)),
         });
-        flush()?;
-        bind.actions = local.borrow().clone();
-        state.borrow_mut().replace_bindings(draft)?;
-        super::summary(&state, &status);
-        Ok(())
-    });
-    let submit_c = submit.clone();
-    let redraw_c = redraw_handle.clone();
-    apply.connect_clicked(move |_| match submit_c() {
-        Ok(()) => {
-            feedback.set_text("Binding draft updated; no action was executed.");
-            redraw(&redraw_c);
+    }
+    commit
+}
+
+/// The Apply buttons of a bind page (keys, each action, devices).
+fn descendants_buttons(host: &gtk::Box) -> Vec<gtk::Button> {
+    let mut out = Vec::new();
+    let mut stack: Vec<gtk::Widget> = vec![host.clone().upcast()];
+    while let Some(w) = stack.pop() {
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            if let Ok(b) = c.clone().downcast::<gtk::Button>() {
+                let name = b.widget_name();
+                if name.starts_with("binding-keys-apply")
+                    || name.starts_with("binding-action-apply-")
+                    || name == "binding-devices-apply"
+                {
+                    out.push(b);
+                    continue;
+                }
+            }
+            stack.push(c);
         }
-        Err(e) => feedback.set_text(&e),
-    });
-    let _ = window;
-    submit
+    }
+    out
 }
 
 #[cfg(test)]
 pub(super) fn test_editor(window: &adw::ApplicationWindow) {
     use super::test_support::descendants;
     use hyprland_editor_core::{Value, BASELINE};
-    fn click(win: &adw::Window, text: &str) {
-        for e in descendants(win.upcast_ref())
-            .into_iter()
-            .filter_map(|w| w.downcast::<gtk::Expander>().ok())
-        {
-            e.set_expanded(true);
-        }
+    fn named<T: IsA<gtk::Widget>>(win: &impl IsA<gtk::Widget>, name: &str) -> T {
         descendants(win.upcast_ref())
+            .into_iter()
+            .find(|w| w.widget_name() == name)
+            .unwrap_or_else(|| panic!("{name}"))
+            .downcast()
+            .unwrap_or_else(|_| panic!("{name} type"))
+    }
+    fn activate(win: &adw::Window, name: &str) {
+        named::<adw::ActionRow>(win, name).emit_by_name::<()>("activated", &[]);
+    }
+    fn tip(win: &adw::Window, row: &str, tip: &str) {
+        let row: gtk::Widget = named(win, row);
+        descendants(&row)
             .into_iter()
             .filter_map(|w| w.downcast::<gtk::Button>().ok())
-            .find(|b| b.label().as_deref() == Some(text))
-            .unwrap_or_else(|| panic!("button {text}"))
+            .find(|b| b.tooltip_text().as_deref() == Some(tip))
+            .unwrap_or_else(|| panic!("{tip}"))
             .emit_clicked();
     }
-    fn pick(win: &adw::Window, name: &str) -> gtk::DropDown {
-        descendants(win.upcast_ref())
-            .into_iter()
-            .find(|w| w.widget_name() == name)
-            .unwrap()
-            .downcast()
-            .unwrap()
-    }
-    fn entry(win: &adw::Window, name: &str) -> gtk::Entry {
-        descendants(win.upcast_ref())
-            .into_iter()
-            .find(|w| w.widget_name() == name)
-            .unwrap()
-            .downcast()
-            .unwrap()
-    }
+    let context = gtk::glib::MainContext::default();
+    let settle = || {
+        for _ in 0..4 {
+            while context.pending() {
+                context.iteration(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
     let state = super::initial_state();
     let status = label("");
     let win = show(window, &state, &status);
-    click(&win, "Add Binding");
+    activate(&win, "binding-add");
+    settle();
     assert_eq!(current(&state).binds.len(), 1);
-    pick(&win, "bind-token-kind").set_selected(3);
-    pick(&win, "bind-wheel").set_selected(2);
-    click(&win, "Update Binding Draft");
+    named::<gtk::DropDown>(&win, "bind-token-kind").set_selected(3);
+    named::<gtk::DropDown>(&win, "bind-wheel").set_selected(2);
+    named::<gtk::Button>(&win, "binding-keys-apply").emit_clicked();
     assert_eq!(current(&state).binds[0].chord.text(), "SUPER + mouse_left");
+    settle();
+    // The action type changes at once; its values with Apply.
     let defs = action::catalogue(BASELINE);
     let exec = defs.iter().position(|d| d.name == "exec_cmd").unwrap() as u32;
-    let stack = descendants(win.upcast_ref())
+    named::<gtk::DropDown>(&win, "binding-constructor").set_selected(exec);
+    settle();
+    assert_eq!(current(&state).binds[0].actions[0].constructor, "exec_cmd");
+    let action_row: gtk::Widget = named(&win, "binding-action-0");
+    let command = descendants(&action_row)
         .into_iter()
-        .find_map(|w| {
-            w.downcast::<gtk::Stack>()
-                .ok()
-                .filter(|s| s.widget_name() == "binding-pages")
-        })
-        .unwrap();
-    pick(&win, "binding-page").set_selected(2);
-    pick(&win, "binding-constructor").set_selected(exec);
-    let command = descendants(&stack.visible_child().unwrap())
-        .into_iter()
-        .find_map(|w| {
-            w.downcast::<gtk::Entry>()
-                .ok()
-                .filter(gtk::prelude::WidgetExt::is_visible)
-        })
+        .find_map(|w| w.downcast::<gtk::Entry>().ok())
         .unwrap();
     command.set_text("printf 'draft only'");
-    click(&win, "Add Action");
-    pick(&win, "binding-action").set_selected(0);
-    click(&win, "Update Binding Draft");
+    named::<gtk::Button>(&win, "binding-action-apply-0").emit_clicked();
+    assert!(current(&state)
+        .export_lua(BASELINE)
+        .unwrap()
+        .contains("draft only"));
+    activate(&win, "binding-add-action");
+    settle();
     assert_eq!(current(&state).binds[0].actions.len(), 2);
     assert!(current(&state)
         .export_lua(BASELINE)
         .unwrap()
         .contains("draft only"));
-    click(&win, "Duplicate");
+    // Flags change at once.
+    named::<adw::SwitchRow>(&win, "binding-flag-repeating").set_active(true);
+    assert!(current(&state).binds[0].flags.contains("repeating"));
+    tip(&win, "binding-row-0", "Duplicate");
+    settle();
     assert_eq!(current(&state).binds.len(), 2);
-    click(&win, "Undo");
+    named::<gtk::Button>(&win, "binding-undo").emit_clicked();
+    settle();
     assert_eq!(current(&state).binds.len(), 1);
-    click(&win, "Add Submap");
-    entry(&win, "submap-name").set_text("resize");
-    click(&win, "Update Submap Draft");
+    activate(&win, "binding-add-submap");
+    settle();
+    let name: adw::EntryRow = named(&win, "submap-name");
+    name.set_text("resize");
+    name.emit_by_name::<()>("apply", &[]);
+    settle();
     assert_eq!(current(&state).submaps[0].name, "resize");
-    click(&win, "Add Escape Binding");
+    activate(&win, "submap-escape");
+    settle();
     assert_eq!(current(&state).binds.len(), 2);
     assert!(current(&state)
         .findings()
         .iter()
         .all(|w| !w.contains("no visible literal transition")));
-    click(&win, "Duplicate");
+    // Order: the bind, the submap, the escape bind.
+    tip(&win, "binding-row-1", "Duplicate");
+    settle();
     assert_eq!(current(&state).submaps.len(), 2);
     assert_eq!(current(&state).binds.len(), 3);
-    click(&win, "Undo");
+    named::<gtk::Button>(&win, "binding-undo").emit_clicked();
+    settle();
     assert_eq!(current(&state).submaps.len(), 1);
     assert_eq!(current(&state).binds.len(), 2);
-    pick(&win, "binding-rule").set_selected(1);
     let before = current(&state);
-    click(&win, "Remove");
+    tip(&win, "binding-row-1", "Remove");
+    settle();
     assert_eq!(
         current(&state),
         before,
         "submap children must not be discarded"
     );
-    pick(&win, "binding-rule").set_selected(2);
-    click(&win, "Remove");
+    tip(&win, "binding-row-2", "Remove");
+    settle();
     assert_eq!(current(&state).binds.len(), 1);
-    pick(&win, "binding-rule").set_selected(1);
-    click(&win, "Remove");
+    tip(&win, "binding-row-1", "Remove");
+    settle();
     assert!(current(&state).submaps.is_empty());
-    click(&win, "Undo");
+    named::<gtk::Button>(&win, "binding-undo").emit_clicked();
+    settle();
     assert_eq!(current(&state).submaps.len(), 1);
-    click(&win, "Undo");
+    named::<gtk::Button>(&win, "binding-undo").emit_clicked();
+    settle();
     assert_eq!(current(&state).binds.len(), 2);
     let text = current(&state).export_lua(BASELINE).unwrap();
     let parsed =
@@ -1070,33 +1405,19 @@ pub(super) fn test_editor(window: &adw::ApplicationWindow) {
     assert_eq!(get().unwrap(), v);
     super::bind_forms::test_recording();
     forms_win.destroy();
-    pick(&win, "binding-rule").set_selected(0);
+    activate(&win, "binding-row-0");
+    settle();
     win.set_default_size(360, 760);
     settle();
-    for name in ["shortcut", "options", "actions"] {
-        pick(&win, "binding-page").set_selected(
-            ["shortcut", "options", "actions"]
-                .iter()
-                .position(|n| *n == name)
-                .unwrap() as u32,
-        );
-        settle();
-        let (min, _, _, _) = win
-            .content()
-            .unwrap()
-            .measure(gtk::Orientation::Horizontal, -1);
-        assert!(min <= 350, "Binding {name} needs {min}px");
-    }
+    let (min, _, _, _) = win
+        .content()
+        .unwrap()
+        .measure(gtk::Orientation::Horizontal, -1);
+    assert!(min <= 350, "The shortcut page needs {min}px");
     win.set_default_size(780, 760);
-    for e in descendants(win.upcast_ref())
-        .into_iter()
-        .filter_map(|w| w.downcast::<gtk::Expander>().ok())
-    {
-        e.set_expanded(false);
-    }
     settle();
     super::test_support::capture(&win, ".bindings.png");
-    let weak = pick(&win, "binding-constructor").downgrade();
+    let weak = named::<gtk::Widget>(&win, "binding-constructor").downgrade();
     win.destroy();
     drop(win);
     settle();

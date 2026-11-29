@@ -548,9 +548,9 @@ pub(super) fn test_workflow(parent: &adw::ApplicationWindow, state: &Shared) {
         if kind == 3 {
             edit.emit_clicked();
             let child = child(&window);
-            let name: gtk::Entry = named(child.upcast_ref(), "submap-name");
+            let name: adw::EntryRow = named(child.upcast_ref(), "submap-name");
             name.set_text(expected);
-            click(&child, "Update Submap Draft");
+            name.emit_by_name::<()>("apply", &[]);
             child.close();
         }
         let (minimum, _, _, _) = window.measure(gtk::Orientation::Horizontal, -1);
