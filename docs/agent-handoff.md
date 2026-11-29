@@ -13,7 +13,7 @@ Read this first when continuing work in a new Claude Code session. Keep it curre
 - Verification before pushing: `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace`, and the GUI smoke test under Xvfb (see `.github/workflows/ci.yml`). Changing files under `crates/editor-core/src` or the pinned data requires `python3 scripts/generate_graph_model.py`.
 - Local builds need `liblua5.4-dev` in addition to the README's GTK dependencies. `scripts/runtime_path_probe.py --check` records host library paths and fails outside CI; that is expected.
 
-## State (2026-11-29 20:05 UTC, see the newest commit; this five-hour window resets 21:10 UTC; a send_later wake-up is set for 21:12 UTC)
+## State (2026-11-29 ~22:30 UTC, see the newest commit; five-hour window at ~15%, resets 02:10 UTC (resetsAt 1796004600); weekly ~36%)
 
 Done:
 - Animation Studio (`crates/editor-app/src/studio.rs`, `preview.rs`): every animation node, a simulated preview, curve presets, whole-tree presets, live trial on Hyprland (`eval` for Lua drafts, a `[[BATCH]]` of `keyword` commands for native `hyprland.conf` drafts) and revert with `reload`.
