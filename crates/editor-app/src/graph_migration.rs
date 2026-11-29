@@ -2059,6 +2059,23 @@ fn before_review_fixes_transition(from: &str) -> Result<(), String> {
     }
     Ok(())
 }
+/// Whether two pinned models list the same 126 inputs and differ in exactly
+/// `changed`, in order.
+fn only_changed(old: &str, new: &str, changed: &[&str]) -> Result<bool, String> {
+    let old: serde_json::Value = serde_json::from_str(old).map_err(|e| e.to_string())?;
+    let new: serde_json::Value = serde_json::from_str(new).map_err(|e| e.to_string())?;
+    let old = old["inputs"].as_object().ok_or("Invalid prior model")?;
+    let new = new["inputs"].as_object().ok_or("Invalid current model")?;
+    let differing: Vec<_> = old
+        .keys()
+        .filter(|k| new.get(*k) != Some(&old[*k]))
+        .map(String::as_str)
+        .collect();
+    Ok(old.len() == 126
+        && new.len() == 126
+        && !new.keys().any(|k| !old.contains_key(k))
+        && differing == changed)
+}
 /// Studio-branch review fixes: hyprlang comment/gap import rules and a decoder guard.
 fn before_number_colors_transition(from: &str) -> Result<(), String> {
     if lua::source_hash(REVIEW_FIXES_MODEL) != REVIEW_FIXES_FROM
@@ -2069,26 +2086,14 @@ fn before_number_colors_transition(from: &str) -> Result<(), String> {
     if from != REVIEW_FIXES_FROM {
         before_review_fixes_transition(from)?;
     }
-    let old: serde_json::Value =
-        serde_json::from_str(REVIEW_FIXES_MODEL).map_err(|e| e.to_string())?;
-    let new: serde_json::Value =
-        serde_json::from_str(NUMBER_COLORS_MODEL).map_err(|e| e.to_string())?;
-    let old = old["inputs"].as_object().ok_or("Invalid prior model")?;
-    let new = new["inputs"].as_object().ok_or("Invalid current model")?;
-    let changed: Vec<_> = old
-        .keys()
-        .filter(|k| new.get(*k) != Some(&old[*k]))
-        .map(String::as_str)
-        .collect();
-    if old.len() != 126
-        || new.len() != 126
-        || new.keys().any(|k| !old.contains_key(k))
-        || changed
-            != [
-                "crates/editor-core/src/import.rs",
-                "crates/editor-core/src/lua.rs",
-            ]
-    {
+    if !only_changed(
+        REVIEW_FIXES_MODEL,
+        NUMBER_COLORS_MODEL,
+        &[
+            "crates/editor-core/src/import.rs",
+            "crates/editor-core/src/lua.rs",
+        ],
+    )? {
         return Err("The studio review-fix model differs from its reviewed transition.".into());
     }
     Ok(())
@@ -2107,32 +2112,20 @@ fn before_shadowing_transition(from: &str) -> Result<(), String> {
     if from != NUMBER_COLORS_FROM {
         before_number_colors_transition(from)?;
     }
-    let old: serde_json::Value =
-        serde_json::from_str(NUMBER_COLORS_MODEL).map_err(|e| e.to_string())?;
-    let new: serde_json::Value =
-        serde_json::from_str(SHADOWING_MODEL).map_err(|e| e.to_string())?;
-    let old = old["inputs"].as_object().ok_or("Invalid prior model")?;
-    let new = new["inputs"].as_object().ok_or("Invalid current model")?;
-    let changed: Vec<_> = old
-        .keys()
-        .filter(|k| new.get(*k) != Some(&old[*k]))
-        .map(String::as_str)
-        .collect();
-    if old.len() != 126
-        || new.len() != 126
-        || new.keys().any(|k| !old.contains_key(k))
-        || changed
-            != [
-                "crates/editor-core/src/action.rs",
-                "crates/editor-core/src/binding.rs",
-                "crates/editor-core/src/import.rs",
-                "crates/editor-core/src/lib.rs",
-                "crates/editor-core/src/lua.rs",
-                "crates/editor-core/src/lua/workspace_copy.rs",
-                "crates/editor-core/src/rule.rs",
-                "crates/editor-core/src/workspace_rule.rs",
-            ]
-    {
+    if !only_changed(
+        NUMBER_COLORS_MODEL,
+        SHADOWING_MODEL,
+        &[
+            "crates/editor-core/src/action.rs",
+            "crates/editor-core/src/binding.rs",
+            "crates/editor-core/src/import.rs",
+            "crates/editor-core/src/lib.rs",
+            "crates/editor-core/src/lua.rs",
+            "crates/editor-core/src/lua/workspace_copy.rs",
+            "crates/editor-core/src/rule.rs",
+            "crates/editor-core/src/workspace_rule.rs",
+        ],
+    )? {
         return Err("The stock-example import model differs from its reviewed transition.".into());
     }
     Ok(())
@@ -2149,26 +2142,14 @@ fn before_session_variables_transition(from: &str) -> Result<(), String> {
     if from != SHADOWING_FROM {
         before_shadowing_transition(from)?;
     }
-    let old: serde_json::Value =
-        serde_json::from_str(SHADOWING_MODEL).map_err(|e| e.to_string())?;
-    let new: serde_json::Value =
-        serde_json::from_str(SESSION_VARIABLES_MODEL).map_err(|e| e.to_string())?;
-    let old = old["inputs"].as_object().ok_or("Invalid prior model")?;
-    let new = new["inputs"].as_object().ok_or("Invalid current model")?;
-    let changed: Vec<_> = old
-        .keys()
-        .filter(|k| new.get(*k) != Some(&old[*k]))
-        .map(String::as_str)
-        .collect();
-    if old.len() != 126
-        || new.len() != 126
-        || new.keys().any(|k| !old.contains_key(k))
-        || changed
-            != [
-                "crates/editor-core/src/legacy_session.rs",
-                "crates/editor-core/src/lua.rs",
-            ]
-    {
+    if !only_changed(
+        SHADOWING_MODEL,
+        SESSION_VARIABLES_MODEL,
+        &[
+            "crates/editor-core/src/legacy_session.rs",
+            "crates/editor-core/src/lua.rs",
+        ],
+    )? {
         return Err("The Lua shadowing model differs from its reviewed transition.".into());
     }
     Ok(())
@@ -2184,27 +2165,15 @@ fn before_lua_format_transition(from: &str) -> Result<(), String> {
     if from != SESSION_VARIABLES_FROM {
         before_session_variables_transition(from)?;
     }
-    let old: serde_json::Value =
-        serde_json::from_str(SESSION_VARIABLES_MODEL).map_err(|e| e.to_string())?;
-    let new: serde_json::Value =
-        serde_json::from_str(LUA_FORMAT_MODEL).map_err(|e| e.to_string())?;
-    let old = old["inputs"].as_object().ok_or("Invalid prior model")?;
-    let new = new["inputs"].as_object().ok_or("Invalid current model")?;
-    let changed: Vec<_> = old
-        .keys()
-        .filter(|k| new.get(*k) != Some(&old[*k]))
-        .map(String::as_str)
-        .collect();
-    if old.len() != 126
-        || new.len() != 126
-        || new.keys().any(|k| !old.contains_key(k))
-        || changed
-            != [
-                "crates/editor-core/src/legacy_binding.rs",
-                "crates/editor-core/src/legacy_binding/variables.rs",
-                "crates/editor-core/src/legacy_session.rs",
-            ]
-    {
+    if !only_changed(
+        SESSION_VARIABLES_MODEL,
+        LUA_FORMAT_MODEL,
+        &[
+            "crates/editor-core/src/legacy_binding.rs",
+            "crates/editor-core/src/legacy_binding/variables.rs",
+            "crates/editor-core/src/legacy_session.rs",
+        ],
+    )? {
         return Err("The session-variable model differs from its reviewed transition.".into());
     }
     Ok(())
@@ -2219,25 +2188,14 @@ fn transition(from: &str) -> Result<(), String> {
     if from != LUA_FORMAT_FROM {
         before_lua_format_transition(from)?;
     }
-    let old: serde_json::Value =
-        serde_json::from_str(LUA_FORMAT_MODEL).map_err(|e| e.to_string())?;
-    let new: serde_json::Value = serde_json::from_str(CURRENT).map_err(|e| e.to_string())?;
-    let old = old["inputs"].as_object().ok_or("Invalid prior model")?;
-    let new = new["inputs"].as_object().ok_or("Invalid current model")?;
-    let changed: Vec<_> = old
-        .keys()
-        .filter(|k| new.get(*k) != Some(&old[*k]))
-        .map(String::as_str)
-        .collect();
-    if old.len() != 126
-        || new.len() != 126
-        || new.keys().any(|k| !old.contains_key(k))
-        || changed
-            != [
-                "crates/editor-core/src/lua.rs",
-                "crates/editor-core/src/lua/workspace_copy.rs",
-            ]
-    {
+    if !only_changed(
+        LUA_FORMAT_MODEL,
+        CURRENT,
+        &[
+            "crates/editor-core/src/lua.rs",
+            "crates/editor-core/src/lua/workspace_copy.rs",
+        ],
+    )? {
         return Err("The Lua format model differs from its reviewed transition.".into());
     }
     Ok(())
