@@ -959,7 +959,7 @@ fn layout_groups(page: &adw::PreferencesPage, changed: &Rc<dyn Fn()>) {
         .collect();
     if let Some(first) = groups.first() {
         first.set_description(Some(
-            "Drag a module onto another to move it there (onto Add Module for a zone's end), or use the arrows.",
+            "The arrows reorder a section; the picker moves a module to another section. You can also drag a module onto another (or onto Add Module for a section's end).",
         ));
     }
     let rows: Rc<RefCell<Vec<(adw::PreferencesGroup, gtk::Widget)>>> = Rc::default();
@@ -1011,39 +1011,53 @@ fn layout_groups(page: &adw::PreferencesPage, changed: &Rc<dyn Fn()>) {
                         };
                     let (m, zone_name) = (module.clone(), *zone);
                     let len = modules.len();
-                    // Earlier along the bar: up within the zone, or to the end of the previous zone.
+                    // The arrows only reorder within this section; the section
+                    // picker moves a module to another one, so nothing jumps
+                    // out of sight.
                     let earlier: Box<dyn Fn(&mut Bar)> = {
                         let m = m.clone();
-                        Box::new(move |bar| {
-                            if i > 0 {
-                                bar.place(&m, zone_name, i - 1);
-                            } else if z > 0 {
-                                let prev = waybar::ZONES[z - 1].0;
-                                let end = bar.zone(prev).len();
-                                bar.place(&m, prev, end);
-                            }
-                        })
+                        Box::new(move |bar| bar.place(&m, zone_name, i.saturating_sub(1)))
                     };
                     let later: Box<dyn Fn(&mut Bar)> = {
                         let m = m.clone();
-                        Box::new(move |bar| {
-                            if i + 1 < len {
-                                bar.place(&m, zone_name, i + 1);
-                            } else if z + 1 < waybar::ZONES.len() {
-                                bar.place(&m, waybar::ZONES[z + 1].0, 0);
-                            }
-                        })
+                        Box::new(move |bar| bar.place(&m, zone_name, i + 1))
                     };
+                    let titles: Vec<&str> = waybar::ZONES.iter().map(|(_, t)| *t).collect();
+                    let section = gtk::DropDown::from_strings(&titles);
+                    section.set_selected(z as u32);
+                    section.set_valign(gtk::Align::Center);
+                    section.set_tooltip_text(Some("Which part of the bar this module sits in"));
+                    section.set_widget_name(&format!("bar-zone-{m}"));
+                    {
+                        let (m, again, changed) = (m.clone(), again.clone(), changed.clone());
+                        section.connect_selected_notify(move |d| {
+                            let Some((target, _)) = waybar::ZONES.get(d.selected() as usize) else {
+                                return;
+                            };
+                            if *target == zone_name {
+                                return;
+                            }
+                            with(|s| {
+                                let end = s.bar.zone(target).len();
+                                s.bar.place(&m, target, end);
+                            });
+                            changed();
+                            let again = again.clone();
+                            // Rebuilt after the dropdown's own signal, not inside it.
+                            gtk::glib::idle_add_local_once(move || again());
+                        });
+                    }
+                    row.add_suffix(&section);
                     row.add_suffix(&button(
                         "go-previous-symbolic",
-                        "Move earlier along the bar",
-                        i > 0 || z > 0,
+                        "Move earlier in this section",
+                        i > 0,
                         earlier,
                     ));
                     row.add_suffix(&button(
                         "go-next-symbolic",
-                        "Move later along the bar",
-                        i + 1 < len || z + 1 < waybar::ZONES.len(),
+                        "Move later in this section",
+                        i + 1 < len,
                         later,
                     ));
                     let m2 = m.clone();

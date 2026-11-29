@@ -1566,7 +1566,17 @@ fn test_desktop(window: &adw::ApplicationWindow) {
         .filter_map(|w| w.downcast::<gtk::Button>().ok())
         .find(|b| b.icon_name().as_deref() == Some("go-next-symbolic"))
         .unwrap();
-    later.emit_clicked();
+    // The last module of a section can't move further: the arrows never
+    // carry it into another section.
+    assert!(!later.is_sensitive());
+    let section = test_support::descendants(clock.upcast_ref())
+        .into_iter()
+        .find(|w| w.widget_name() == "bar-zone-clock")
+        .and_then(|w| w.downcast::<gtk::DropDown>().ok())
+        .expect("section picker");
+    section.set_selected(2);
+    // The rebuild runs once the dropdown's signal has finished.
+    while gtk::glib::MainContext::default().iteration(false) {}
     let right = test_support::descendants(host.upcast_ref())
         .into_iter()
         .find(|w| w.widget_name() == "modules-right")
