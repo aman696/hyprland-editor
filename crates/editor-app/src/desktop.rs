@@ -4,8 +4,10 @@
 //! rest, and hosts that part's designer.
 mod bar_page;
 pub(crate) mod idle;
+mod launcher_page;
 pub(crate) mod lock_design;
 pub(crate) mod quickshell;
+pub(crate) mod rofi;
 pub(crate) mod run;
 pub(crate) mod theme;
 mod theme_page;
@@ -46,7 +48,7 @@ pub(super) const SECTIONS: [Section; 7] = [
         title: "Launcher",
         icon: "system-search-symbolic",
         description: "The app launcher you open with a shortcut to start programs by name.",
-        tools: &[tools::FUZZEL, tools::ROFI, tools::WOFI],
+        tools: &[tools::ROFI, tools::FUZZEL, tools::WOFI],
     },
     Section {
         name: "notifications",
@@ -176,6 +178,7 @@ pub(super) fn show(host: &gtk::Box, section: &Section) {
     match section.name {
         "theme" => return theme_page::show(host),
         "bar" => return bar_page::show(host),
+        "launcher" => return launcher_page::show(host),
         _ => {}
     }
     let page = page(section);

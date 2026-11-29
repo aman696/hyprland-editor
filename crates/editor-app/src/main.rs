@@ -1424,6 +1424,8 @@ fn test_desktop(window: &adw::ApplicationWindow) {
             .and_then(|w| w.clone().downcast::<gtk::ToggleButton>().ok())
             .unwrap()
     };
+    // An in-memory design: nothing here may save into the real config folder.
+    desktop::theme::replace(Default::default(), None);
     // The Desktop switch opens its first section; a chip opens its own.
     segment("desktop").emit_clicked();
     assert_eq!(stack.visible_child_name().as_deref(), Some("theme"));
@@ -1438,6 +1440,20 @@ fn test_desktop(window: &adw::ApplicationWindow) {
     assert_eq!(stack.visible_child_name().as_deref(), Some("launcher"));
     let page = test_support::descendants(stack.visible_child().unwrap().upcast_ref());
     assert!(page.iter().any(|w| w.widget_name() == "tool-fuzzel"));
+    assert!(page.iter().any(|w| w.widget_name() == "launcher-preview"));
+    let grid = page
+        .iter()
+        .find(|w| w.widget_name() == "launcher-design-grid")
+        .and_then(|w| w.clone().downcast::<gtk::ToggleButton>().ok())
+        .unwrap();
+    grid.set_active(true);
+    grid.emit_clicked();
+    assert_eq!(
+        desktop::theme::with(|c| c.design.parts["launcher"].design.clone()).as_deref(),
+        Some("grid")
+    );
+    desktop::theme::with(|c| c.design.parts.remove("launcher"));
+    desktop::theme::save_now();
     // Back to Hyprland, then Desktop again remembers Launcher.
     segment("hyprland").emit_clicked();
     assert_eq!(stack.visible_child_name().as_deref(), Some("overview"));
