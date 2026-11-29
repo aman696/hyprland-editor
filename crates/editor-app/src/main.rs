@@ -29,6 +29,7 @@ mod legacy_variables;
 mod live_native;
 mod monitors;
 mod native_build;
+mod overrides;
 mod presentation;
 mod preview;
 mod preview_layers;
@@ -1712,6 +1713,7 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     let live = gtk::Button::with_label("Refresh Desktop Values");
     let source_copy = gtk::Button::with_label("Review Source Copy");
     let what_changes = gtk::Button::with_label("What Changes");
+    let use_overrides = gtk::Button::with_label("Use Overrides File");
     let diagnostics = gtk::Button::with_label("Import Diagnostics");
     let source_modules = gtk::Button::with_label("Inspect Source Modules");
     let prepare_preview = gtk::Button::with_label("Prepare Preview Draft");
@@ -1741,6 +1743,15 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     workflow::connect_live(&live, &window, &state, &status, &selection, &panel);
     workflow::connect_source_copy(&source_copy, &window, &state);
     changes::connect(&what_changes, &window, &state, &status, &selection);
+    workflow::connect_overrides(
+        &use_overrides,
+        &window,
+        &state,
+        &status,
+        &version,
+        &selection,
+        &panel,
+    );
     workflow::connect_diagnostics(&diagnostics, &window, &state);
     workflow::connect_reattach(&reattach, &window, &state, &status);
     reconciliation::connect(&reconcile, &window, &state, &status, &selection, &panel);
@@ -1755,6 +1766,7 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
         ("read-live", &live),
         ("source-copy", &source_copy),
         ("what-changes", &what_changes),
+        ("use-overrides", &use_overrides),
         ("diagnostics", &diagnostics),
         ("source-modules", &source_modules),
         ("prepare-preview", &prepare_preview),

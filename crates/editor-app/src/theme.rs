@@ -256,11 +256,11 @@ pub fn home(panel: &gtk::Box, overview: &Overview) {
         }
         Some(path) if overview.modules => {
             let r = row(
-                &format!("{path} loads other files"),
-                "Its settings and binds live in the files it requires, which have not been read yet. Allow its folder to load them.",
+                &format!("{path} is built by code"),
+                "It loads other files the editor cannot read safely. Keep your edits in hyprland-editor.lua, loaded last, and start from the values Hyprland runs now.",
                 "dialog-warning-symbolic",
             );
-            (r, "Load Module Files…", "win.source-modules")
+            (r, "Use Overrides File…", "win.use-overrides")
         }
         Some(path) => {
             let r = row(

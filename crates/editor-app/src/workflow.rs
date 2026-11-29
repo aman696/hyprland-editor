@@ -553,6 +553,142 @@ fn connect_save_at(
         });
     });
 }
+/// Overrides mode: keep edits in hyprland-editor.lua, loaded last by one line
+/// added to the imported main file, then edit that file and read current
+/// values from the running Hyprland.
+pub(super) fn connect_overrides(
+    button: &gtk::Button,
+    window: &adw::ApplicationWindow,
+    state: &Shared,
+    status: &gtk::Label,
+    version: &gtk::DropDown,
+    selection: &gtk::SingleSelection,
+    panel: &gtk::Box,
+) {
+    use super::{overrides, replace::Target};
+    let win = window.downgrade();
+    let (state, status, selection, panel) = (
+        state.clone(),
+        status.clone(),
+        selection.clone(),
+        panel.clone(),
+    );
+    let version = version.downgrade();
+    button.connect_clicked(move |_| {
+        let Some(win) = win.upgrade() else { return };
+        let (target, content) = {
+            let s = state.borrow();
+            let v = &s.draft.version;
+            (
+                s.source_origins.get(v).map(Target::new),
+                s.sources.get(v).map(|doc| doc.source.clone()),
+            )
+        };
+        let (Some(target), Some(content)) = (target, content) else {
+            notice(&win, "Import your config first", "Overrides mode needs the imported hyprland.lua it adds its line to.");
+            return;
+        };
+        let Some(file) = overrides::path_for(&target.path) else {
+            notice(&win, "Lua config required", "Overrides mode is for hyprland.lua configs.");
+            return;
+        };
+        let hooked = overrides::has_hook(&content);
+        let body = format!(
+            "Your edits will be kept in {}.{}\n\nCurrent values are read from your running Hyprland. Use Review Source Copy → Replace My Config to write your edits there.",
+            file.display(),
+            if hooked {
+                String::new()
+            } else {
+                format!(
+                    "\n\n{} gets one line at the end, require(\"{}\"), after a backup. Its other files are not changed.",
+                    target.path.display(),
+                    overrides::MODULE
+                )
+            }
+        );
+        let confirm = adw::MessageDialog::new(Some(&win), Some("Use an overrides file?"), Some(&body));
+        confirm.add_response("cancel", "Cancel");
+        confirm.add_response("use", "Use Overrides File");
+        confirm.set_response_appearance("use", adw::ResponseAppearance::Suggested);
+        confirm.set_default_response(Some("use"));
+        confirm.set_close_response("cancel");
+        let (state, status, selection, panel, version) = (
+            state.clone(),
+            status.clone(),
+            selection.clone(),
+            panel.clone(),
+            version.clone(),
+        );
+        let win = win.downgrade();
+        confirm.connect_response(Some("use"), move |_, _| {
+            let Some(win) = win.upgrade() else { return };
+            let prepared = overrides::ensure_file(&file).and_then(|()| {
+                if hooked {
+                    return Ok(());
+                }
+                let stamp = gtk::glib::DateTime::now_local()
+                    .and_then(|now| now.format("%Y-%m-%d-%H%M"))
+                    .map_or_else(|_| "backup".into(), |s| s.to_string());
+                target
+                    .replace(&overrides::with_hook(&content), &stamp)
+                    .map(|_| ())
+            });
+            if let Err(error) = prepared {
+                notice(&win, "Cannot set up the overrides file", &error);
+                return;
+            }
+            status.set_text("Reading the overrides file…");
+            let (generation, catalogue, selected) = {
+                let s = state.borrow();
+                (s.generation, s.catalogue.clone(), s.draft.version.clone())
+            };
+            let (state, status, selection, panel, version, file) = (
+                state.clone(),
+                status.clone(),
+                selection.clone(),
+                panel.clone(),
+                version.clone(),
+                file.clone(),
+            );
+            let win = win.downgrade();
+            background(
+                move || read_import_for_review(file, catalogue, selected, true),
+                move |result| {
+                    let (Some(win), Some(version)) = (win.upgrade(), version.upgrade()) else {
+                        return;
+                    };
+                    match result {
+                        Ok(imported) => {
+                            if state.borrow().generation != generation {
+                                status.set_text("The draft changed meanwhile; choose Use Overrides File again.");
+                                return;
+                            }
+                            // Setting edits already made carry over into the new draft.
+                            let edits: Vec<_> = {
+                                let s = state.borrow();
+                                let base = super::changes::baseline_values(&s, &s.draft.version);
+                                s.draft
+                                    .values
+                                    .iter()
+                                    .filter(|(k, v)| base.get(*k) != Some(*v))
+                                    .map(|(k, v)| (k.clone(), v.clone()))
+                                    .collect()
+                            };
+                            apply_import(imported, &state, &status, &version, &selection, &panel);
+                            if !edits.is_empty() {
+                                state.borrow_mut().draft.values.extend(edits);
+                            }
+                            // Start every setting from what Hyprland runs now.
+                            WidgetExt::activate_action(&win, "win.read-live", None).ok();
+                        }
+                        Err(e) => notice(&win, "Cannot read the overrides file", &e),
+                    }
+                },
+            );
+        });
+        confirm.present();
+    });
+}
 pub(super) fn connect_import(
     button: &gtk::Button,
     window: &adw::ApplicationWindow,
@@ -1742,7 +1878,100 @@ pub(super) fn test_stock_configs(window: &adw::ApplicationWindow) {
             assert!(super::test_support::descendants(panel.upcast_ref())
                 .into_iter()
                 .filter_map(|w| w.downcast::<gtk::Button>().ok())
-                .any(|b| b.label().as_deref() == Some("Load Module Files…")));
+                .any(|b| b.label().as_deref() == Some("Use Overrides File…")));
+            // Overrides mode: one hook line after a backup, then the new file.
+            let button = gtk::Button::new();
+            connect_overrides(
+                &button, window, &state, &status, &version, &selection, &panel,
+            );
+            button.emit_clicked();
+            let confirm = gtk::Window::list_toplevels()
+                .into_iter()
+                .filter_map(|w| w.downcast::<adw::MessageDialog>().ok())
+                .find(|d| d.heading().as_deref() == Some("Use an overrides file?"))
+                .expect("overrides confirmation");
+            confirm.response("use");
+            confirm.destroy();
+            let main = std::fs::read_to_string(root.path().join(name)).unwrap();
+            assert!(
+                main.starts_with(source) && main.ends_with("require(\"hyprland-editor\")\n"),
+                "{main}"
+            );
+            let overrides = root.path().join("hyprland-editor.lua");
+            assert!(std::fs::read_to_string(&overrides)
+                .unwrap()
+                .starts_with("-- Managed by Hyprland Editor"));
+            assert_eq!(
+                std::fs::read_dir(root.path())
+                    .unwrap()
+                    .filter(|e| e
+                        .as_ref()
+                        .unwrap()
+                        .path()
+                        .extension()
+                        .is_some_and(|x| x == "bak"))
+                    .count(),
+                1
+            );
+            let context = gtk::glib::MainContext::default();
+            let start = std::time::Instant::now();
+            while state
+                .borrow()
+                .source_origins
+                .get(BASELINE)
+                .is_none_or(|o| !o.display_path().ends_with("hyprland-editor.lua"))
+            {
+                while context.pending() {
+                    context.iteration(false);
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(20),
+                    "overrides file was not imported: {}",
+                    status.text()
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // An edit becomes an hl.config in the overrides copy.
+            state.borrow_mut().draft.values.insert(
+                "general:border_size".into(),
+                hyprland_editor_core::Value::Int(7),
+            );
+            let copy = gtk::Button::new();
+            connect_source_copy(&copy, window, &state);
+            copy.emit_clicked();
+            let start = std::time::Instant::now();
+            let review = loop {
+                while context.pending() {
+                    context.iteration(false);
+                }
+                if let Some(w) = gtk::Window::list_toplevels()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<gtk::Window>().ok())
+                    .find(|w| w.title().as_deref() == Some("Review edited Lua source copy"))
+                {
+                    break w;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(20),
+                    "no overrides copy"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            let buffer = super::test_support::descendants(review.upcast_ref())
+                .into_iter()
+                .find_map(|w| w.downcast::<gtk::TextView>().ok())
+                .unwrap()
+                .buffer();
+            let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+            review.destroy();
+            assert!(text.starts_with("-- Managed by Hyprland Editor"), "{text}");
+            let reparsed = hyprland_editor_core::lua::parse(&text, BASELINE, &catalogue).unwrap();
+            assert_eq!(
+                reparsed.draft.values.get("general:border_size"),
+                Some(&hyprland_editor_core::Value::Int(7)),
+                "{text}"
+            );
+            assert!(super::overrides::has_hook(&main));
         }
         if hint.is_empty() {
             assert!(!message.contains("Included Files"), "{message}");

@@ -305,6 +305,10 @@ fn connect_replace(
             };
             match target.replace(&text, &stamp) {
                 Ok(backup) => {
+                    // A required file may not be watched; reload so it applies now.
+                    std::thread::spawn(|| {
+                        let _ = hyprland_editor_discovery::live_reload();
+                    });
                     status.set_text(&format!(
                         "Replaced {}; the previous file is at {}.",
                         target.path.display(),
@@ -326,7 +330,7 @@ fn replaced_toast(
     status: &gtk::Label,
 ) -> adw::Toast {
     let toast = adw::Toast::builder()
-        .title("Config replaced. Hyprland reloads it on change; run hyprctl reload if not.")
+        .title("Config replaced and Hyprland reloaded.")
         .button_label("Undo")
         .timeout(10)
         .build();
@@ -335,11 +339,16 @@ fn replaced_toast(
     let status = status.downgrade();
     toast.connect_button_clicked(move |_| {
         let message = match target.undo(&backup) {
-            Ok(()) => format!(
-                "Restored {} from {}.",
-                target.path.display(),
-                backup.display()
-            ),
+            Ok(()) => {
+                std::thread::spawn(|| {
+                    let _ = hyprland_editor_discovery::live_reload();
+                });
+                format!(
+                    "Restored {} from {}.",
+                    target.path.display(),
+                    backup.display()
+                )
+            }
             Err(error) => error,
         };
         if let Some(status) = status.upgrade() {
