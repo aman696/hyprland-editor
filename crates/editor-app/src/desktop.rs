@@ -3,6 +3,8 @@
 //! major tools for its part, says which are installed and how to install the
 //! rest, and hosts that part's designer.
 mod bar_page;
+pub(crate) mod idle;
+pub(crate) mod lock_design;
 pub(crate) mod quickshell;
 pub(crate) mod run;
 pub(crate) mod theme;

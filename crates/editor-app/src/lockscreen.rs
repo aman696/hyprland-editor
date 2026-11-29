@@ -12,7 +12,7 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc};
 /// The lock screen being edited.
 pub(super) struct Session {
     path: PathBuf,
-    doc: Doc,
+    pub(super) doc: Doc,
     /// The file as read, for the unchanged-since-read check; `None` before it exists.
     origin: Option<SourceIdentity>,
     dirty: bool,
@@ -402,6 +402,9 @@ pub(super) fn show(host: &gtk::Box, session: &Shared, window: &adw::ApplicationW
     };
     refresh();
 
+    page.add(&design_group(host, session, window));
+    page.add(&super::desktop::idle::group());
+
     let general = group("General", "");
     for f in GENERAL {
         general.add(&field(session, &refresh, Place::Global, f));
@@ -605,6 +608,91 @@ pub(super) fn show(host: &gtk::Box, session: &Shared, window: &adw::ApplicationW
 }
 
 /// Write the session to disk: over the file after a backup, or a new file.
+/// Designs from the shared theme, and "Match Theme" for the config as it is.
+fn design_group(
+    host: &gtk::Box,
+    session: &Shared,
+    window: &adw::ApplicationWindow,
+) -> adw::PreferencesGroup {
+    use super::desktop::{lock_design, theme};
+    let group = group(
+        "Design",
+        "Start from a design in your desktop theme (Desktop › Theme), or keep your layout and take only the theme's colours and font. Nothing is written until you save.",
+    );
+    let flow = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .homogeneous(true)
+        .min_children_per_line(2)
+        .max_children_per_line(3)
+        .row_spacing(8)
+        .column_spacing(8)
+        .build();
+    let rebuild = {
+        let (h, s, w) = (host.downgrade(), session.clone(), window.downgrade());
+        move || {
+            let (h, s, w) = (h.clone(), s.clone(), w.clone());
+            // Rebuilt after the click handler returns.
+            gtk::glib::idle_add_local_once(move || {
+                if let (Some(h), Some(w)) = (h.upgrade(), w.upgrade()) {
+                    show(&h, &s, &w);
+                }
+            });
+        }
+    };
+    for design in &lock_design::DESIGNS {
+        let thumb = gtk::DrawingArea::builder()
+            .content_width(160)
+            .content_height(90)
+            .build();
+        let id = design.id;
+        thumb.set_draw_func(move |_, cr, w, h| {
+            lock_design::draw(cr, w as f64, h as f64, id, &theme::resolved("lock"));
+        });
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        content.append(&thumb);
+        content.append(&gtk::Label::new(Some(design.title)));
+        let button = gtk::Button::builder()
+            .child(&content)
+            .tooltip_text(design.summary)
+            .build();
+        button.add_css_class("flat");
+        button.set_widget_name(&format!("lock-design-{id}"));
+        let (session, rebuild) = (session.clone(), rebuild.clone());
+        button.connect_clicked(move |_| {
+            let text = lock_design::conf(id, &theme::resolved("lock"));
+            if let (Some(s), Ok(doc)) = (session.borrow_mut().as_mut(), Doc::parse(&text)) {
+                s.doc = doc;
+                s.dirty = true;
+            }
+            theme::with(|c| c.design.part("lock").design = Some(id.into()));
+            theme::save_later();
+            rebuild();
+        });
+        flow.append(&button);
+    }
+    group.add(&flow);
+    let row = adw::ActionRow::builder()
+        .title("Match the Desktop Theme")
+        .subtitle("Recolour the background, password field and labels, and use the theme's font; positions and texts stay")
+        .build();
+    let apply = gtk::Button::builder()
+        .label("Match Theme")
+        .valign(gtk::Align::Center)
+        .build();
+    apply.set_widget_name("lock-match-theme");
+    row.add_suffix(&apply);
+    group.add(&row);
+    let session = session.clone();
+    apply.connect_clicked(move |_| {
+        if let Some(s) = session.borrow_mut().as_mut() {
+            lock_design::match_theme(&mut s.doc, &theme::resolved("lock"));
+            s.dirty = true;
+        }
+        rebuild();
+    });
+    group
+}
+
 fn save_session(session: &Shared) -> Result<String, String> {
     let mut guard = session.borrow_mut();
     let s = guard.as_mut().ok_or("Nothing to save")?;

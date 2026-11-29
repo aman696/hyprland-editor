@@ -1625,6 +1625,44 @@ fn test_lockscreen(window: &adw::ApplicationWindow) {
             .count(),
         1
     );
+    // A design replaces the config in memory; Match Theme recolours it.
+    let named = |name: &str| {
+        test_support::descendants(host.upcast_ref())
+            .into_iter()
+            .find(|w| w.widget_name() == name)
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+    named("lock-design-split")
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    let text = || session.borrow().as_ref().unwrap().doc.text();
+    assert!(
+        text().contains("halign = right") && text().contains("$TIME"),
+        "{}",
+        text()
+    );
+    named("lock-match-theme")
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    let accent = desktop::theme::resolved("lock").accent;
+    assert!(
+        text().contains(&format!("check_color = rgba({}ff)", &accent[1..])),
+        "{}",
+        text()
+    );
+    // Idle: steps edit hypridle.conf in memory and enable its Save.
+    let lock_row = named("idle-lock").downcast::<adw::SpinRow>().unwrap();
+    assert_eq!(
+        lock_row.value(),
+        5.,
+        "a new config starts at hypridle's example times"
+    );
+    lock_row.set_value(0.);
+    assert_eq!(lock_row.subtitle().as_deref(), Some("Off"));
+    assert!(named("idle-save").is_sensitive());
+    desktop::idle::forget();
 }
 /// Grouped pages: rows change the draft at once and reset removes the override.
 #[cfg(test)]
