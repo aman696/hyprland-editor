@@ -2986,14 +2986,28 @@ pub(super) fn test_legacy_session_editing(parent: &adw::ApplicationWindow) {
     workspace_editor.destroy();
     let expected_workspaces = state.borrow().workspace_rules[BASELINE].clone();
     let animation_editor = super::animations::show(parent, &state, &status);
-    let pick: gtk::DropDown = named(animation_editor.upcast_ref(), "animation-declaration");
-    assert_eq!(pick.selected(), 0);
-    let manage: gtk::Expander = named(animation_editor.upcast_ref(), "animation-management");
-    manage.set_expanded(true);
-    assert!(!button(animation_editor.upcast_ref(), "Add Spring").is_visible());
-    let point: gtk::Entry = named(animation_editor.upcast_ref(), "animation-point-0");
-    point.set_text("2.5");
-    button(animation_editor.upcast_ref(), "Update Animation Draft").emit_clicked();
+    let animation_root: gtk::Widget = animation_editor.clone().upcast();
+    let settle = || {
+        for _ in 0..5 {
+            let context = gtk::glib::MainContext::default();
+            while context.pending() {
+                context.iteration(false);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let press = |name: &str| {
+        named::<gtk::Button>(&animation_root, name).emit_clicked();
+        settle();
+    };
+    assert!(
+        named::<adw::ActionRow>(&animation_root, "animation-row-0").has_css_class("selected-rule")
+    );
+    assert!(widgets(&animation_root)
+        .iter()
+        .all(|w| w.widget_name() != "animation-add-spring"));
+    named::<gtk::Entry>(&animation_root, "animation-point-0").set_text("2.5");
+    press("animation-apply");
     {
         let hyprland_editor_core::animation::Operation::Curve(c) =
             &state.borrow().animations[BASELINE].declarations[0].operation
@@ -3005,10 +3019,11 @@ pub(super) fn test_legacy_session_editing(parent: &adw::ApplicationWindow) {
         };
         assert_eq!(points[0][0], Value::Float(2.5));
     }
-    pick.set_selected(1);
-    let speed: gtk::Entry = named(animation_editor.upcast_ref(), "animation-speed");
-    speed.set_text("150");
-    button(animation_editor.upcast_ref(), "Update Animation Draft").emit_clicked();
+    named::<adw::ActionRow>(&animation_root, "animation-row-1")
+        .emit_by_name::<()>("activated", &[]);
+    settle();
+    named::<gtk::Entry>(&animation_root, "animation-speed").set_text("150");
+    press("animation-apply");
     {
         let hyprland_editor_core::animation::Operation::Node(n) =
             &state.borrow().animations[BASELINE].declarations[1].operation
@@ -3017,12 +3032,20 @@ pub(super) fn test_legacy_session_editing(parent: &adw::ApplicationWindow) {
         };
         assert_eq!(n.speed, Some(Value::Float(150.)));
     }
-    button(animation_editor.upcast_ref(), "Duplicate").emit_clicked();
+    widgets(&named::<gtk::Widget>(&animation_root, "animation-row-1"))
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .find(|b| b.tooltip_text().as_deref() == Some("Duplicate"))
+        .unwrap()
+        .emit_clicked();
+    settle();
     assert_eq!(state.borrow().animations[BASELINE].declarations.len(), 4);
-    button(animation_editor.upcast_ref(), "Undo").emit_clicked();
+    press("animation-undo");
     assert_eq!(state.borrow().animations[BASELINE].declarations.len(), 3);
     if let Some(path) = std::env::var_os("HYPRLAND_EDITOR_TEST_CAPTURE") {
-        pick.set_selected(0);
+        named::<adw::ActionRow>(&animation_root, "animation-row-0")
+            .emit_by_name::<()>("activated", &[]);
+        settle();
         let (minimum, _, _, _) = animation_editor
             .content()
             .unwrap()
@@ -3031,7 +3054,6 @@ pub(super) fn test_legacy_session_editing(parent: &adw::ApplicationWindow) {
             minimum <= 350,
             "Expanded animation form requires {minimum}px"
         );
-        manage.set_expanded(false);
         animation_editor.set_default_size(360, 760);
         for _ in 0..10 {
             let context = gtk::glib::MainContext::default();

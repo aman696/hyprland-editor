@@ -139,7 +139,7 @@ fn plot_domain(fields: &[gtk::Entry; 4], wide: bool) -> [f64; 4] {
 fn diagram(panel: &gtk::Box, fields: [gtk::Entry; 4], wide: bool) {
     panel.append(&label("Bézier control points — drag either handle. This diagram shows curve geometry; it does not preview your desktop."));
     let area = gtk::DrawingArea::builder()
-        .content_width(300)
+        .content_width(240)
         .content_height(160)
         .hexpand(true)
         .build();
@@ -274,22 +274,131 @@ fn diagram(panel: &gtk::Box, fields: [gtk::Entry; 4], wide: bool) {
     });
     area.add_controller(gesture);
 }
+/// A small flat icon button.
+fn icon(name: &str, tip: &str, enabled: bool) -> gtk::Button {
+    let b = gtk::Button::builder()
+        .icon_name(name)
+        .tooltip_text(tip)
+        .valign(gtk::Align::Center)
+        .sensitive(enabled)
+        .build();
+    b.add_css_class("flat");
+    b
+}
+/// A box with the usual padding inside an expander row.
+fn inset() -> gtk::Box {
+    let b = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    b.set_margin_top(10);
+    b.set_margin_bottom(12);
+    b.set_margin_start(12);
+    b.set_margin_end(12);
+    b
+}
+fn title(d: &Declaration) -> String {
+    match &d.operation {
+        Operation::Curve(c) => format!(
+            "{} Curve {}",
+            if matches!(c.shape, CurveKind::Spring { .. }) {
+                "Spring"
+            } else {
+                "Bézier"
+            },
+            c.name
+        ),
+        Operation::Node(n) => super::human_name(&n.leaf),
+    }
+}
+fn summary(d: &Declaration) -> String {
+    let text = |v: &Value| match v {
+        Value::String(s) => s.clone(),
+        v => v.lua(),
+    };
+    let mut parts = Vec::new();
+    if d.legacy {
+        parts.push("Imported".to_owned());
+    }
+    match &d.operation {
+        Operation::Curve(c) => match &c.shape {
+            CurveKind::Bezier { points } => parts.push(
+                points
+                    .iter()
+                    .flatten()
+                    .map(text)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
+            CurveKind::Spring {
+                stiffness,
+                damping,
+                mass,
+                ..
+            } => parts.push(format!(
+                "stiffness {}, damping {}, mass {}",
+                text(stiffness),
+                text(damping),
+                text(mass)
+            )),
+        },
+        Operation::Node(n) => {
+            if animation::enabled(&n.enabled).unwrap_or(false) {
+                parts.push("On".into());
+                if let Some(s) = &n.speed {
+                    parts.push(format!("speed {}", text(s)));
+                }
+                if let Some(c) = n.bezier.as_ref().or(n.spring.as_ref()) {
+                    parts.push(c.clone());
+                }
+                if let Some(s) = n.style.as_ref().filter(|s| !s.is_empty()) {
+                    parts.push(s.clone());
+                }
+            } else {
+                parts.push("Off".into());
+            }
+        }
+    }
+    parts.join(" · ")
+}
+/// The page for one declaration: a curve's shape, or a branch's switch,
+/// speed, curve and style. The branch and its switch change the draft at
+/// once; typed values go in with Apply. Every change reads the whole page, so
+/// switching declarations or closing commits typed edits too.
 fn editor(
-    panel: &gtk::Box,
+    host: &gtk::Box,
     state: &Shared,
     declaration: &Declaration,
     status: &gtk::Label,
     feedback: &gtk::Label,
-    update_inheritance: &Rc<dyn Fn()>,
+    changed: &Rc<dyn Fn()>,
 ) -> Getter {
     let version = state.borrow().draft.version.clone();
+    let group = adw::PreferencesGroup::builder()
+        .title(gtk::glib::markup_escape_text(&title(declaration)))
+        .build();
+    group.set_widget_name("animation-details");
     if declaration.legacy {
-        panel.append(&label("Imported .conf animation. Review Source Copy includes these edits; no desktop animation is activated."));
+        group.set_description(Some("Imported .conf animation. Review Source Copy includes these edits; no desktop animation is activated."));
     }
+    host.append(&group);
+    let apply = gtk::Button::with_label("Apply");
+    apply.set_widget_name("animation-apply");
+    apply.set_halign(gtk::Align::End);
+    apply.add_css_class("suggested-action");
+    // Controls with change signals that commit at once.
+    let mut instant: Vec<gtk::Widget> = Vec::new();
     let get: Rc<dyn Fn() -> Result<Operation, String>> = match &declaration.operation {
         Operation::Curve(curve) => {
-            let name = entry(panel, "Curve name", &curve.name, "animation-name");
-            match &curve.shape {
+            let row = adw::ExpanderRow::builder()
+                .title("Shape")
+                .subtitle(match curve.shape {
+                    CurveKind::Bezier { .. } => "Two control points between start and end",
+                    CurveKind::Spring { .. } => "Settles by stiffness, damping and mass",
+                })
+                .expanded(true)
+                .build();
+            row.set_widget_name("animation-shape");
+            let panel = inset();
+            let name = entry(&panel, "Curve name", &curve.name, "animation-name");
+            let get: Rc<dyn Fn() -> Result<Operation, String>> = match &curve.shape {
                 CurveKind::Bezier { points } => {
                     let grid = gtk::FlowBox::builder()
                         .selection_mode(gtk::SelectionMode::None)
@@ -319,7 +428,7 @@ fn editor(
                         entries.push(e);
                         getters.push(g);
                     }
-                    diagram(panel, entries.try_into().unwrap(), declaration.legacy);
+                    diagram(&panel, entries.try_into().unwrap(), declaration.legacy);
                     Rc::new(move || {
                         Ok(Operation::Curve(Curve {
                             name: name.text().into(),
@@ -338,9 +447,11 @@ fn editor(
                     mass,
                     dampening_alias,
                 } => {
-                    panel.append(&label("Spring motion settles according to stiffness, damping and mass. Each must be greater than 0.5. Speed does not give a fixed spring duration."));
+                    let hint = label("Each value must be greater than 0.5. Speed does not give a spring a fixed duration.");
+                    hint.add_css_class("dim-label");
+                    panel.append(&hint);
                     let (_, k) = number_form(
-                        panel,
+                        &panel,
                         "Stiffness",
                         stiffness.clone(),
                         "animation-stiffness",
@@ -348,7 +459,7 @@ fn editor(
                         false,
                     );
                     let (_, d) = number_form(
-                        panel,
+                        &panel,
                         "Damping",
                         damping.clone(),
                         "animation-damping",
@@ -356,7 +467,7 @@ fn editor(
                         false,
                     );
                     let (_, m) =
-                        number_form(panel, "Mass", mass.clone(), "animation-mass", None, false);
+                        number_form(&panel, "Mass", mass.clone(), "animation-mass", None, false);
                     let alias = *dampening_alias;
                     Rc::new(move || {
                         Ok(Operation::Curve(Curve {
@@ -370,23 +481,37 @@ fn editor(
                         }))
                     })
                 }
-            }
+            };
+            panel.append(&apply);
+            row.add_row(&panel);
+            group.add(&row);
+            get
         }
         Operation::Node(node) => {
             let nodes = animation::catalogue(&version);
             let names = nodes.iter().map(|n| n.name.as_str()).collect::<Vec<_>>();
-            let leaf = gtk::DropDown::from_strings(&names);
-            compact(&leaf);
+            let leaf = adw::ComboRow::builder()
+                .title("Animates")
+                .subtitle("A branch also sets the branches under it that you don't set")
+                .model(&gtk::StringList::new(&names))
+                .selected(nodes.iter().position(|n| n.name == node.leaf).unwrap_or(0) as u32)
+                .build();
             leaf.set_widget_name("animation-leaf");
-            leaf.set_selected(nodes.iter().position(|n| n.name == node.leaf).unwrap_or(0) as u32);
-            panel.append(&label("Animation branch"));
-            panel.append(&leaf);
-            let enabled = gtk::CheckButton::with_label("Enable this branch");
+            group.add(&leaf);
+            let enabled = adw::SwitchRow::builder()
+                .title("Animated")
+                .active(animation::enabled(&node.enabled).unwrap_or(false))
+                .build();
             enabled.set_widget_name("animation-enabled");
-            enabled.set_active(animation::enabled(&node.enabled).unwrap_or(false));
-            panel.append(&enabled);
-            let fields = gtk::Box::new(gtk::Orientation::Vertical, 8);
-            panel.append(&fields);
+            group.add(&enabled);
+            let motion = adw::ExpanderRow::builder()
+                .title("Speed, Curve and Style")
+                .subtitle("Bézier duration = speed × 100 ms")
+                .expanded(true)
+                .sensitive(enabled.is_active())
+                .build();
+            motion.set_widget_name("animation-motion");
+            let fields = inset();
             let original_speed = node.speed.clone();
             let (_, speed) = number_form(
                 &fields,
@@ -396,7 +521,6 @@ fn editor(
                 Some((0.01, 100.)),
                 declaration.legacy,
             );
-            fields.append(&label("Bézier duration = speed × 100 ms. Disabled overrides keep optional fields but use the compositor's disabled defaults."));
             let draft = current(state);
             let index = draft
                 .declarations
@@ -441,6 +565,7 @@ fn editor(
                 .and_then(|c| curves.iter().position(|p| p == c))
                 .unwrap_or(0) as u32;
             curve.set_selected(initial_index);
+            fields.append(&label("Curve (curves declared above this branch)"));
             fields.append(&curve);
             let style = entry(
                 &fields,
@@ -476,61 +601,79 @@ fn editor(
                 styles
             };
             style_model.splice(0, 0, &available(&node.leaf));
-            let model_c = style_model.clone();
-            let style_pick = style_choices.downgrade();
-            leaf.connect_selected_notify(move |leaf| {
-                if let Some(name) = leaf.selected_item().and_downcast::<gtk::StringObject>() {
-                    model_c.splice(0, model_c.n_items(), &available(&name.string()));
-                    if let Some(pick) = style_pick.upgrade() {
+            {
+                let (model, pick) = (style_model.downgrade(), style_choices.downgrade());
+                leaf.connect_selected_notify(move |leaf| {
+                    let (Some(model), Some(name)) = (
+                        model.upgrade(),
+                        leaf.selected_item().and_downcast::<gtk::StringObject>(),
+                    ) else {
+                        return;
+                    };
+                    model.splice(0, model.n_items(), &available(&name.string()));
+                    if let Some(pick) = pick.upgrade() {
                         pick.set_selected(0);
                     }
-                }
-            });
+                });
+            }
             compact(&style_choices);
             fields.append(&style_choices);
-            let weak = style.downgrade();
-            style_choices.connect_selected_notify(move |p| {
-                if let Some(style) = weak.upgrade() {
-                    if p.selected() == 1 {
-                        style.set_text("");
-                    } else if p.selected() > 1 {
-                        if let Some(s) = p.selected_item().and_downcast::<gtk::StringObject>() {
-                            style.set_text(&s.string());
+            {
+                let weak = style.downgrade();
+                style_choices.connect_selected_notify(move |p| {
+                    if let Some(style) = weak.upgrade() {
+                        if p.selected() == 1 {
+                            style.set_text("");
+                        } else if p.selected() > 1 {
+                            if let Some(s) = p.selected_item().and_downcast::<gtk::StringObject>() {
+                                style.set_text(&s.string());
+                            }
                         }
                     }
-                }
-            });
-            fields.set_sensitive(enabled.is_active());
-            let weak = fields.downgrade();
-            enabled.connect_toggled(move |e| {
-                if let Some(f) = weak.upgrade() {
-                    f.set_sensitive(e.is_active());
-                }
-            });
+                });
+            }
+            {
+                let weak = motion.downgrade();
+                enabled.connect_active_notify(move |e| {
+                    if let Some(m) = weak.upgrade() {
+                        m.set_sensitive(e.is_active());
+                    }
+                });
+            }
+            fields.append(&apply);
+            motion.add_row(&fields);
+            group.add(&motion);
             if let Ok(resolved) = draft.resolve(&version) {
                 if let Some(r) = resolved.get(&node.leaf) {
-                    panel.append(&label(&format!(
-                        "Draft inheritance: {} · {} · curve {} · origin {}{}",
-                        if r.value.enabled {
-                            "enabled"
-                        } else {
-                            "disabled"
-                        },
-                        r.value
-                            .bezier_duration_ms()
-                            .map_or("spring settling".into(), |ms| format!("{ms} ms")),
-                        r.value.curve,
-                        r.origin,
-                        if r.user_override {
-                            " (draft override)"
-                        } else {
-                            " (built-in)"
-                        }
-                    )));
+                    let row = adw::ActionRow::builder()
+                        .title("Result")
+                        .subtitle(format!(
+                            "{} · {} · curve {} · from {}{}",
+                            if r.value.enabled { "on" } else { "off" },
+                            r.value
+                                .bezier_duration_ms()
+                                .map_or("spring settling".into(), |ms| format!("{ms} ms")),
+                            r.value.curve,
+                            r.origin,
+                            if r.user_override {
+                                " (this draft)"
+                            } else {
+                                " (built-in)"
+                            }
+                        ))
+                        .build();
+                    row.set_widget_name("animation-result");
+                    group.add(&row);
                 }
             }
+            instant.push(leaf.clone().upcast());
+            instant.push(enabled.clone().upcast());
             let original = node.clone();
+            let (leaf, enabled) = (leaf.downgrade(), enabled.downgrade());
             Rc::new(move || {
+                let (Some(leaf), Some(enabled)) = (leaf.upgrade(), enabled.upgrade()) else {
+                    return Err("The animation page was closed".into());
+                };
                 let mut n = original.clone();
                 n.leaf = nodes[leaf.selected() as usize].name.clone();
                 if enabled.is_active() != animation::enabled(&original.enabled)? {
@@ -555,7 +698,7 @@ fn editor(
     let state = state.clone();
     let id = declaration.id.clone();
     let status = status.clone();
-    let update_inheritance = update_inheritance.clone();
+    let changed = changed.clone();
     let submit: Getter = Rc::new(move || {
         let mut draft = current(&state);
         let d = draft
@@ -566,23 +709,32 @@ fn editor(
         d.operation = get()?;
         state.borrow_mut().replace_animations(draft)?;
         super::summary(&state, &status);
-        update_inheritance();
+        changed();
         Ok(())
     });
-    let update = gtk::Button::with_label("Update Animation Draft");
-    update.set_widget_name("animation-update");
-    update.add_css_class("suggested-action");
-    panel.append(&update);
-    let weak = Rc::downgrade(&submit);
-    let feedback = feedback.clone();
-    update.connect_clicked(move |_| {
-        if let Some(g) = weak.upgrade() {
-            feedback.set_text(&match g() {
-                Ok(()) => "Animation draft updated".into(),
-                Err(e) => e,
-            });
+    let commit: Rc<dyn Fn()> = {
+        let (weak, feedback) = (Rc::downgrade(&submit), feedback.clone());
+        Rc::new(move || {
+            if let Some(submit) = weak.upgrade() {
+                feedback.set_text(&match submit() {
+                    Ok(()) => String::new(),
+                    Err(e) => e,
+                });
+            }
+        })
+    };
+    {
+        let commit = commit.clone();
+        apply.connect_clicked(move |_| commit());
+    }
+    for w in instant {
+        let commit = commit.clone();
+        if let Some(r) = w.downcast_ref::<adw::ComboRow>() {
+            r.connect_selected_notify(move |_| commit());
+        } else if let Some(r) = w.downcast_ref::<adw::SwitchRow>() {
+            r.connect_active_notify(move |_| commit());
         }
-    });
+    }
     submit
 }
 pub(super) fn connect(
@@ -605,77 +757,25 @@ pub(super) fn show(
     state: &Shared,
     status: &gtk::Label,
 ) -> adw::Window {
-    let win = adw::Window::builder()
-        .title("Animations")
-        .transient_for(parent)
-        .modal(true)
-        .default_width(700)
-        .default_height(760)
-        .build();
-    win.set_size_request(350, 480);
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    root.append(&adw::HeaderBar::new());
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    for setter in [
-        gtk::Widget::set_margin_start,
-        gtk::Widget::set_margin_end,
-        gtk::Widget::set_margin_top,
-        gtk::Widget::set_margin_bottom,
-    ] {
-        setter(content.upcast_ref(), 16);
-    }
-    content.append(&label("Edit animation branches and named curves. Declarations run in order; branches inherit their nearest overridden ancestor."));
-    let model = gtk::StringList::new(&[]);
-    let pick = gtk::DropDown::builder().model(&model).build();
-    compact(&pick);
-    pick.set_widget_name("animation-declaration");
-    content.append(&pick);
-    let add_row = gtk::FlowBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .min_children_per_line(1)
-        .max_children_per_line(3)
-        .row_spacing(6)
-        .column_spacing(6)
-        .build();
-    let controls = gtk::FlowBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .min_children_per_line(1)
-        .max_children_per_line(3)
-        .row_spacing(6)
-        .column_spacing(6)
-        .build();
-    let buttons = [
-        "Add Branch",
-        "Add Bézier",
-        "Add Spring",
-        "Duplicate",
-        "Remove",
-        "↑",
-        "↓",
-        "Undo",
-    ]
-    .map(gtk::Button::with_label);
-    buttons[2].set_visible(
-        !state
-            .borrow()
-            .legacy_sources
-            .contains_key(&state.borrow().draft.version),
-    );
-    for b in &buttons[..3] {
-        add_row.insert(b, -1);
-    }
-    for b in &buttons[3..] {
-        controls.insert(b, -1);
-    }
-    let management = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    management.append(&add_row);
-    management.append(&controls);
-    let manage = gtk::Expander::builder()
-        .label("Manage Animations")
-        .child(&management)
-        .build();
-    manage.set_widget_name("animation-management");
-    content.append(&manage);
+    let (win, root, content) = super::controls::editor_window(parent, "Animations", 700);
+    let intro = label("Named curves and animation branches, in order. A branch you don't set follows the nearest branch above it that you do. The Animation Studio previews them.");
+    intro.add_css_class("dim-label");
+    content.append(&intro);
+    let legacy = state
+        .borrow()
+        .legacy_sources
+        .contains_key(&state.borrow().draft.version);
+    let list = adw::PreferencesGroup::builder().title("Animations").build();
+    list.set_widget_name("animation-list");
+    let undo = icon("edit-undo-symbolic", "Undo the last change", true);
+    undo.set_widget_name("animation-undo");
+    list.set_header_suffix(Some(&undo));
+    content.append(&list);
+    let host = gtk::Box::new(gtk::Orientation::Vertical, 18);
+    content.append(&host);
+    let feedback = label("");
+    feedback.set_widget_name("animation-feedback");
+    content.append(&feedback);
     let tree = gtk::Box::new(gtk::Orientation::Vertical, 6);
     let nodes = animation::catalogue(&state.borrow().draft.version);
     let inspect =
@@ -685,11 +785,29 @@ pub(super) fn show(
     tree.append(&inspect);
     let details = label("");
     tree.append(&details);
-    let expander = gtk::Expander::builder()
-        .label("Inspect Branch Inheritance")
-        .child(&tree)
-        .build();
-    content.append(&expander);
+    content.append(
+        &gtk::Expander::builder()
+            .label("Inspect Branch Inheritance")
+            .child(&tree)
+            .build(),
+    );
+    let check = gtk::Button::with_label("Check Animation Relationships");
+    check.set_widget_name("animation-check");
+    check.set_halign(gtk::Align::Start);
+    content.append(&check);
+    root.append(
+        &gtk::ScrolledWindow::builder()
+            .child(
+                &adw::Clamp::builder()
+                    .maximum_size(760)
+                    .child(&content)
+                    .build(),
+            )
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .build(),
+    );
+    win.set_content(Some(&root));
     let update_inheritance: Rc<dyn Fn()> = Rc::new({
         let state = state.clone();
         let inspect = inspect.downgrade();
@@ -701,13 +819,9 @@ pub(super) fn show(
             let Some(name) = inspect.selected_item().and_downcast::<gtk::StringObject>() else {
                 return;
             };
-            let s = state.borrow();
-            let draft = s
-                .animations
-                .get(&s.draft.version)
-                .cloned()
-                .unwrap_or_default();
-            match draft.resolve(&s.draft.version) {
+            let draft = current(&state);
+            let version = state.borrow().draft.version.clone();
+            match draft.resolve(&version) {
                 Ok(resolved) => {
                     if let Some(r) = resolved.get(name.string().as_str()) {
                         details.set_text(&format!(
@@ -738,229 +852,258 @@ pub(super) fn show(
             }
         }
     });
-    let weak = Rc::downgrade(&update_inheritance);
-    inspect.connect_selected_notify(move |_| {
-        if let Some(update) = weak.upgrade() {
-            update();
-        }
-    });
-    update_inheritance();
-    let panel = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    content.append(&panel);
-    let feedback = label("");
-    feedback.set_widget_name("animation-feedback");
-    content.append(&feedback);
-    let check = gtk::Button::with_label("Check Animation Relationships");
-    content.append(&check);
-    root.append(
-        &gtk::ScrolledWindow::builder()
-            .child(&content)
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vexpand(true)
-            .build(),
-    );
-    win.set_content(Some(&root));
-    let busy = Rc::new(Cell::new(false));
-    let active = Rc::new(Cell::new(gtk::INVALID_LIST_POSITION));
-    let submit = Rc::new(RefCell::new(None::<Getter>));
-    let flush: Getter = Rc::new({
-        let submit = submit.clone();
-        move || {
-            if let Some(g) = submit.borrow().as_ref() {
-                g()?;
+    {
+        let weak = Rc::downgrade(&update_inheritance);
+        inspect.connect_selected_notify(move |_| {
+            if let Some(update) = weak.upgrade() {
+                update();
             }
-            Ok(())
-        }
-    });
-    let refresh: Rc<dyn Fn()> = Rc::new({
-        let state = state.clone();
-        let status = status.clone();
-        let feedback = feedback.clone();
-        let model = model.clone();
-        let pick = pick.clone();
-        let panel = panel.clone();
-        let submit = submit.clone();
-        let busy = busy.clone();
-        let active = active.clone();
-        let update_inheritance = update_inheritance.clone();
-        move || {
-            if busy.replace(true) {
-                return;
-            }
-            let draft = current(&state);
-            let index = if active.get() == gtk::INVALID_LIST_POSITION {
-                0
-            } else {
-                (active.get() as usize).min(draft.declarations.len().saturating_sub(1))
-            };
-            let titles = draft
-                .declarations
-                .iter()
-                .map(|d| match &d.operation {
-                    Operation::Curve(c) => format!(
-                        "{} · {}",
-                        if matches!(c.shape, CurveKind::Spring { .. }) {
-                            "Spring"
-                        } else {
-                            "Bézier"
-                        },
-                        c.name
-                    ),
-                    Operation::Node(n) => format!("Branch · {}", n.leaf),
-                })
-                .collect::<Vec<_>>();
-            model.splice(
-                0,
-                model.n_items(),
-                &titles.iter().map(String::as_str).collect::<Vec<_>>(),
-            );
-            pick.set_selected(if draft.is_empty() {
-                gtk::INVALID_LIST_POSITION
-            } else {
-                index as u32
-            });
-            active.set(pick.selected());
-            while let Some(child) = panel.first_child() {
-                panel.remove(&child);
-            }
-            *submit.borrow_mut() = draft
-                .declarations
-                .get(index)
-                .map(|d| editor(&panel, &state, d, &status, &feedback, &update_inheritance));
-            busy.set(false);
-            update_inheritance();
-        }
-    });
-    let weak = Rc::downgrade(&refresh);
-    let f = flush.clone();
-    let b = busy.clone();
-    let a = active.clone();
-    let message = feedback.clone();
-    pick.connect_selected_notify(move |p| {
-        if b.get() {
-            return;
-        }
-        if let Err(e) = f() {
-            b.set(true);
-            p.set_selected(a.get());
-            b.set(false);
-            message.set_text(&e);
-            return;
-        }
-        a.set(p.selected());
-        if let Some(r) = weak.upgrade() {
-            r();
-        }
-    });
-    for (op, button) in buttons.iter().enumerate() {
-        let state = state.clone();
-        let status = status.clone();
-        let feedback = feedback.clone();
-        let pick = pick.clone();
-        let flush = flush.clone();
-        let refresh = refresh.clone();
-        let active = active.clone();
-        button.connect_clicked(move |_| {
-            if op != 4 && op != 7 {
-                if let Err(e) = flush() {
-                    feedback.set_text(&e);
-                    return;
-                }
-            }
-            let mut draft = current(&state);
-            let index = pick.selected() as usize;
-            let mut target = index;
-            if op == 7 {
-                state.borrow_mut().undo_last();
-            } else {
-                match op {
-                    0..=2 => {
-                        let operation = match op {
-                            0 => Operation::Node(Node::new("windows")),
-                            1 => Operation::Curve(Curve::bezier(&curve_name(&draft))),
-                            _ => Operation::Curve(Curve::spring(&curve_name(&draft))),
-                        };
-                        let id = unique(&draft);
-                        target = draft.declarations.len();
-                        draft.declarations.push(Declaration {
-                            id,
-                            operation,
-                            legacy: state
-                                .borrow()
-                                .legacy_sources
-                                .contains_key(&state.borrow().draft.version),
-                        });
-                    }
-                    3 => {
-                        let Some(d) = draft.declarations.get(index) else {
-                            return;
-                        };
-                        let mut d = d.clone();
-                        d.id = unique(&draft);
-                        if let Operation::Curve(c) = &mut d.operation {
-                            c.name = curve_name(&draft);
-                        }
-                        target = index + 1;
-                        draft.declarations.insert(target, d);
-                    }
-                    4 => {
-                        if index < draft.declarations.len() {
-                            draft.declarations.remove(index);
-                        }
-                    }
-                    5 | 6 => {
-                        let Some(next) = (if op == 5 {
-                            index.checked_sub(1)
-                        } else {
-                            index.checked_add(1)
-                        }) else {
-                            return;
-                        };
-                        if next >= draft.declarations.len() {
-                            return;
-                        }
-                        draft.declarations.swap(index, next);
-                        target = next;
-                    }
-                    _ => {}
-                }
-                if let Err(e) = state.borrow_mut().replace_animations(draft) {
-                    feedback.set_text(&e);
-                    return;
-                }
-            }
-            active.set(target as u32);
-            refresh();
-            super::summary(&state, &status);
-            feedback.set_text("Animation draft changed");
         });
     }
-    let f = flush.clone();
-    let state_c = state.clone();
-    let feedback_c = feedback.clone();
-    check.connect_clicked(move |_| {
-        if let Err(e) = f() {
-            feedback_c.set_text(&e);
-            return;
+
+    let selected = Rc::new(Cell::new(0usize));
+    let commit = Rc::new(RefCell::new(None::<Getter>));
+    let flush: Getter = Rc::new({
+        let commit = commit.clone();
+        move || {
+            let commit = commit.borrow().clone();
+            match commit {
+                Some(commit) => commit(),
+                None => Ok(()),
+            }
         }
-        let findings = current(&state_c).findings();
-        feedback_c.set_text(&if findings.is_empty() {
-            "No declaration conflicts found. Desktop behavior is unverified.".into()
-        } else {
-            findings.join("\n")
+    });
+    let rows: Rc<RefCell<Vec<gtk::Widget>>> = Rc::default();
+    type Fill = Rc<RefCell<Option<Rc<dyn Fn(bool)>>>>;
+    let fill_cell: Fill = Rc::default();
+    let fill: Rc<dyn Fn(bool)> = {
+        let (state, status, feedback, list, host, selected, commit, rows, fill_cell, flush) = (
+            state.clone(),
+            status.clone(),
+            feedback.clone(),
+            list.clone(),
+            host.clone(),
+            selected.clone(),
+            commit.clone(),
+            rows.clone(),
+            fill_cell.clone(),
+            flush.clone(),
+        );
+        let update_inheritance = update_inheritance.clone();
+        Rc::new(move |all| {
+            update_inheritance();
+            let again: Rc<dyn Fn(bool)> = {
+                let cell = fill_cell.clone();
+                Rc::new(move |all| {
+                    if let Some(f) = cell.borrow().clone() {
+                        f(all)
+                    }
+                })
+            };
+            for row in rows.borrow_mut().drain(..) {
+                list.remove(&row);
+            }
+            let draft = current(&state);
+            let len = draft.declarations.len();
+            if selected.get() >= len {
+                selected.set(len.saturating_sub(1));
+            }
+            // 0 branch, 1 Bézier, 2 spring, 3 duplicate, 4 remove, 5 up, 6 down.
+            let change = {
+                let (state, status, feedback, selected, again, flush) = (
+                    state.clone(),
+                    status.clone(),
+                    feedback.clone(),
+                    selected.clone(),
+                    again.clone(),
+                    flush.clone(),
+                );
+                Rc::new(move |op: u8, index: usize| {
+                    if op != 4 {
+                        if let Err(e) = flush() {
+                            feedback.set_text(&e);
+                            return;
+                        }
+                    }
+                    let mut draft = current(&state);
+                    let n = draft.declarations.len();
+                    let target = match op {
+                        0..=2 => {
+                            let operation = match op {
+                                0 => Operation::Node(Node::new("windows")),
+                                1 => Operation::Curve(Curve::bezier(&curve_name(&draft))),
+                                _ => Operation::Curve(Curve::spring(&curve_name(&draft))),
+                            };
+                            let id = unique(&draft);
+                            draft.declarations.push(Declaration {
+                                id,
+                                operation,
+                                legacy,
+                            });
+                            n
+                        }
+                        3 if index < n => {
+                            let mut d = draft.declarations[index].clone();
+                            d.id = unique(&draft);
+                            if let Operation::Curve(c) = &mut d.operation {
+                                c.name = curve_name(&draft);
+                            }
+                            draft.declarations.insert(index + 1, d);
+                            index + 1
+                        }
+                        4 if index < n => {
+                            draft.declarations.remove(index);
+                            index.min(n.saturating_sub(2))
+                        }
+                        5 if index > 0 && index < n => {
+                            draft.declarations.swap(index, index - 1);
+                            index - 1
+                        }
+                        6 if index + 1 < n => {
+                            draft.declarations.swap(index, index + 1);
+                            index + 1
+                        }
+                        _ => return,
+                    };
+                    let result = state.borrow_mut().replace_animations(draft);
+                    match result {
+                        Ok(()) => {
+                            feedback.set_text("");
+                            super::summary(&state, &status);
+                            selected.set(target);
+                            let again = again.clone();
+                            gtk::glib::idle_add_local_once(move || again(true));
+                        }
+                        Err(e) => feedback.set_text(&e),
+                    }
+                })
+            };
+            for (i, d) in draft.declarations.iter().enumerate() {
+                let row = adw::ActionRow::builder()
+                    .title(gtk::glib::markup_escape_text(&title(d)))
+                    .subtitle(gtk::glib::markup_escape_text(&summary(d)))
+                    .activatable(true)
+                    .build();
+                row.set_widget_name(&format!("animation-row-{i}"));
+                let mark = gtk::Image::from_icon_name("object-select-symbolic");
+                mark.set_opacity(if i == selected.get() { 1. } else { 0. });
+                row.add_prefix(&mark);
+                if i == selected.get() {
+                    row.add_css_class("selected-rule");
+                }
+                for (op, name, tip, enabled) in [
+                    (5u8, "go-up-symbolic", "Move up", i > 0),
+                    (6, "go-down-symbolic", "Move down", i + 1 < len),
+                    (3, "edit-copy-symbolic", "Duplicate", true),
+                    (4, "user-trash-symbolic", "Remove", true),
+                ] {
+                    let b = icon(name, tip, enabled);
+                    let change = change.clone();
+                    b.connect_clicked(move |_| change(op, i));
+                    row.add_suffix(&b);
+                }
+                {
+                    let (selected, feedback, again, flush) = (
+                        selected.clone(),
+                        feedback.clone(),
+                        again.clone(),
+                        flush.clone(),
+                    );
+                    row.connect_activated(move |_| {
+                        if selected.get() == i {
+                            return;
+                        }
+                        if let Err(e) = flush() {
+                            feedback.set_text(&e);
+                            return;
+                        }
+                        selected.set(i);
+                        let again = again.clone();
+                        gtk::glib::idle_add_local_once(move || again(true));
+                    });
+                }
+                list.add(&row);
+                rows.borrow_mut().push(row.upcast());
+            }
+            for (op, title, name) in [
+                (0u8, "Add Animation Branch", "animation-add-branch"),
+                (1, "Add Bézier Curve", "animation-add-bezier"),
+                (2, "Add Spring Curve", "animation-add-spring"),
+            ] {
+                if op == 2 && legacy {
+                    continue;
+                }
+                let add = adw::ActionRow::builder()
+                    .title(title)
+                    .activatable(true)
+                    .build();
+                add.set_widget_name(name);
+                add.add_prefix(&gtk::Image::from_icon_name("list-add-symbolic"));
+                let change = change.clone();
+                add.connect_activated(move |_| change(op, 0));
+                list.add(&add);
+                rows.borrow_mut().push(add.upcast());
+            }
+            if !all {
+                return;
+            }
+            while let Some(child) = host.first_child() {
+                host.remove(&child);
+            }
+            let only_list: Rc<dyn Fn()> = {
+                let again = again.clone();
+                Rc::new(move || again(false))
+            };
+            *commit.borrow_mut() = draft
+                .declarations
+                .get(selected.get())
+                .map(|d| editor(&host, &state, d, &status, &feedback, &only_list));
+            if draft.is_empty() {
+                let empty = label("No animations yet. Add a branch to change how windows, workspaces or layers move, or a curve to shape that motion.");
+                empty.add_css_class("dim-label");
+                host.append(&empty);
+            }
+        })
+    };
+    *fill_cell.borrow_mut() = Some(fill.clone());
+    {
+        let (state, status, cell) = (state.clone(), status.clone(), fill_cell.clone());
+        undo.connect_clicked(move |_| {
+            state.borrow_mut().undo_last();
+            super::summary(&state, &status);
+            if let Some(fill) = cell.borrow().clone() {
+                fill(true);
+            }
         });
+    }
+    {
+        let (cell, commit) = (fill_cell.clone(), commit.clone());
+        win.connect_destroy(move |_| {
+            cell.borrow_mut().take();
+            commit.borrow_mut().take();
+        });
+    }
+    {
+        let (flush, state, feedback) = (flush.clone(), state.clone(), feedback.clone());
+        check.connect_clicked(move |_| {
+            if let Err(e) = flush() {
+                feedback.set_text(&e);
+                return;
+            }
+            let findings = current(&state).findings();
+            feedback.set_text(&if findings.is_empty() {
+                "No declaration conflicts found. Desktop behavior is unverified.".into()
+            } else {
+                findings.join("\n")
+            });
+        });
+    }
+    super::controls::confirm_discard_on_close(&win, {
+        let flush = flush.clone();
+        move || flush()
     });
-    refresh();
-    win.connect_close_request(move |_| {
-        let _ = &refresh;
-        if let Err(e) = flush() {
-            feedback.set_text(&e);
-            gtk::glib::Propagation::Stop
-        } else {
-            gtk::glib::Propagation::Proceed
-        }
-    });
-    gtk::prelude::GtkWindowExt::set_focus(&win, Some(&pick));
+    fill(true);
+    drop(fill);
     win.present();
     win
 }
@@ -978,32 +1121,58 @@ pub(super) fn test_editor(parent: &adw::ApplicationWindow) {
             .downcast()
             .unwrap()
     }
-    fn click(win: &adw::Window, name: &str) {
-        for expander in descendants(win.upcast_ref())
-            .into_iter()
-            .filter_map(|w| w.downcast::<gtk::Expander>().ok())
-        {
-            expander.set_expanded(true);
+    let context = gtk::glib::MainContext::default();
+    let settle = || {
+        for _ in 0..5 {
+            while context.pending() {
+                context.iteration(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        descendants(win.upcast_ref())
+    };
+    let activate = |win: &adw::Window, name: &str| {
+        widget::<adw::ActionRow>(win, name).emit_by_name::<()>("activated", &[]);
+        settle();
+    };
+    let apply = |win: &adw::Window| {
+        widget::<gtk::Button>(win, "animation-apply").emit_clicked();
+        settle();
+    };
+    let tip = |win: &adw::Window, row: &str, tip: &str| {
+        descendants(widget::<gtk::Widget>(win, row).upcast_ref())
             .into_iter()
             .filter_map(|w| w.downcast::<gtk::Button>().ok())
-            .find(|b| b.label().as_deref() == Some(name))
-            .unwrap()
+            .find(|b| b.tooltip_text().as_deref() == Some(tip))
+            .unwrap_or_else(|| panic!("{tip}"))
             .emit_clicked();
-    }
+        settle();
+    };
+    let selected = |win: &adw::Window, i: usize| {
+        widget::<adw::ActionRow>(win, &format!("animation-row-{i}")).has_css_class("selected-rule")
+    };
     let state = super::initial_state();
     let status = label("");
     let win = show(parent, &state, &status);
-    click(&win, "Add Bézier");
+    activate(&win, "animation-add-bezier");
     widget::<gtk::Entry>(&win, "animation-name").set_text("ease");
     widget::<gtk::Entry>(&win, "animation-point-0").set_text("0.35");
-    click(&win, "Update Animation Draft");
+    apply(&win);
     assert!(state.borrow().dirty());
-    click(&win, "Add Branch");
+    assert!(widget::<adw::ActionRow>(&win, "animation-row-0")
+        .title()
+        .contains("ease"));
+    activate(&win, "animation-add-branch");
     widget::<gtk::Entry>(&win, "animation-speed").set_text("5");
     widget::<gtk::DropDown>(&win, "animation-curve").set_selected(3);
-    click(&win, "Update Animation Draft");
+    apply(&win);
+    // The switch changes the draft at once.
+    widget::<adw::SwitchRow>(&win, "animation-enabled").set_active(true);
+    settle();
+    let Operation::Node(n) = &current(&state).declarations[1].operation else {
+        panic!()
+    };
+    assert_eq!(n.enabled, Value::Bool(true));
+    assert_eq!(n.bezier.as_deref(), Some("ease"));
     let export = state.borrow().export_lua().unwrap();
     let report = hyprland_editor_core::lua::parse(
         &export,
@@ -1013,17 +1182,16 @@ pub(super) fn test_editor(parent: &adw::ApplicationWindow) {
     .unwrap();
     assert!(!report.opaque_effects);
     assert!(report.animations.same_declarations(&current(&state)));
+    // An invalid speed keeps the branch selected.
     let generation = state.borrow().generation;
     widget::<gtk::Entry>(&win, "animation-speed").set_text("0");
-    widget::<gtk::DropDown>(&win, "animation-declaration").set_selected(0);
-    assert_eq!(
-        widget::<gtk::DropDown>(&win, "animation-declaration").selected(),
-        1
-    );
+    activate(&win, "animation-row-0");
+    assert!(selected(&win, 1));
     assert_eq!(state.borrow().generation, generation);
     widget::<gtk::Entry>(&win, "animation-speed").set_text("6");
-    click(&win, "Update Animation Draft");
-    click(&win, "Undo");
+    apply(&win);
+    widget::<gtk::Button>(&win, "animation-undo").emit_clicked();
+    settle();
     let Operation::Node(n) = &current(&state).declarations[1].operation else {
         panic!()
     };
@@ -1031,25 +1199,29 @@ pub(super) fn test_editor(parent: &adw::ApplicationWindow) {
         animation::number(n.speed.as_ref().unwrap(), true).unwrap(),
         5.
     );
-    click(&win, "Duplicate");
+    tip(&win, "animation-row-1", "Duplicate");
     assert_eq!(current(&state).declarations.len(), 3);
-    click(&win, "Remove");
+    assert!(selected(&win, 2));
+    tip(&win, "animation-row-2", "Remove");
     assert_eq!(current(&state).declarations.len(), 2);
-    widget::<gtk::DropDown>(&win, "animation-declaration").set_selected(0);
-    click(&win, "↓");
-    assert_eq!(
-        widget::<gtk::DropDown>(&win, "animation-declaration").selected(),
-        0
-    );
+    activate(&win, "animation-row-0");
+    // A curve cannot move below the branch that uses it.
+    tip(&win, "animation-row-0", "Move down");
+    assert!(selected(&win, 0));
     assert!(widget::<gtk::Label>(&win, "animation-feedback")
         .text()
         .contains("not defined"));
-    let context = gtk::glib::MainContext::default();
-    for _ in 0..10 {
-        while context.pending() {
-            context.iteration(false);
-        }
-        std::thread::sleep(std::time::Duration::from_millis(15));
+    // Narrow windows still fit.
+    win.set_default_size(360, 760);
+    settle();
+    let (min, _, _, _) = win
+        .content()
+        .unwrap()
+        .measure(gtk::Orientation::Horizontal, -1);
+    assert!(min <= 340, "the animation editor requires {min}px");
+    win.set_default_size(700, 760);
+    for _ in 0..3 {
+        settle();
     }
     super::test_support::capture(&win, ".animations.png");
     let area: gtk::DrawingArea = widget(&win, "animation-diagram");
@@ -1062,7 +1234,10 @@ pub(super) fn test_editor(parent: &adw::ApplicationWindow) {
     assert!(width > 0. && height > 0.);
     drag.emit_by_name::<()>("drag-begin", &[&(1.35 / 3. * width), &(1.9 / 3. * height)]);
     drag.emit_by_name::<()>("drag-update", &[&(0.1 * width), &0.]);
-    click(&win, "Update Animation Draft");
+    drop(drag);
+    drop(controllers);
+    drop(area);
+    apply(&win);
     let Operation::Curve(c) = &current(&state).declarations[0].operation else {
         panic!()
     };
@@ -1070,23 +1245,26 @@ pub(super) fn test_editor(parent: &adw::ApplicationWindow) {
         panic!()
     };
     assert!((animation::number(&points[0][0], true).unwrap() - 0.65).abs() < 0.00001);
-    click(&win, "Add Spring");
+    activate(&win, "animation-add-spring");
     widget::<gtk::Entry>(&win, "animation-mass").set_text("0.5");
-    click(&win, "Update Animation Draft");
+    apply(&win);
     assert!(widget::<gtk::Label>(&win, "animation-feedback")
         .text()
         .contains("greater than 0.5"));
     widget::<gtk::Entry>(&win, "animation-mass").set_text("1");
-    click(&win, "Update Animation Draft");
+    apply(&win);
     let text = state.borrow().export_lua().unwrap();
     assert!(text.contains("dampening"));
+    let weak = widget::<gtk::Widget>(&win, "animation-details").downgrade();
     let weak_state = Rc::downgrade(&state);
     win.close();
     drop(win);
     drop(state);
-    while context.pending() {
-        context.iteration(false);
-    }
+    settle();
+    assert!(
+        weak.upgrade().is_none(),
+        "Animation controls leaked after closing"
+    );
     assert!(
         weak_state.upgrade().is_none(),
         "closed animation editor retained its draft state"
