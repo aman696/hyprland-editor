@@ -2743,32 +2743,64 @@ pub(super) fn test_legacy_session_editing(parent: &adw::ApplicationWindow) {
     wait(|| state.borrow().generation != epoch);
     window.destroy();
     let monitors = super::monitors::show(parent, &state, &status);
-    let rule: gtk::DropDown = named(monitors.upcast_ref(), "monitor-rule");
-    rule.set_selected(2);
-    let operation: gtk::DropDown = named(monitors.upcast_ref(), "monitor-legacy-operation");
-    assert_eq!(operation.selected(), 2);
-    let fields: gtk::DropDown = named(monitors.upcast_ref(), "monitor-field");
-    assert_eq!(fields.model().unwrap().n_items(), 1);
-    let transform: gtk::DropDown = named(monitors.upcast_ref(), "monitor-transform");
-    transform.set_selected(3);
-    button(monitors.upcast_ref(), "Update Monitor Draft").emit_clicked();
+    let monitor_root: gtk::Widget = monitors.clone().upcast();
+    let settle = || {
+        for _ in 0..5 {
+            let context = gtk::glib::MainContext::default();
+            while context.pending() {
+                context.iteration(false);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let open_monitor = |root: &gtk::Widget, i: usize| {
+        named::<adw::ActionRow>(root, &format!("monitor-row-{i}"))
+            .emit_by_name::<()>("activated", &[]);
+        settle();
+    };
+    let field_rows = |root: &gtk::Widget| {
+        widgets(root)
+            .into_iter()
+            .filter(|w| w.is::<adw::ExpanderRow>() && w.widget_name().starts_with("monitor-field-"))
+            .count()
+    };
+    let monitor_field = |root: &gtk::Widget, key: &str| -> gtk::Widget {
+        let row: adw::ExpanderRow = named(root, &format!("monitor-field-{key}"));
+        row.set_expanded(true);
+        row.upcast()
+    };
+    open_monitor(&monitor_root, 2);
+    assert_eq!(
+        named::<gtk::DropDown>(&monitor_root, "monitor-legacy-operation").selected(),
+        2
+    );
+    assert_eq!(field_rows(&monitor_root), 1);
+    named::<gtk::DropDown>(
+        &monitor_field(&monitor_root, "transform"),
+        "monitor-transform",
+    )
+    .set_selected(3);
+    named::<gtk::Button>(&monitor_root, "monitor-field-apply-transform").emit_clicked();
+    settle();
     assert_eq!(
         state.borrow().monitors[BASELINE][2].fields["transform"],
         Value::Int(3)
     );
     // Operation conversion is explicit and undo restores every field.
-    rule.set_selected(0);
+    open_monitor(&monitor_root, 0);
     let original_rule = state.borrow().monitors[BASELINE][0].clone();
-    operation.set_selected(3);
-    button(monitors.upcast_ref(), "Change Monitor Operation").emit_clicked();
+    named::<gtk::DropDown>(&monitor_root, "monitor-legacy-operation").set_selected(3);
+    button(&monitor_root, "Change Monitor Operation").emit_clicked();
+    settle();
     assert_eq!(
         state.borrow().monitors[BASELINE][0].legacy_operation,
         Some(hyprland_editor_core::monitor::LegacyOperation::Reserved)
     );
-    assert_eq!(fields.model().unwrap().n_items(), 2);
-    button(monitors.upcast_ref(), "Undo").emit_clicked();
+    assert_eq!(field_rows(&monitor_root), 2);
+    named::<gtk::Button>(&monitor_root, "monitor-undo").emit_clicked();
+    settle();
     assert_eq!(state.borrow().monitors[BASELINE][0], original_rule);
-    rule.set_selected(2);
+    open_monitor(&monitor_root, 2);
     if let Some(path) = std::env::var_os("HYPRLAND_EDITOR_TEST_CAPTURE") {
         monitors.set_default_size(360, 800);
         monitors.present();
@@ -2807,24 +2839,22 @@ pub(super) fn test_legacy_session_editing(parent: &adw::ApplicationWindow) {
             .insert("general:border_size".into(), Value::Int(5));
     }
     let block_editor = super::monitors::show(parent, &state, &status);
-    let rule: gtk::DropDown = named(block_editor.upcast_ref(), "monitor-rule");
-    rule.set_selected(4);
-    let operation: gtk::DropDown = named(block_editor.upcast_ref(), "monitor-legacy-operation");
-    assert_eq!(operation.selected(), 4);
-    let fields: gtk::DropDown = named(block_editor.upcast_ref(), "monitor-field");
-    assert_eq!(fields.model().unwrap().n_items(), 22);
-    let index = hyprland_editor_core::monitor::catalogue(BASELINE)
-        .iter()
-        .position(|field| field.lua_key == "max_luminance")
-        .unwrap();
-    fields.set_selected(index as u32);
-    let value = widgets(block_editor.upcast_ref())
+    let block_root: gtk::Widget = block_editor.clone().upcast();
+    open_monitor(&block_root, 4);
+    assert_eq!(
+        named::<gtk::DropDown>(&block_root, "monitor-legacy-operation").selected(),
+        4
+    );
+    assert_eq!(field_rows(&block_root), 22);
+    let value = widgets(&monitor_field(&block_root, "max_luminance"))
         .into_iter()
         .find_map(|widget| widget.downcast::<gtk::SpinButton>().ok())
         .unwrap();
     assert_eq!(value.value(), 1000.0);
     value.set_value(1300.0);
-    button(block_editor.upcast_ref(), "Update Monitor Draft").emit_clicked();
+    drop(value);
+    named::<gtk::Button>(&block_root, "monitor-field-apply-max_luminance").emit_clicked();
+    settle();
     assert_eq!(
         state.borrow().monitors[BASELINE][4].fields["max_luminance"],
         Value::Int(1300)

@@ -524,92 +524,476 @@ fn current(state: &Shared) -> Vec<Rule> {
         .cloned()
         .unwrap_or_default()
 }
-fn commit(state: &Shared, rules: Vec<Rule>, status: &gtk::Label, feedback: &gtk::Label) -> bool {
-    let result = state.borrow_mut().replace_monitors(rules);
-    match result {
-        Ok(()) => {
-            super::summary(state, status);
-            feedback.set_text("Monitor draft updated. Save Draft keeps it; original files and desktop are unchanged.");
-            true
-        }
-        Err(error) => {
-            feedback.set_text(&error);
-            false
+type Flush = Rc<dyn Fn() -> Result<(), String>>;
+type ValueGetter = Box<dyn Fn() -> Result<Value, String>>;
+/// A draggable box on the map: rule id, x, y, width, height and map scale.
+type Placed = (String, f64, f64, f64, f64, f64);
+/// Commit the page; the first key is applied even while switched off, the second is removed.
+type EditFn = dyn Fn(Option<&str>, Option<&str>) -> Result<(), String>;
+type ActFn = dyn Fn(Option<&str>, Option<&str>);
+/// One setting row's form, built when the row is first opened or switched on.
+struct FieldForm {
+    key: String,
+    /// Weak: the row's own handlers hold the forms.
+    row: gtk::glib::WeakRef<adw::ExpanderRow>,
+    get: RefCell<Option<ValueGetter>>,
+}
+impl FieldForm {
+    fn on(&self) -> bool {
+        self.row.upgrade().is_some_and(|r| r.enables_expansion())
+    }
+}
+/// A small flat icon button.
+fn icon(name: &str, tip: &str, enabled: bool) -> gtk::Button {
+    let b = gtk::Button::builder()
+        .icon_name(name)
+        .tooltip_text(tip)
+        .valign(gtk::Align::Center)
+        .sensitive(enabled)
+        .build();
+    b.add_css_class("flat");
+    b
+}
+/// A box with the usual padding inside an expander row.
+fn inset() -> gtk::Box {
+    let b = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    b.set_margin_top(10);
+    b.set_margin_bottom(12);
+    b.set_margin_start(12);
+    b.set_margin_end(12);
+    b
+}
+fn action_button(text: &str, name: &str) -> gtk::Button {
+    let b = gtk::Button::with_label(text);
+    b.set_widget_name(name);
+    b.set_halign(gtk::Align::End);
+    b.add_css_class("suggested-action");
+    b
+}
+fn short(text: String) -> String {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(40).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+fn title(rule: &Rule) -> String {
+    match &rule.output {
+        Output::Fallback => "Any Other Monitor".into(),
+        output => {
+            let name = hyprland_editor_core::source::display_path_bytes(output.text().as_bytes());
+            if name.is_empty() {
+                "Unnamed Monitor".into()
+            } else {
+                name
+            }
         }
     }
 }
-fn edit_field(
-    panel: &gtk::Box,
-    window: &adw::Window,
-    state: &Shared,
-    selected: usize,
-    setting: &Setting,
-    labels: (&gtk::Label, &gtk::Label),
-    canvas: &gtk::DrawingArea,
-) {
-    let (status, feedback) = labels;
-    while let Some(child) = panel.first_child() {
-        panel.remove(&child);
+fn summary(rule: &Rule) -> String {
+    let mut parts = Vec::new();
+    if let Some(op) = rule.legacy_operation {
+        parts.push(op.label().to_owned());
     }
-    let rules = current(state);
-    let Some(rule) = rules.get(selected) else {
-        panel.append(&label("Add a monitor rule to begin."));
-        return;
-    };
-    let name = label(&presentation::setting_name(&setting.id));
-    name.add_css_class("title-2");
-    panel.append(&name);
-    let enabled = gtk::CheckButton::with_label("Set This Field");
-    enabled.set_widget_name("monitor-field-enabled");
-    enabled.set_active(rule.fields.contains_key(&setting.lua_key));
-    panel.append(&enabled);
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    body.set_sensitive(enabled.is_active());
-    let getter = builder(
-        setting,
-        rule.fields.get(&setting.lua_key).cloned(),
-        &body,
-        window,
-        &rules.iter().map(|r| r.output.clone()).collect::<Vec<_>>(),
-    );
-    panel.append(&body);
-    enabled.connect_toggled(move |w| body.set_sensitive(w.is_active()));
-    let apply = gtk::Button::with_label("Update Monitor Draft");
-    apply.add_css_class("suggested-action");
-    panel.append(&apply);
+    for key in ["mode", "position", "scale"] {
+        if let Some(v) = rule.fields.get(key) {
+            parts.push(short(presentation::value_text(v)));
+        }
+    }
+    if matches!(rule.fields.get("disabled"), Some(Value::Bool(true))) {
+        parts.push("Disabled".into());
+    }
+    if parts.is_empty() {
+        parts.push(match rule.fields.len() {
+            0 => "Changes nothing yet".into(),
+            1 => "1 setting".into(),
+            n => format!("{n} settings"),
+        });
+    }
+    parts.join(" · ")
+}
+/// Everything a monitor page needs from the window.
+struct Page<'a> {
+    window: &'a adw::Window,
+    state: &'a Shared,
+    status: &'a gtk::Label,
+    feedback: &'a gtk::Label,
+    provider: super::detected_outputs::Provider,
+    /// Setting rows open before a rebuild, opened again after it.
+    open: Rc<RefCell<std::collections::BTreeSet<String>>>,
+    rebuild: Rc<dyn Fn()>,
+    list_changed: Rc<dyn Fn()>,
+}
+/// The page for one monitor rule: which output it matches, its operation
+/// (imported .conf rules) and one switchable row per setting.
+fn details(host: &gtk::Box, rule: &Rule, page: Page<'_>) -> Flush {
+    let version = page.state.borrow().draft.version.clone();
     let id = rule.id.clone();
-    let key = setting.lua_key.clone();
-    let state = state.clone();
-    let status = status.clone();
-    let feedback = feedback.clone();
-    let canvas = canvas.downgrade();
-    apply.connect_clicked(move |_| {
-        let mut rules = current(&state);
-        let Some(rule) = rules.iter_mut().find(|r| r.id == id) else {
-            return;
-        };
-        if enabled.is_active() {
-            match getter() {
-                Ok(value) => {
-                    rule.fields.insert(key.clone(), value);
-                }
-                Err(error) => {
-                    feedback.set_text(&error);
-                    return;
-                }
+    let rules = current(page.state);
+    let group = adw::PreferencesGroup::builder()
+        .title(gtk::glib::markup_escape_text(&title(rule)))
+        .build();
+    group.set_widget_name("monitor-details");
+    host.append(&group);
+    let target_row = adw::ExpanderRow::builder()
+        .title("Which Monitor")
+        .subtitle(match &rule.output {
+            Output::Fallback => "Monitors no other rule names".to_owned(),
+            Output::Connector(_) => "By connector name".to_owned(),
+            Output::Description(_) => "By description".to_owned(),
+        })
+        .build();
+    target_row.set_widget_name("monitor-target-section");
+    let target = inset();
+    let target_type = choices(
+        &target,
+        &[
+            "Fallback (unspecified outputs)",
+            "Connector Name",
+            "Description",
+        ],
+        match &rule.output {
+            Output::Fallback => 0,
+            Output::Connector(_) => 1,
+            Output::Description(_) => 2,
+        },
+    );
+    target_type.set_widget_name("monitor-target-kind");
+    let target_name = gtk::Entry::new();
+    target_name.set_widget_name("monitor-target");
+    if rule.output != Output::Fallback {
+        target_name.set_text(&rule.output.text());
+    }
+    target_name.set_sensitive(target_type.selected() != 0);
+    target.append(&target_name);
+    {
+        let entry = target_name.downgrade();
+        target_type.connect_selected_notify(move |picker| {
+            if let Some(entry) = entry.upgrade() {
+                entry.set_sensitive(picker.selected() != 0);
             }
-        } else {
-            rule.fields.remove(&key);
-        }
-        if commit(&state, rules, &status, &feedback) {
-            if let Some(canvas) = canvas.upgrade() {
-                canvas.queue_draw();
-            }
-        }
+        });
+    }
+    let target_save = action_button("Update Output Match", "monitor-target-apply");
+    target.append(&target_save);
+    target_row.add_row(&target);
+    group.add(&target_row);
+    let operation = rule.legacy_operation.map(|op| {
+        let row = adw::ExpanderRow::builder()
+            .title("Operation")
+            .subtitle(op.label())
+            .build();
+        row.set_widget_name("monitor-operation-section");
+        let body = inset();
+        let pick = choices(
+            &body,
+            &LegacyOperation::ALL.map(LegacyOperation::label),
+            LegacyOperation::ALL
+                .iter()
+                .position(|v| *v == op)
+                .unwrap_or(0) as u32,
+        );
+        pick.set_widget_name("monitor-legacy-operation");
+        let help = label("Changing the operation keeps compatible settings; Undo restores the rest. Transform and reserved-space lines change an existing rule; a monitor line replaces its configuration. Monitor blocks come after classic lines, and repeated blocks combine.");
+        help.add_css_class("dim-label");
+        body.append(&help);
+        let save = action_button("Change Monitor Operation", "monitor-legacy-operation-save");
+        body.append(&save);
+        row.add_row(&body);
+        group.add(&row);
+        (pick, save)
     });
-    let details = gtk::Expander::builder().label("Field Details").build();
-    details.set_child(Some(&label(&format!("Field: {}\nAudited default: {}\nVersion: {}\nSource: {}\nUnset fields inherit compositor rule state. This is a draft declaration, not a hardware observation.",setting.lua_key,setting.default_expression,setting.version,setting.source))));
-    panel.append(&details);
+
+    // Settings the operation accepts, one switchable row each.
+    let fields_group = adw::PreferencesGroup::builder()
+        .title("Settings")
+        .description("Switch a setting on to write it for this monitor. Unset settings keep what Hyprland already uses.")
+        .build();
+    fields_group.set_widget_name("monitor-fields");
+    host.append(&fields_group);
+    let catalogue = monitor::catalogue(&version);
+    let forms: Rc<RefCell<Vec<Rc<FieldForm>>>> = Rc::default();
+    for setting in catalogue.iter().filter(|s| {
+        rule.legacy_operation
+            .is_none_or(|op| op.accepts(&s.lua_key))
+    }) {
+        let key = setting.lua_key.clone();
+        let set = rule.fields.get(&key);
+        let row = adw::ExpanderRow::builder()
+            .title(presentation::setting_name(&setting.id))
+            .subtitle(gtk::glib::markup_escape_text(&match set {
+                Some(v) => short(presentation::value_text(v)),
+                None => "Not set".to_owned(),
+            }))
+            .show_enable_switch(true)
+            .enable_expansion(set.is_some())
+            .build();
+        row.set_widget_name(&format!("monitor-field-{key}"));
+        fields_group.add(&row);
+        forms.borrow_mut().push(Rc::new(FieldForm {
+            key,
+            row: row.downgrade(),
+            get: RefCell::new(None),
+        }));
+    }
+
+    // Read the match form and every built, switched-on setting into the draft.
+    let edit: Rc<EditFn> = {
+        let (state, status, forms, id, version) = (
+            page.state.clone(),
+            page.status.clone(),
+            forms.clone(),
+            id.clone(),
+            version.clone(),
+        );
+        let (kind, name) = (target_type.downgrade(), target_name.downgrade());
+        Rc::new(move |own, remove| {
+            if state.borrow().draft.version != version {
+                return Err("The selected version changed. Reopen the monitor editor.".into());
+            }
+            let mut rules = current(&state);
+            let rule = rules
+                .iter_mut()
+                .find(|r| r.id == id)
+                .ok_or("Monitor rule was removed")?;
+            if let (Some(kind), Some(name)) = (kind.upgrade(), name.upgrade()) {
+                rule.output = match kind.selected() {
+                    1 => Output::Connector(name.text().into()),
+                    2 => Output::Description(name.text().into()),
+                    _ => Output::Fallback,
+                };
+            }
+            for form in forms.borrow().iter() {
+                if own != Some(form.key.as_str()) && !form.on() {
+                    continue;
+                }
+                if let Some(value) = form.get.borrow().as_ref().map(|g| g()) {
+                    rule.fields.insert(form.key.clone(), value?);
+                }
+            }
+            if let Some(key) = remove {
+                rule.fields.remove(key);
+            }
+            state.borrow_mut().replace_monitors(rules)?;
+            super::summary(&state, &status);
+            Ok(())
+        })
+    };
+    let act: Rc<ActFn> = {
+        let (edit, feedback, rebuild, open, forms) = (
+            edit.clone(),
+            page.feedback.clone(),
+            page.rebuild.clone(),
+            page.open.clone(),
+            forms.clone(),
+        );
+        Rc::new(move |own, remove| match edit(own, remove) {
+            Ok(()) => {
+                feedback.set_text("");
+                *open.borrow_mut() = forms
+                    .borrow()
+                    .iter()
+                    .filter(|f| f.row.upgrade().is_some_and(|r| r.is_expanded()))
+                    .map(|f| f.key.clone())
+                    .collect();
+                rebuild();
+            }
+            Err(e) => feedback.set_text(&e),
+        })
+    };
+    // The match changes without rebuilding the page, so a detected output
+    // and its modes stay listed for "Use Mode".
+    {
+        let (edit, feedback, list_changed) = (
+            edit.clone(),
+            page.feedback.clone(),
+            page.list_changed.clone(),
+        );
+        target_save.connect_clicked(move |_| match edit(None, None) {
+            Ok(()) => {
+                feedback.set_text("");
+                list_changed();
+            }
+            Err(e) => feedback.set_text(&e),
+        });
+    }
+    if let Some((pick, save)) = &operation {
+        let (edit, state, status, feedback, rebuild, id) = (
+            edit.clone(),
+            page.state.clone(),
+            page.status.clone(),
+            page.feedback.clone(),
+            page.rebuild.clone(),
+            id.clone(),
+        );
+        let pick = pick.downgrade();
+        save.connect_clicked(move |_| {
+            let Some(op) = pick
+                .upgrade()
+                .and_then(|p| LegacyOperation::ALL.get(p.selected() as usize).copied())
+            else {
+                return;
+            };
+            let result = edit(None, None).and_then(|()| {
+                let mut rules = current(&state);
+                let rule = rules
+                    .iter_mut()
+                    .find(|r| r.id == id)
+                    .ok_or("Monitor rule was removed")?;
+                rule.legacy_operation = Some(op);
+                rule.fields.retain(|key, _| op.accepts(key));
+                match op {
+                    LegacyOperation::Disable => {
+                        rule.fields.insert("disabled".into(), Value::Bool(true));
+                    }
+                    LegacyOperation::Transform => {
+                        rule.fields
+                            .entry("transform".into())
+                            .or_insert(Value::Int(0));
+                    }
+                    LegacyOperation::Reserved => {
+                        if !rule.fields.contains_key("reserved_area") {
+                            rule.fields
+                                .entry("reserved".into())
+                                .or_insert(Value::CssGap([0; 4]));
+                        }
+                    }
+                    LegacyOperation::Replace | LegacyOperation::Block => {}
+                }
+                state.borrow_mut().replace_monitors(rules)?;
+                super::summary(&state, &status);
+                Ok(())
+            });
+            match result {
+                Ok(()) => {
+                    feedback.set_text("Monitor operation updated. Incompatible settings were removed; Undo restores them.");
+                    rebuild();
+                }
+                Err(e) => feedback.set_text(&e),
+            }
+        });
+    }
+    let build: Rc<dyn Fn(&FieldForm)> = {
+        let (window, state, act, id) = (
+            page.window.downgrade(),
+            page.state.clone(),
+            act.clone(),
+            id.clone(),
+        );
+        let outputs: Vec<Output> = rules.iter().map(|r| r.output.clone()).collect();
+        Rc::new(move |form: &FieldForm| {
+            if form.get.borrow().is_some() {
+                return;
+            }
+            let (Some(window), Some(row), Some(setting)) = (
+                window.upgrade(),
+                form.row.upgrade(),
+                catalogue.iter().find(|s| s.lua_key == form.key),
+            ) else {
+                return;
+            };
+            let value = current(&state)
+                .into_iter()
+                .find(|r| r.id == id)
+                .and_then(|r| r.fields.get(&form.key).cloned());
+            let body = inset();
+            let get = builder(setting, value, &body, &window, &outputs);
+            let help = label(&format!(
+                "{} · default {}",
+                setting.lua_key, setting.default_expression
+            ));
+            help.add_css_class("dim-label");
+            body.append(&help);
+            let apply = action_button("Apply", &format!("monitor-field-apply-{}", form.key));
+            {
+                let (act, key) = (act.clone(), form.key.clone());
+                apply.connect_clicked(move |_| act(Some(&key), None));
+            }
+            body.append(&apply);
+            row.add_row(&body);
+            *form.get.borrow_mut() = Some(get);
+        })
+    };
+    for form in forms.borrow().iter() {
+        let Some(row) = form.row.upgrade() else {
+            continue;
+        };
+        if page.open.borrow().contains(&form.key) && row.enables_expansion() {
+            build(form);
+            row.set_expanded(true);
+        }
+        {
+            let (build, weak) = (build.clone(), Rc::downgrade(form));
+            row.connect_expanded_notify(move |row| {
+                if row.is_expanded() {
+                    if let Some(form) = weak.upgrade() {
+                        build(&form);
+                    }
+                }
+            });
+        }
+        {
+            let (build, act, weak) = (build.clone(), act.clone(), Rc::downgrade(form));
+            row.connect_enable_expansion_notify(move |row| {
+                let Some(form) = weak.upgrade() else { return };
+                if row.enables_expansion() {
+                    build(&form);
+                    row.set_expanded(true);
+                    act(Some(&form.key), None);
+                } else {
+                    act(None, Some(&form.key));
+                }
+            });
+        }
+    }
+    // A reported mode goes into this rule once its match names that output.
+    {
+        let (state, status, id, version, rebuild) = (
+            page.state.clone(),
+            page.status.clone(),
+            id.clone(),
+            version.clone(),
+            page.rebuild.clone(),
+        );
+        super::detected_outputs::append(
+            &target,
+            page.window,
+            page.state,
+            (&target_type, &target_name),
+            page.provider.clone(),
+            move |connector, mode| {
+                if state.borrow().draft.version != version {
+                    return Err("The selected version changed. Reopen the monitor editor before editing this draft.".into());
+                }
+                let mut rules = current(&state);
+                let rule = rules
+                    .iter_mut()
+                    .find(|r| r.id == id)
+                    .ok_or("Add a monitor rule, then choose its output match first.")?;
+                if rule.output != Output::Connector(connector.into()) {
+                    return Err(format!(
+                        "Update this rule's output match to {connector} before using its reported mode."
+                    ));
+                }
+                rule.fields
+                    .insert("mode".into(), Value::String(mode.into()));
+                state.borrow_mut().replace_monitors(rules)?;
+                super::summary(&state, &status);
+                rebuild();
+                Ok(())
+            },
+        );
+    }
+    // Keep the detected-outputs section under the match fields, above Update.
+    target.reorder_child_after(&target_save, target.last_child().as_ref());
+    let list_changed = page.list_changed.clone();
+    Rc::new(move || {
+        edit(None, None)?;
+        list_changed();
+        Ok(())
+    })
 }
 pub(super) fn connect(
     button: &gtk::Button,
@@ -644,561 +1028,570 @@ fn show_with_outputs(
     status: &gtk::Label,
     provider: super::detected_outputs::Provider,
 ) -> adw::Window {
-    let (dialog, root, content) = super::controls::editor_window(window, "Monitor Drafts", 820);
-    content.append(&label("Select a monitor rule and edit its fields. Changes stay in your draft until you export them."));
+    let (dialog, root, content) = super::controls::editor_window(window, "Monitors", 820);
+    let intro = label("Where each monitor sits, its resolution and scale. Drag a monitor on the map to move it; pick one below to edit it. Your displays are not changed.");
+    intro.add_css_class("dim-label");
+    content.append(&intro);
     let canvas = gtk::DrawingArea::builder()
         .content_height(180)
         .hexpand(true)
         .build();
     canvas.set_widget_name("monitor-map");
     content.append(&canvas);
-    let rule_model = gtk::StringList::new(&[]);
-    let selected = gtk::DropDown::builder().model(&rule_model).build();
-    compact(&selected);
-    selected.set_widget_name("monitor-rule");
-    content.append(&selected);
-    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let add = gtk::Button::with_label("Add");
-    let duplicate = gtk::Button::with_label("Duplicate");
-    let remove = gtk::Button::with_label("Remove");
-    let up = gtk::Button::with_label("↑");
-    let down = gtk::Button::with_label("↓");
-    for button in [&add, &duplicate, &remove] {
-        actions.append(button);
-    }
-    content.append(&actions);
-    let target = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    target.append(&label("Output Match"));
-    let target_type = choices(
-        &target,
-        &[
-            "Fallback (unspecified outputs)",
-            "Connector Name",
-            "Description",
-        ],
-        0,
-    );
-    target_type.set_widget_name("monitor-target-kind");
-    let target_name = gtk::Entry::new();
-    target_name.set_widget_name("monitor-target");
-    target.append(&target_name);
-    let target_save = gtk::Button::with_label("Update Output Match");
-    target.append(&target_save);
-    let target_details = gtk::Expander::builder().label("Output Match").build();
-    target_details.set_widget_name("monitor-target-section");
-    target_details.set_child(Some(&target));
-    content.append(&target_details);
+    let list = adw::PreferencesGroup::builder().title("Monitors").build();
+    list.set_widget_name("monitor-list");
+    let undo = icon("edit-undo-symbolic", "Undo the last change", true);
+    undo.set_widget_name("monitor-undo");
+    list.set_header_suffix(Some(&undo));
+    content.append(&list);
+    let host = gtk::Box::new(gtk::Orientation::Vertical, 18);
+    content.append(&host);
+    let feedback = label("");
+    feedback.set_widget_name("monitor-feedback");
+    content.append(&feedback);
     let legacy = state
         .borrow()
         .legacy_sources
         .contains_key(&state.borrow().draft.version);
-    let operation_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    let operation = choices(
-        &operation_box,
-        &LegacyOperation::ALL.map(LegacyOperation::label),
-        0,
-    );
-    operation.set_widget_name("monitor-legacy-operation");
-    let operation_save = gtk::Button::with_label("Change Monitor Operation");
-    operation_save.set_widget_name("monitor-legacy-operation-save");
-    operation_box.append(&operation_save);
-    let operation_details=gtk::Expander::builder().label("About Monitor Operations").child(&label("Changing operation keeps compatible fields. Undo restores the previous draft. Transform and reserved-space updates affect an existing matching rule; defining a monitor rule replaces its configuration. Monitor blocks are processed after classic rules, and repeated output blocks can combine fields. This list shows source declarations.")).build();
-    operation_box.append(&operation_details);
-    operation_box.set_visible(legacy);
-    content.append(&operation_box);
-    let fields = monitor::catalogue(&state.borrow().draft.version);
-    let names: Vec<_> = fields
-        .iter()
-        .map(|s| presentation::setting_name(&s.id))
-        .collect();
-    let refs: Vec<_> = names.iter().map(String::as_str).collect();
-    let property_model = gtk::StringList::new(&refs);
-    let property = gtk::DropDown::builder().model(&property_model).build();
-    compact(&property);
-    property.set_widget_name("monitor-field");
-    content.append(&property);
-    let panel = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    content.append(&panel);
-    let feedback = label("");
-    feedback.set_widget_name("monitor-feedback");
-    content.append(&feedback);
+    let actions = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .min_children_per_line(1)
+        .max_children_per_line(2)
+        .column_spacing(6)
+        .row_spacing(6)
+        .build();
     let review = gtk::Button::with_label(if legacy {
         "Review Monitor Config"
     } else {
         "Review Monitor Lua"
     });
-    content.append(&review);
+    let save = gtk::Button::with_label("Save Draft");
+    save.set_visible(window.as_ref().is::<adw::ApplicationWindow>());
+    actions.insert(&review, -1);
+    actions.insert(&save, -1);
+    content.append(&actions);
     root.append(
         &gtk::ScrolledWindow::builder()
-            .child(&content)
+            .child(
+                &adw::Clamp::builder()
+                    .maximum_size(860)
+                    .child(&content)
+                    .build(),
+            )
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
             .build(),
     );
     dialog.set_content(Some(&root));
-    let busy = Rc::new(Cell::new(false));
-    let refresh: Rc<dyn Fn()> = Rc::new({
-        let state = state.clone();
-        let status = status.clone();
-        let panel = panel.clone();
-        let selected = selected.clone();
-        let property = property.clone();
-        let fields = fields.clone();
-        let property_model = property_model.clone();
-        let operation = operation.clone();
-        let model = rule_model.clone();
-        let target_type = target_type.clone();
-        let target_name = target_name.clone();
-        let feedback = feedback.clone();
-        let canvas = canvas.clone();
-        let win = dialog.downgrade();
-        let busy = busy.clone();
+
+    let selected = Rc::new(Cell::new(0usize));
+    let open: Rc<RefCell<std::collections::BTreeSet<String>>> = Rc::default();
+    let commit = Rc::new(RefCell::new(None::<Flush>));
+    let flush: Flush = Rc::new({
+        let commit = commit.clone();
         move || {
-            if busy.replace(true) {
-                return;
+            let commit = commit.borrow().clone();
+            match commit {
+                Some(commit) => commit(),
+                None => Ok(()),
+            }
+        }
+    });
+    let rows: Rc<RefCell<Vec<gtk::Widget>>> = Rc::default();
+    type Fill = Rc<RefCell<Option<Rc<dyn Fn(bool)>>>>;
+    let fill_cell: Fill = Rc::default();
+    let fill: Rc<dyn Fn(bool)> = {
+        let (state, status, feedback, list, host, selected, commit, rows, fill_cell, flush) = (
+            state.clone(),
+            status.clone(),
+            feedback.clone(),
+            list.clone(),
+            host.clone(),
+            selected.clone(),
+            commit.clone(),
+            rows.clone(),
+            fill_cell.clone(),
+            flush.clone(),
+        );
+        let (win, open, provider, canvas) = (
+            dialog.downgrade(),
+            open.clone(),
+            provider.clone(),
+            canvas.downgrade(),
+        );
+        Rc::new(move |all| {
+            let again: Rc<dyn Fn(bool)> = {
+                let cell = fill_cell.clone();
+                Rc::new(move |all| {
+                    if let Some(f) = cell.borrow().clone() {
+                        f(all)
+                    }
+                })
+            };
+            for row in rows.borrow_mut().drain(..) {
+                list.remove(&row);
             }
             let rules = current(&state);
-            let index = super::controls::shown_index(selected.selected(), rules.len());
-            let names: Vec<String> = rules
-                .iter()
-                .enumerate()
-                .map(|(n, r)| {
-                    format!(
-                        "{}. {}",
-                        n + 1,
-                        if r.output == Output::Fallback {
-                            "Fallback".into()
-                        } else {
-                            hyprland_editor_core::source::display_path_bytes(
-                                r.output.text().as_bytes(),
-                            )
-                        }
-                    )
-                })
-                .collect();
-            let changed = model.n_items() as usize != names.len()
-                || names
-                    .iter()
-                    .enumerate()
-                    .any(|(n, s)| model.string(n as u32).as_deref() != Some(s.as_str()));
-            if changed {
-                model.splice(
-                    0,
-                    model.n_items(),
-                    &names.iter().map(String::as_str).collect::<Vec<_>>(),
-                );
+            if selected.get() >= rules.len() {
+                selected.set(rules.len().saturating_sub(1));
             }
-            selected.set_selected(if rules.is_empty() {
-                gtk::INVALID_LIST_POSITION
-            } else {
-                index as u32
-            });
-            if let Some(rule) = rules.get(index) {
-                match &rule.output {
-                    Output::Fallback => {
-                        target_type.set_selected(0);
-                        target_name.set_text("");
-                    }
-                    Output::Connector(name) => {
-                        target_type.set_selected(1);
-                        target_name.set_text(name);
-                    }
-                    Output::Description(name) => {
-                        target_type.set_selected(2);
-                        target_name.set_text(name);
-                    }
-                }
+            let len = rules.len();
+            if let Some(canvas) = canvas.upgrade() {
+                let op = rules.get(selected.get()).and_then(|r| r.legacy_operation);
+                canvas.set_visible(op.is_none_or(|op| {
+                    op == LegacyOperation::Replace
+                        || (op == LegacyOperation::Block
+                            && rules
+                                .get(selected.get())
+                                .is_some_and(|rule| rule.logical_size().is_some()))
+                }));
+                canvas.queue_draw();
             }
-            target_name.set_sensitive(target_type.selected() != 0);
-            let chosen_operation = rules.get(index).and_then(|r| r.legacy_operation);
-            operation.set_selected(
-                chosen_operation
-                    .and_then(|op| LegacyOperation::ALL.iter().position(|v| *v == op))
-                    .unwrap_or(0) as u32,
-            );
-            let eligible: Vec<_> = fields
-                .iter()
-                .filter(|field| chosen_operation.is_none_or(|op| op.accepts(&field.lua_key)))
-                .collect();
-            canvas.set_visible(chosen_operation.is_none_or(|op| {
-                op == LegacyOperation::Replace
-                    || (op == LegacyOperation::Block
-                        && rules
-                            .get(index)
-                            .is_some_and(|rule| rule.logical_size().is_some()))
-            }));
-            property.set_visible(eligible.len() > 1);
-            let field_names: Vec<_> = eligible
-                .iter()
-                .map(|field| presentation::setting_name(&field.id))
-                .collect();
-            let changed = property_model.n_items() as usize != field_names.len()
-                || field_names.iter().enumerate().any(|(n, name)| {
-                    property_model.string(n as u32).as_deref() != Some(name.as_str())
-                });
-            if changed {
-                let old = property_model.string(property.selected());
-                property_model.splice(
-                    0,
-                    property_model.n_items(),
-                    &field_names.iter().map(String::as_str).collect::<Vec<_>>(),
+            let change = {
+                let (state, status, feedback, selected, again, flush, open) = (
+                    state.clone(),
+                    status.clone(),
+                    feedback.clone(),
+                    selected.clone(),
+                    again.clone(),
+                    flush.clone(),
+                    open.clone(),
                 );
-                property.set_selected(
-                    old.and_then(|old| field_names.iter().position(|name| name == old.as_str()))
-                        .unwrap_or(0) as u32,
-                );
-            }
-            if let (Some(win), Some(setting)) =
-                (win.upgrade(), eligible.get(property.selected() as usize))
-            {
-                edit_field(
-                    &panel,
-                    &win,
-                    &state,
-                    index,
-                    setting,
-                    (&status, &feedback),
-                    &canvas,
-                );
-            }
-            canvas.queue_draw();
-            busy.set(false);
-        }
-    });
-    let callback = Rc::downgrade(&refresh);
-    selected.connect_selected_notify(move |_| {
-        if let Some(refresh) = callback.upgrade() {
-            refresh();
-        }
-    });
-    let callback = Rc::downgrade(&refresh);
-    property.connect_selected_notify(move |_| {
-        if let Some(refresh) = callback.upgrade() {
-            refresh();
-        }
-    });
-    let entry = target_name.downgrade();
-    target_type.connect_selected_notify(move |picker| {
-        if let Some(entry) = entry.upgrade() {
-            entry.set_sensitive(picker.selected() != 0);
-        }
-    });
-    for (button, operation) in [
-        (&add, 0),
-        (&duplicate, 1),
-        (&remove, 2),
-        (&up, 3),
-        (&down, 4),
-    ] {
-        let state = state.clone();
-        let status = status.clone();
-        let feedback = feedback.clone();
-        let selected = selected.clone();
-        let refresh = refresh.clone();
-        button.connect_clicked(move |_| {
-            let mut rules = current(&state);
-            let index = selected.selected() as usize;
-            match operation {
-                0 | 1 => {
-                    if rules.len() >= monitor::MAX_RULES {
-                        feedback.set_text("The monitor draft already has 64 rules.");
-                        return;
-                    }
-                    let mut serial = 0;
-                    let id = loop {
-                        let id = format!("monitor-{serial}");
-                        if !rules.iter().any(|r| r.id == id) {
-                            break id;
-                        }
-                        serial += 1;
-                    };
-                    let mut rule = if operation == 1 {
-                        let Some(rule) = rules.get(index) else {
+                Rc::new(move |op: u8, index: usize| {
+                    if op != 2 {
+                        if let Err(e) = flush() {
+                            feedback.set_text(&e);
                             return;
-                        };
-                        rule.clone()
-                    } else {
-                        let mut rule = Rule::new(&id);
-                        if legacy {
-                            rule.legacy_operation = Some(LegacyOperation::Replace);
                         }
-                        rule
+                    }
+                    let mut rules = current(&state);
+                    let fresh = || {
+                        (0..)
+                            .map(|n| format!("monitor-{n}"))
+                            .find(|id| !rules.iter().any(|r| r.id == *id))
+                            .unwrap()
                     };
-                    rule.id = id;
-                    rules.push(rule);
-                }
-                2 if index < rules.len() => {
-                    rules.remove(index);
-                }
-                3 if index > 0 && index < rules.len() => rules.swap(index, index - 1),
-                4 if index + 1 < rules.len() => rules.swap(index, index + 1),
-                _ => return,
-            }
-            if commit(&state, rules, &status, &feedback) {
-                refresh();
-                if operation <= 1 {
-                    selected.set_selected(current(&state).len().saturating_sub(1) as u32);
-                } else if operation == 3 {
-                    selected.set_selected((index - 1) as u32);
-                } else if operation == 4 {
-                    selected.set_selected((index + 1) as u32);
-                }
-            }
-        });
-    }
-    let state_c = state.clone();
-    let status_c = status.clone();
-    let feedback_c = feedback.clone();
-    let selected_c = selected.clone();
-    let refresh_c = refresh.clone();
-    let target_type_c = target_type.clone();
-    let target_name_c = target_name.clone();
-    target_save.connect_clicked(move |_| {
-        let mut rules = current(&state_c);
-        let Some(rule) = rules.get_mut(selected_c.selected() as usize) else {
-            return;
-        };
-        rule.output = match target_type_c.selected() {
-            1 => Output::Connector(target_name_c.text().into()),
-            2 => Output::Description(target_name_c.text().into()),
-            _ => Output::Fallback,
-        };
-        if commit(&state_c, rules, &status_c, &feedback_c) {
-            refresh_c();
-        }
-    });
-    {
-        let state = state.clone();
-        let status = status.clone();
-        let feedback = feedback.clone();
-        let selected = selected.clone();
-        let operation = operation.clone();
-        let refresh = refresh.clone();
-        operation_save.connect_clicked(move |_| {
-            let mut rules=current(&state);
-            let Some(rule)=rules.get_mut(selected.selected() as usize) else {return;};
-            let Some(op)=LegacyOperation::ALL.get(operation.selected() as usize).copied() else {return;};
-            rule.legacy_operation=Some(op);
-            rule.fields.retain(|key,_|op.accepts(key));
-            match op {
-                LegacyOperation::Disable=>{rule.fields.insert("disabled".into(),Value::Bool(true));}
-                LegacyOperation::Transform=>{rule.fields.entry("transform".into()).or_insert(Value::Int(0));}
-                LegacyOperation::Reserved=>{if !rule.fields.contains_key("reserved_area"){rule.fields.entry("reserved".into()).or_insert(Value::CssGap([0;4]));}}
-                LegacyOperation::Replace | LegacyOperation::Block=>{}
-            }
-            if commit(&state,rules,&status,&feedback) {refresh();feedback.set_text("Monitor operation updated. Incompatible fields were removed; Undo restores the previous draft.");}
-        });
-    }
-    let undo = gtk::Button::with_label("Undo");
-    let ordering = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    for b in [&up, &down, &undo] {
-        ordering.append(b);
-    }
-    content.insert_child_after(&ordering, Some(&actions));
-    up.update_property(&[gtk::accessible::Property::Label("Move rule up")]);
-    down.update_property(&[gtk::accessible::Property::Label("Move rule down")]);
-    let state_c = state.clone();
-    let status_c = status.clone();
-    let refresh_c = refresh.clone();
-    undo.connect_clicked(move |_| {
-        state_c.borrow_mut().undo_last();
-        super::summary(&state_c, &status_c);
-        refresh_c();
-    });
-    let parent = window.as_ref().downgrade();
-    let save = gtk::Button::with_label("Save Draft");
-    save.set_visible(window.as_ref().is::<adw::ApplicationWindow>());
-    content.append(&save);
-    save.connect_clicked(move |_| {
-        if let Some(parent) = parent.upgrade() {
-            if let Some(action) = parent
-                .downcast_ref::<adw::ApplicationWindow>()
-                .and_then(|w| w.lookup_action("save-draft"))
-            {
-                action.activate(None);
-            }
-        }
-    });
-    let state_c = state.clone();
-    let win = dialog.downgrade();
-    review.connect_clicked(move|_|{
-        let s=state_c.borrow();let rules=s.monitors.get(&s.draft.version).map(Vec::as_slice).unwrap_or(&[]);
-        let text=match if legacy {hyprland_editor_core::legacy_monitor::export(rules)}else{monitor::export_lua(rules,&s.draft.version)}{Ok(text)=>text,Err(error)=>{if let Some(win)=win.upgrade(){let d=adw::MessageDialog::new(Some(&win),Some("Invalid monitor draft"),Some(&error));d.add_response("close","Close");d.present();}return;}};
-        let Some(win)=win.upgrade()else{return;};let review=adw::Window::builder().title(if legacy {"Review Monitor Config"}else{"Review Monitor Lua"}).transient_for(&win).modal(true).default_width(680).default_height(500).build();
-        let box_=gtk::Box::new(gtk::Orientation::Vertical,12);box_.append(&label("These are ordered draft monitor declarations. Copying does not apply them. They must not replace a full configuration."));
-        let view=gtk::TextView::builder().editable(false).monospace(true).wrap_mode(gtk::WrapMode::WordChar).build();view.buffer().set_text(&text);box_.append(&gtk::ScrolledWindow::builder().child(&view).vexpand(true).build());
-        let copy=gtk::Button::with_label(if legacy {"Copy Reviewed Monitor Config"}else{"Copy Reviewed Monitor Lua"});box_.append(&copy);let target=review.downgrade();copy.connect_clicked(move|_|{if let Some(win)=target.upgrade(){win.clipboard().set_text(&text);}});review.set_content(Some(&box_));review.present();
-    });
-    let geometry = Rc::new(RefCell::new(Vec::<(String, f64, f64, f64, f64, f64)>::new()));
-    let state_c = state.clone();
-    let geometry_c = geometry.clone();
-    canvas.set_draw_func(move |_, context, width, height| {
-        let rules = current(&state_c);
-        geometry_c.borrow_mut().clear();
-        if rules.is_empty() {
-            context.set_source_rgb(0.6, 0.6, 0.6);
-            context.move_to(16., 30.);
-            let _ = context.show_text("Add a monitor rule to see its layout.");
-            return;
-        }
-        let mut boxes = vec![];
-        let mut auto_x = 0.;
-        for rule in &rules {
-            let (w, h) = rule.logical_size().unwrap_or((800., 600.));
-            let (x, y) = rule
-                .coordinates()
-                .map(|(x, y)| (f64::from(x), f64::from(y)))
-                .unwrap_or_else(|| {
-                    let x = auto_x;
-                    auto_x += w + 100.;
-                    (x, 0.)
-                });
-            boxes.push((rule, x, y, w, h));
-        }
-        let min_x = boxes
-            .iter()
-            .map(|(_, x, _, _, _)| *x)
-            .fold(f64::INFINITY, f64::min);
-        let min_y = boxes
-            .iter()
-            .map(|(_, _, y, _, _)| *y)
-            .fold(f64::INFINITY, f64::min);
-        let max_x = boxes
-            .iter()
-            .map(|(_, x, _, w, _)| x + w)
-            .fold(f64::NEG_INFINITY, f64::max);
-        let max_y = boxes
-            .iter()
-            .map(|(_, _, y, _, h)| y + h)
-            .fold(f64::NEG_INFINITY, f64::max);
-        let scale = ((f64::from(width) - 32.) / (max_x - min_x).max(1.))
-            .min((f64::from(height) - 32.) / (max_y - min_y).max(1.))
-            .max(0.00000001);
-        for (rule, x, y, w, h) in boxes {
-            let (px, py, pw, ph) = (
-                16. + (x - min_x) * scale,
-                16. + (y - min_y) * scale,
-                (w * scale).max(8.),
-                (h * scale).max(8.),
-            );
-            context.set_source_rgba(
-                0.35,
-                0.45,
-                0.65,
-                if matches!(rule.fields.get("disabled"), Some(Value::Bool(true))) {
-                    0.25
-                } else {
-                    0.7
-                },
-            );
-            context.rectangle(px, py, pw, ph);
-            let _ = context.fill();
-            context.set_source_rgb(0.9, 0.9, 0.9);
-            context.move_to(px + 6., py + 20.);
-            context.set_font_size(12.);
-            let name: String = if rule.output == Output::Fallback {
-                "Fallback".into()
-            } else {
-                hyprland_editor_core::source::display_path_bytes(rule.output.text().as_bytes())
-                    .chars()
-                    .take(24)
-                    .collect()
+                    let target = match op {
+                        0 | 1 if rules.len() >= monitor::MAX_RULES => {
+                            feedback.set_text("The monitor draft already has 64 rules.");
+                            return;
+                        }
+                        0 => {
+                            let mut rule = Rule::new(&fresh());
+                            if legacy {
+                                rule.legacy_operation = Some(LegacyOperation::Replace);
+                            }
+                            rules.push(rule);
+                            rules.len() - 1
+                        }
+                        1 if index < rules.len() => {
+                            let mut rule = rules[index].clone();
+                            rule.id = fresh();
+                            rules.insert(index + 1, rule);
+                            index + 1
+                        }
+                        2 if index < rules.len() => {
+                            rules.remove(index);
+                            index.min(rules.len().saturating_sub(1))
+                        }
+                        3 if index > 0 && index < rules.len() => {
+                            rules.swap(index, index - 1);
+                            index - 1
+                        }
+                        4 if index + 1 < rules.len() => {
+                            rules.swap(index, index + 1);
+                            index + 1
+                        }
+                        _ => return,
+                    };
+                    let result = state.borrow_mut().replace_monitors(rules);
+                    match result {
+                        Ok(()) => {
+                            feedback.set_text("");
+                            super::summary(&state, &status);
+                            selected.set(target);
+                            open.borrow_mut().clear();
+                            let again = again.clone();
+                            gtk::glib::idle_add_local_once(move || again(true));
+                        }
+                        Err(e) => feedback.set_text(&e),
+                    }
+                })
             };
-            let _ = context.show_text(&name);
-            if rule.logical_size().is_some() && rule.coordinates().is_some() {
-                geometry_c
-                    .borrow_mut()
-                    .push((rule.id.clone(), px, py, pw, ph, scale));
+            for (i, rule) in rules.iter().enumerate() {
+                let row = adw::ActionRow::builder()
+                    .title(gtk::glib::markup_escape_text(&title(rule)))
+                    .subtitle(gtk::glib::markup_escape_text(&summary(rule)))
+                    .activatable(true)
+                    .build();
+                row.set_widget_name(&format!("monitor-row-{i}"));
+                let mark = gtk::Image::from_icon_name("object-select-symbolic");
+                mark.set_opacity(if i == selected.get() { 1. } else { 0. });
+                row.add_prefix(&mark);
+                if i == selected.get() {
+                    row.add_css_class("selected-rule");
+                }
+                for (op, name, tip, enabled) in [
+                    (3u8, "go-up-symbolic", "Move up", i > 0),
+                    (4, "go-down-symbolic", "Move down", i + 1 < len),
+                    (1, "edit-copy-symbolic", "Duplicate", true),
+                    (2, "user-trash-symbolic", "Remove", true),
+                ] {
+                    let b = icon(name, tip, enabled);
+                    let change = change.clone();
+                    b.connect_clicked(move |_| change(op, i));
+                    row.add_suffix(&b);
+                }
+                {
+                    let (selected, feedback, again, flush, open) = (
+                        selected.clone(),
+                        feedback.clone(),
+                        again.clone(),
+                        flush.clone(),
+                        open.clone(),
+                    );
+                    row.connect_activated(move |_| {
+                        if selected.get() == i {
+                            return;
+                        }
+                        if let Err(e) = flush() {
+                            feedback.set_text(&e);
+                            return;
+                        }
+                        selected.set(i);
+                        open.borrow_mut().clear();
+                        let again = again.clone();
+                        gtk::glib::idle_add_local_once(move || again(true));
+                    });
+                }
+                list.add(&row);
+                rows.borrow_mut().push(row.upcast());
             }
-        }
-    });
+            let add = adw::ActionRow::builder()
+                .title("Add Monitor")
+                .activatable(true)
+                .build();
+            add.set_widget_name("monitor-add");
+            add.add_prefix(&gtk::Image::from_icon_name("list-add-symbolic"));
+            {
+                let change = change.clone();
+                add.connect_activated(move |_| change(0, 0));
+            }
+            list.add(&add);
+            rows.borrow_mut().push(add.upcast());
+            if !all {
+                return;
+            }
+            while let Some(child) = host.first_child() {
+                host.remove(&child);
+            }
+            let Some(window) = win.upgrade() else { return };
+            let rebuild: Rc<dyn Fn()> = {
+                let again = again.clone();
+                Rc::new(move || {
+                    let again = again.clone();
+                    gtk::glib::idle_add_local_once(move || again(true));
+                })
+            };
+            let list_changed: Rc<dyn Fn()> = {
+                let again = again.clone();
+                Rc::new(move || again(false))
+            };
+            *commit.borrow_mut() = rules.get(selected.get()).map(|rule| {
+                details(
+                    &host,
+                    rule,
+                    Page {
+                        window: &window,
+                        state: &state,
+                        status: &status,
+                        feedback: &feedback,
+                        provider: provider.clone(),
+                        open: open.clone(),
+                        rebuild,
+                        list_changed,
+                    },
+                )
+            });
+            if rules.is_empty() {
+                let empty = label("No monitor rules yet. Add one to set a monitor's resolution, position or scale.");
+                empty.add_css_class("dim-label");
+                host.append(&empty);
+            }
+        })
+    };
+    *fill_cell.borrow_mut() = Some(fill.clone());
+    {
+        let (state, status, cell) = (state.clone(), status.clone(), fill_cell.clone());
+        undo.connect_clicked(move |_| {
+            state.borrow_mut().undo_last();
+            super::summary(&state, &status);
+            if let Some(fill) = cell.borrow().clone() {
+                fill(true);
+            }
+        });
+    }
+    {
+        let (cell, commit) = (fill_cell.clone(), commit.clone());
+        dialog.connect_destroy(move |_| {
+            cell.borrow_mut().take();
+            commit.borrow_mut().take();
+        });
+    }
+    {
+        let (flush, feedback) = (flush.clone(), feedback.clone());
+        let parent = window.as_ref().downgrade();
+        save.connect_clicked(move |_| {
+            if let Err(e) = flush() {
+                feedback.set_text(&e);
+                return;
+            }
+            if let Some(parent) = parent.upgrade() {
+                if let Some(action) = parent
+                    .downcast_ref::<adw::ApplicationWindow>()
+                    .and_then(|w| w.lookup_action("save-draft"))
+                {
+                    action.activate(None);
+                }
+            }
+        });
+    }
+    {
+        let (state, flush, feedback) = (state.clone(), flush.clone(), feedback.clone());
+        let win = dialog.downgrade();
+        review.connect_clicked(move |_| {
+            if let Err(e) = flush() {
+                feedback.set_text(&e);
+                return;
+            }
+            let s = state.borrow();
+            let rules = s
+                .monitors
+                .get(&s.draft.version)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let text = match if legacy {
+                hyprland_editor_core::legacy_monitor::export(rules)
+            } else {
+                monitor::export_lua(rules, &s.draft.version)
+            } {
+                Ok(text) => text,
+                Err(error) => {
+                    if let Some(win) = win.upgrade() {
+                        let d = adw::MessageDialog::new(
+                            Some(&win),
+                            Some("Invalid monitor draft"),
+                            Some(&error),
+                        );
+                        d.add_response("close", "Close");
+                        d.present();
+                    }
+                    return;
+                }
+            };
+            let Some(win) = win.upgrade() else { return };
+            let review = adw::Window::builder()
+                .title(if legacy {
+                    "Review Monitor Config"
+                } else {
+                    "Review Monitor Lua"
+                })
+                .transient_for(&win)
+                .modal(true)
+                .default_width(680)
+                .default_height(500)
+                .build();
+            let box_ = gtk::Box::new(gtk::Orientation::Vertical, 12);
+            box_.append(&label("These are ordered draft monitor declarations. Copying does not apply them. They must not replace a full configuration."));
+            let view = gtk::TextView::builder()
+                .editable(false)
+                .monospace(true)
+                .wrap_mode(gtk::WrapMode::WordChar)
+                .build();
+            view.buffer().set_text(&text);
+            box_.append(
+                &gtk::ScrolledWindow::builder()
+                    .child(&view)
+                    .vexpand(true)
+                    .build(),
+            );
+            let copy = gtk::Button::with_label(if legacy {
+                "Copy Reviewed Monitor Config"
+            } else {
+                "Copy Reviewed Monitor Lua"
+            });
+            box_.append(&copy);
+            let target = review.downgrade();
+            copy.connect_clicked(move |_| {
+                if let Some(win) = target.upgrade() {
+                    win.clipboard().set_text(&text);
+                }
+            });
+            review.set_content(Some(&box_));
+            review.present();
+        });
+    }
+    let geometry = Rc::new(RefCell::new(Vec::<Placed>::new()));
+    {
+        let (state, geometry) = (state.clone(), geometry.clone());
+        canvas.set_draw_func(move |_, context, width, height| {
+            draw_map(&current(&state), &geometry, context, width, height);
+        });
+    }
     let drag = gtk::GestureDrag::new();
     let dragging = Rc::new(RefCell::new(None::<(String, f64, i32, i32)>));
-    let g = geometry.clone();
-    let state_c = state.clone();
-    let d = dragging.clone();
-    drag.connect_drag_begin(move |_, x, y| {
-        *d.borrow_mut() = g
-            .borrow()
-            .iter()
-            .rev()
-            .find(|(_, px, py, w, h, _)| x >= *px && x <= px + w && y >= *py && y <= py + h)
-            .map(|(id, _, _, _, _, scale)| {
-                let coords = current(&state_c)
-                    .iter()
-                    .find(|r| r.id == *id)
-                    .and_then(Rule::coordinates)
-                    .unwrap_or((0, 0));
-                (id.clone(), *scale, coords.0, coords.1)
-            });
-    });
-    let state_c = state.clone();
-    let status_c = status.clone();
-    let feedback_c = feedback.clone();
-    let refresh_c = refresh.clone();
-    drag.connect_drag_end(move |_, dx, dy| {
-        let Some((id, scale, x, y)) = dragging.borrow_mut().take() else {
-            return;
-        };
-        let mut rules = current(&state_c);
-        let Some(rule) = rules.iter_mut().find(|r| r.id == id) else {
-            return;
-        };
-        let x = (f64::from(x) + dx / scale).round();
-        let y = (f64::from(y) + dy / scale).round();
-        if x < f64::from(i32::MIN)
-            || x > f64::from(i32::MAX)
-            || y < f64::from(i32::MIN)
-            || y > f64::from(i32::MAX)
-        {
-            feedback_c.set_text("Dragged coordinates exceed the supported range.");
-            return;
-        }
-        rule.fields.insert(
-            "position".into(),
-            Value::String(Position::Point(x as i32, y as i32).encode()),
+    {
+        let (g, state, d) = (geometry.clone(), state.clone(), dragging.clone());
+        drag.connect_drag_begin(move |_, x, y| {
+            *d.borrow_mut() = g
+                .borrow()
+                .iter()
+                .rev()
+                .find(|(_, px, py, w, h, _)| x >= *px && x <= px + w && y >= *py && y <= py + h)
+                .map(|(id, _, _, _, _, scale)| {
+                    let coords = current(&state)
+                        .iter()
+                        .find(|r| r.id == *id)
+                        .and_then(Rule::coordinates)
+                        .unwrap_or((0, 0));
+                    (id.clone(), *scale, coords.0, coords.1)
+                });
+        });
+    }
+    {
+        let (state, status, feedback, cell, flush) = (
+            state.clone(),
+            status.clone(),
+            feedback.clone(),
+            fill_cell.clone(),
+            flush.clone(),
         );
-        if commit(&state_c, rules, &status_c, &feedback_c) {
-            refresh_c();
-        }
-    });
-    canvas.add_controller(drag);
-    refresh();
-    let observed_state = state.clone();
-    let observed_selected = selected.clone();
-    let observed_status = status.clone();
-    let observed_feedback = feedback.clone();
-    let observed_refresh = refresh.clone();
-    let observed_version = state.borrow().draft.version.clone();
-    super::detected_outputs::append(
-        &target,
-        &dialog,
-        state,
-        (&target_type, &target_name),
-        provider,
-        move |connector, mode| {
-            if observed_state.borrow().draft.version != observed_version {
-                return Err("The selected version changed. Reopen the monitor editor before editing this draft.".into());
-            }
-            let mut rules = current(&observed_state);
-            let Some(rule) = rules.get_mut(observed_selected.selected() as usize) else {
-                return Err("Add a monitor rule, then choose its output match first.".into());
+        drag.connect_drag_end(move |_, dx, dy| {
+            let Some((id, scale, x, y)) = dragging.borrow_mut().take() else {
+                return;
             };
-            if rule.output != Output::Connector(connector.into()) {
-                return Err(format!("Update this rule's output match to {connector} before using its reported mode."));
+            if let Err(e) = flush() {
+                feedback.set_text(&e);
+                return;
             }
-            rule.fields
-                .insert("mode".into(), Value::String(mode.into()));
-            if commit(&observed_state, rules, &observed_status, &observed_feedback) {
-                observed_refresh();
-                Ok(())
-            } else {
-                Err(observed_feedback.text().to_string())
+            let mut rules = current(&state);
+            let Some(rule) = rules.iter_mut().find(|r| r.id == id) else {
+                return;
+            };
+            let x = (f64::from(x) + dx / scale).round();
+            let y = (f64::from(y) + dy / scale).round();
+            if x < f64::from(i32::MIN)
+                || x > f64::from(i32::MAX)
+                || y < f64::from(i32::MIN)
+                || y > f64::from(i32::MAX)
+            {
+                feedback.set_text("Dragged coordinates exceed the supported range.");
+                return;
             }
-        },
-    );
+            rule.fields.insert(
+                "position".into(),
+                Value::String(Position::Point(x as i32, y as i32).encode()),
+            );
+            let result = state.borrow_mut().replace_monitors(rules);
+            match result {
+                Ok(()) => {
+                    super::summary(&state, &status);
+                    if let Some(fill) = cell.borrow().clone() {
+                        fill(true);
+                    }
+                }
+                Err(e) => feedback.set_text(&e),
+            }
+        });
+    }
+    canvas.add_controller(drag);
+    super::controls::confirm_discard_on_close(&dialog, {
+        let flush = flush.clone();
+        move || flush()
+    });
+    fill(true);
+    drop(fill);
     dialog.present();
     dialog
+}
+/// Draw every rule's box on the layout map; remember the draggable ones.
+fn draw_map(
+    rules: &[Rule],
+    geometry: &RefCell<Vec<Placed>>,
+    context: &gtk::cairo::Context,
+    width: i32,
+    height: i32,
+) {
+    geometry.borrow_mut().clear();
+    if rules.is_empty() {
+        context.set_source_rgb(0.6, 0.6, 0.6);
+        context.move_to(16., 30.);
+        let _ = context.show_text("Add a monitor rule to see its layout.");
+        return;
+    }
+    let mut boxes = vec![];
+    let mut auto_x = 0.;
+    for rule in rules {
+        let (w, h) = rule.logical_size().unwrap_or((800., 600.));
+        let (x, y) = rule
+            .coordinates()
+            .map(|(x, y)| (f64::from(x), f64::from(y)))
+            .unwrap_or_else(|| {
+                let x = auto_x;
+                auto_x += w + 100.;
+                (x, 0.)
+            });
+        boxes.push((rule, x, y, w, h));
+    }
+    let min_x = boxes
+        .iter()
+        .map(|(_, x, _, _, _)| *x)
+        .fold(f64::INFINITY, f64::min);
+    let min_y = boxes
+        .iter()
+        .map(|(_, _, y, _, _)| *y)
+        .fold(f64::INFINITY, f64::min);
+    let max_x = boxes
+        .iter()
+        .map(|(_, x, _, w, _)| x + w)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let max_y = boxes
+        .iter()
+        .map(|(_, _, y, _, h)| y + h)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let scale = ((f64::from(width) - 32.) / (max_x - min_x).max(1.))
+        .min((f64::from(height) - 32.) / (max_y - min_y).max(1.))
+        .max(0.00000001);
+    for (rule, x, y, w, h) in boxes {
+        let (px, py, pw, ph) = (
+            16. + (x - min_x) * scale,
+            16. + (y - min_y) * scale,
+            (w * scale).max(8.),
+            (h * scale).max(8.),
+        );
+        context.set_source_rgba(
+            0.35,
+            0.45,
+            0.65,
+            if matches!(rule.fields.get("disabled"), Some(Value::Bool(true))) {
+                0.25
+            } else {
+                0.7
+            },
+        );
+        context.rectangle(px, py, pw, ph);
+        let _ = context.fill();
+        context.set_source_rgb(0.9, 0.9, 0.9);
+        context.move_to(px + 6., py + 20.);
+        context.set_font_size(12.);
+        let name: String = title(rule).chars().take(24).collect();
+        let _ = context.show_text(&name);
+        if rule.logical_size().is_some() && rule.coordinates().is_some() {
+            geometry
+                .borrow_mut()
+                .push((rule.id.clone(), px, py, pw, ph, scale));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1256,12 +1649,14 @@ pub(super) fn test_detected_outputs(parent: &adw::ApplicationWindow) {
         .unwrap();
     let status = label("");
     let window = show_with_outputs(parent, &state, &status, provider);
-    for name in ["monitor-target-section", "monitor-detected-section"] {
-        named(window.upcast_ref(), name)
-            .downcast::<gtk::Expander>()
-            .unwrap()
-            .set_expanded(true);
-    }
+    named(window.upcast_ref(), "monitor-target-section")
+        .downcast::<adw::ExpanderRow>()
+        .unwrap()
+        .set_expanded(true);
+    named(window.upcast_ref(), "monitor-detected-section")
+        .downcast::<gtk::Expander>()
+        .unwrap()
+        .set_expanded(true);
     let refresh = named(window.upcast_ref(), "monitor-detect-refresh")
         .downcast::<gtk::Button>()
         .unwrap();
@@ -1339,6 +1734,24 @@ pub(super) fn test_detected_outputs(parent: &adw::ApplicationWindow) {
     );
     state.borrow_mut().undo_last();
     assert!(!current(&state)[0].fields.contains_key("mode"));
+    // Using a mode rebuilds the page from the draft.
+    let context = gtk::glib::MainContext::default();
+    for _ in 0..5 {
+        while context.pending() {
+            context.iteration(false);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    named(window.upcast_ref(), "monitor-detected-section")
+        .downcast::<gtk::Expander>()
+        .unwrap()
+        .set_expanded(true);
+    let refresh = named(window.upcast_ref(), "monitor-detect-refresh")
+        .downcast::<gtk::Button>()
+        .unwrap();
+    let outputs = named(window.upcast_ref(), "monitor-detected-output")
+        .downcast::<gtk::DropDown>()
+        .unwrap();
     click(&window, "monitor-detect-refresh");
     state.borrow_mut().generation += 1;
     wait(&refresh);
@@ -1356,7 +1769,6 @@ pub(super) fn test_detected_outputs(parent: &adw::ApplicationWindow) {
     click(&window, "monitor-detect-refresh");
     window.destroy();
     wait(&refresh);
-    let context = gtk::glib::MainContext::default();
     while context.pending() {
         context.iteration(false);
     }
@@ -1397,80 +1809,85 @@ pub(super) fn test_editor(window: &adw::ApplicationWindow) {
             .unwrap_or_else(|| panic!("button {name}"))
             .emit_clicked();
     }
-    fn picker(win: &adw::Window, name: &str) -> gtk::DropDown {
-        descendants(win.upcast_ref())
+    fn named<T: IsA<gtk::Widget>>(root: &impl IsA<gtk::Widget>, name: &str) -> T {
+        descendants(root.upcast_ref())
             .into_iter()
             .find(|w| w.widget_name() == name)
-            .unwrap()
+            .unwrap_or_else(|| panic!("{name}"))
             .downcast()
-            .unwrap()
+            .unwrap_or_else(|_| panic!("{name} type"))
     }
-    let state = super::initial_state();
-    let status = label("");
-    let win = show(window, &state, &status);
-    click(&win, "Add");
-    assert_eq!(current(&state).len(), 1);
-    assert!(state.borrow().dirty());
-    let target_details = descendants(win.upcast_ref())
-        .into_iter()
-        .filter_map(|w| w.downcast::<gtk::Expander>().ok())
-        .find(|e| e.label().as_deref() == Some("Output Match"))
-        .unwrap();
-    target_details.set_expanded(true);
-    picker(&win, "monitor-target-kind").set_selected(1);
-    let target = descendants(win.upcast_ref())
-        .into_iter()
-        .find(|w| w.widget_name() == "monitor-target")
-        .unwrap()
-        .downcast::<gtk::Entry>()
-        .unwrap();
-    target.set_text("DP-1");
-    click(&win, "Update Output Match");
-    assert_eq!(current(&state)[0].output, Output::Connector("DP-1".into()));
-    target_details.set_expanded(false);
-    let fields = monitor::catalogue(&state.borrow().draft.version);
-    let property = picker(&win, "monitor-field");
     let context = gtk::glib::MainContext::default();
     let settle = || {
-        for _ in 0..30 {
+        for _ in 0..5 {
             while context.pending() {
                 context.iteration(false);
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
     };
-    for (index, setting) in fields.iter().enumerate() {
-        property.set_selected(index as u32);
-        let enabled = descendants(win.upcast_ref())
+    let row = |win: &adw::Window, key: &str| -> adw::ExpanderRow {
+        named(win, &format!("monitor-field-{key}"))
+    };
+    let activate = |win: &adw::Window, name: &str| {
+        named::<adw::ActionRow>(win, name).emit_by_name::<()>("activated", &[]);
+        settle();
+    };
+    let tip = |win: &adw::Window, row: &str, tip: &str| {
+        descendants(named::<gtk::Widget>(win, row).upcast_ref())
             .into_iter()
-            .find(|w| w.widget_name() == "monitor-field-enabled")
-            .unwrap()
-            .downcast::<gtk::CheckButton>()
-            .unwrap();
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| b.tooltip_text().as_deref() == Some(tip))
+            .unwrap_or_else(|| panic!("{tip}"))
+            .emit_clicked();
+        settle();
+    };
+    let feedback = |win: &adw::Window| named::<gtk::Label>(win, "monitor-feedback").text();
+    let state = super::initial_state();
+    let status = label("");
+    let win = show(window, &state, &status);
+    activate(&win, "monitor-add");
+    assert_eq!(current(&state).len(), 1);
+    assert!(state.borrow().dirty());
+    named::<adw::ExpanderRow>(&win, "monitor-target-section").set_expanded(true);
+    named::<gtk::DropDown>(&win, "monitor-target-kind").set_selected(1);
+    named::<gtk::Entry>(&win, "monitor-target").set_text("DP-1");
+    click(&win, "Update Output Match");
+    settle();
+    assert_eq!(current(&state)[0].output, Output::Connector("DP-1".into()));
+    assert_eq!(
+        named::<adw::ActionRow>(&win, "monitor-row-0").title(),
+        "DP-1"
+    );
+    // A setting's switch puts its form's value into the draft.
+    let fields = monitor::catalogue(&state.borrow().draft.version);
+    for setting in &fields {
         if setting.lua_key == "icc" {
             continue;
         }
         if setting.lua_key == "reserved_area" {
-            let mut rules = current(&state);
-            rules[0].fields.remove("reserved");
-            state.borrow_mut().replace_monitors(rules).unwrap();
+            row(&win, "reserved").set_enable_expansion(false);
+            settle();
         }
-        enabled.set_active(true);
-        click(&win, "Update Monitor Draft");
+        row(&win, &setting.lua_key).set_enable_expansion(true);
+        settle();
         assert!(
             current(&state)[0].fields.contains_key(&setting.lua_key),
-            "{}",
-            setting.lua_key
+            "{}: {}",
+            setting.lua_key,
+            feedback(&win)
         );
+        row(&win, &setting.lua_key).set_expanded(false);
     }
-    click(&win, "Duplicate");
+    tip(&win, "monitor-row-0", "Duplicate");
     assert_eq!(current(&state).len(), 2);
-    click(&win, "↑");
-    assert_eq!(picker(&win, "monitor-rule").selected(), 0);
+    tip(&win, "monitor-row-1", "Move up");
+    assert!(named::<adw::ActionRow>(&win, "monitor-row-0").has_css_class("selected-rule"));
     let after = current(&state);
-    click(&win, "Remove");
+    tip(&win, "monitor-row-0", "Remove");
     assert_eq!(current(&state).len(), 1);
-    click(&win, "Undo");
+    named::<gtk::Button>(&win, "monitor-undo").emit_clicked();
+    settle();
     assert_eq!(current(&state), after);
     click(&win, "Review Monitor Lua");
     let review = gtk::Window::list_toplevels()
@@ -1499,8 +1916,9 @@ pub(super) fn test_editor(window: &adw::ApplicationWindow) {
     if std::env::var_os("HYPRLAND_EDITOR_TEST_EXACT_RESIZE").is_some() {
         win.set_default_size(360, 760);
         settle();
-        for (index, setting) in fields.iter().enumerate() {
-            property.set_selected(index as u32);
+        for setting in &fields {
+            let r = row(&win, &setting.lua_key);
+            r.set_expanded(true);
             settle();
             assert!(
                 win.width() <= 360,
@@ -1512,7 +1930,8 @@ pub(super) fn test_editor(window: &adw::ApplicationWindow) {
                 .content()
                 .unwrap()
                 .measure(gtk::Orientation::Horizontal, -1);
-            assert!(min <= 360, "{} needs {min}px", setting.id);
+            assert!(min <= 340, "{} needs {min}px", setting.id);
+            r.set_expanded(false);
         }
     }
     // Show explicit geometry in the captured fixture; it is not a hardware preview.
@@ -1536,17 +1955,17 @@ pub(super) fn test_editor(window: &adw::ApplicationWindow) {
     rules[1]
         .fields
         .insert("position".into(), Value::String("2048x0".into()));
+    // Changed behind the open page: reopen instead of committing its forms.
+    win.destroy();
+    drop(win);
+    settle();
     state.borrow_mut().replace_monitors(rules).unwrap();
-    picker(&win, "monitor-rule").set_selected(0);
-    property.set_selected(fields.iter().position(|s| s.lua_key == "mode").unwrap() as u32);
+    let win = show(window, &state, &status);
+    settle();
+    row(&win, "mode").set_expanded(true);
     win.set_default_size(820, 760);
     settle();
-    let canvas = descendants(win.upcast_ref())
-        .into_iter()
-        .find(|w| w.widget_name() == "monitor-map")
-        .unwrap()
-        .downcast::<gtk::DrawingArea>()
-        .unwrap();
+    let canvas: gtk::DrawingArea = named(&win, "monitor-map");
     let controllers = canvas.observe_controllers();
     let drag = (0..controllers.n_items())
         .find_map(|i| controllers.item(i).and_downcast::<gtk::GestureDrag>())
@@ -1558,9 +1977,21 @@ pub(super) fn test_editor(window: &adw::ApplicationWindow) {
         current(&state)[0].coordinates(),
         before_drag[0].coordinates()
     );
-    click(&win, "Undo");
+    named::<gtk::Button>(&win, "monitor-undo").emit_clicked();
+    settle();
     assert_eq!(current(&state), before_drag);
+    row(&win, "mode").set_expanded(true);
     settle();
     super::test_support::capture(&win, ".monitors.png");
+    let weak = named::<gtk::Widget>(&win, "monitor-details").downgrade();
+    drop(controllers);
+    drop(drag);
+    drop(canvas);
     win.destroy();
+    drop(win);
+    settle();
+    assert!(
+        weak.upgrade().is_none(),
+        "Monitor controls leaked after closing"
+    );
 }
