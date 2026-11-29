@@ -282,6 +282,49 @@ fn scalar_copy(
     Ok(copy)
 }
 
+/// A statement a source copy rewrites: the declarations that replace it.
+struct Piece {
+    range: Range<usize>,
+    /// A handle declaration's `local name = `.
+    prefix: String,
+    indent: String,
+    /// The changed families' declarations, in family order.
+    statements: Vec<String>,
+    /// Unchanged families' declarations the statement produced.
+    others: Vec<String>,
+    /// `[key] = value` for the scalar values only this statement set.
+    scalars: Vec<String>,
+    comments: Vec<String>,
+    /// Code follows the statement on its last line.
+    code_follows: bool,
+}
+
+impl Piece {
+    fn render(&self) -> String {
+        let mut lines: Vec<String> = self.statements.clone();
+        lines.extend(self.others.iter().cloned());
+        if !self.scalars.is_empty() {
+            lines.push(format!("hl.config({{ {} }})", self.scalars.join(", ")));
+        }
+        let separator = format!("\n{}", self.indent);
+        let mut replacement = match lines.is_empty() {
+            true => String::new(),
+            false => format!("{}{}", self.prefix, lines.join(&separator)),
+        };
+        // A line comment ends its line when code follows the slot on that line.
+        if !self.comments.is_empty() {
+            if !replacement.is_empty() {
+                replacement.push_str(&separator);
+            }
+            replacement.push_str(&self.comments.join(&separator));
+            if self.code_follows {
+                replacement.push_str(&separator);
+            }
+        }
+        replacement
+    }
+}
+
 /// This prepares an immutable review only; it never publishes a configuration.
 pub fn prepare(workspace: &Workspace, catalogue: &[Setting]) -> Result<String, String> {
     workspace.validate(catalogue)?;
@@ -319,7 +362,15 @@ pub fn prepare(workspace: &Workspace, catalogue: &[Setting]) -> Result<String, S
     let mut copy = scalar_copy(&root.content, &original, workspace, catalogue)?;
     if structured_changed {
         let tree = syntax_tree(&copy)?;
-        let mut edits = Vec::<(Range<usize>, String)>::new();
+        let values = |source: &str| {
+            parse(source, version, catalogue)
+                .ok()
+                .map(|r| r.draft.values)
+        };
+        let current_values = values(&copy).ok_or("The scalar copy does not parse")?;
+        // One piece per rewritten statement. A loop, branch or helper call that
+        // declares several changed families is one piece holding all of them.
+        let mut pieces = Vec::<Piece>::new();
         let mut appended = String::new();
         for (old, new) in before.iter().zip(&after) {
             if old.canonical == new.canonical {
@@ -399,53 +450,75 @@ pub fn prepare(workspace: &Workspace, catalogue: &[Setting]) -> Result<String, S
             for (index, ((slot, weight), others)) in
                 slots.iter().zip(&weights).zip(&kept).enumerate()
             {
+                let mut taken: Vec<String> = statements.by_ref().take(*weight).cloned().collect();
+                // Additional declarations follow the final family slot.
+                if index + 1 == slots.len() {
+                    taken.extend(statements.by_ref().cloned());
+                }
+                if let Some(piece) = pieces.iter_mut().find(|p| p.range == slot.byte_range()) {
+                    // Another changed family already rewrites this statement; its
+                    // unchanged families, scalars and comments are in place.
+                    piece.statements.extend(taken);
+                    continue;
+                }
                 let trivia = super::replay::scalar_edit::layout::erase_tokens(*slot, &copy)?;
                 // A handle declaration keeps its `local name = ` prefix.
                 let prefix = handle_call(*slot, &copy, old.names)
                     .map_or("", |value| &copy[slot.start_byte()..value.start_byte()]);
-                let mut taken: Vec<&str> = statements
-                    .by_ref()
-                    .take(*weight)
-                    .map(String::as_str)
-                    .collect();
-                // Additional declarations follow the final family slot.
-                if index + 1 == slots.len() {
-                    taken.extend(statements.by_ref().map(String::as_str));
-                }
-                taken.extend(others.iter().map(String::as_str));
                 let line_start = copy[..slot.start_byte()].rfind('\n').map_or(0, |i| i + 1);
                 let indent = &copy[line_start..slot.start_byte()];
                 let indent = if indent.trim().is_empty() { indent } else { "" };
-                let mut replacement = match taken.is_empty() {
-                    true => String::new(),
-                    false => format!("{prefix}{}", taken.join(&format!("\n{indent}"))),
-                };
-                // Comments inside a slot are kept on their own lines after it;
-                // leftover whitespace is dropped. A line comment ends its line
-                // when code follows the slot on the same line.
-                let comments: Vec<&str> = trivia
-                    .lines()
-                    .map(str::trim)
-                    .filter(|line| !line.is_empty())
-                    .collect();
-                if !comments.is_empty() {
-                    if !replacement.is_empty() {
-                        replacement.push_str(&format!("\n{indent}"));
-                    }
-                    replacement.push_str(&comments.join(&format!("\n{indent}")));
-                    let rest = &copy[slot.end_byte()..];
-                    let line_end = rest.find('\n').unwrap_or(rest.len());
-                    if !rest[..line_end].trim().is_empty() {
-                        replacement.push_str(&format!("\n{indent}"));
+                // Scalar values a replaced loop or branch sets are written after
+                // its declarations, with the values they end up with.
+                let mut scalars = Vec::new();
+                if matches!(slot.kind(), "for_statement" | "if_statement") {
+                    let mut without = copy.clone();
+                    without.replace_range(slot.byte_range(), &trivia);
+                    let lost = values(&without).ok_or("A rewritten statement does not parse")?;
+                    for (key, value) in &current_values {
+                        if lost.get(key) == Some(value) {
+                            continue;
+                        }
+                        let setting = catalogue
+                            .iter()
+                            .find(|s| s.version == *version && s.id == *key)
+                            .ok_or("Unknown scalar setting")?;
+                        scalars.push(format!(
+                            "[{}] = {}",
+                            crate::quote_lua(&setting.lua_key),
+                            value.lua()
+                        ));
                     }
                 }
-                edits.push((slot.byte_range(), replacement));
+                let rest = &copy[slot.end_byte()..];
+                let line_end = rest.find('\n').unwrap_or(rest.len());
+                pieces.push(Piece {
+                    range: slot.byte_range(),
+                    prefix: prefix.to_owned(),
+                    indent: indent.to_owned(),
+                    statements: taken,
+                    others: others.clone(),
+                    scalars,
+                    // Comments inside a slot are kept on their own lines after it;
+                    // leftover whitespace is dropped.
+                    comments: trivia
+                        .lines()
+                        .map(str::trim)
+                        .filter(|line| !line.is_empty())
+                        .map(str::to_owned)
+                        .collect(),
+                    code_follows: !rest[..line_end].trim().is_empty(),
+                });
             }
             let extra: Vec<&str> = statements.map(String::as_str).collect();
             if !extra.is_empty() {
                 appended.push_str(&(extra.join("\n") + "\n"));
             }
         }
+        let mut edits: Vec<(Range<usize>, String)> = pieces
+            .into_iter()
+            .map(|p| (p.range.clone(), p.render()))
+            .collect();
         edits.sort_by_key(|(range, _)| range.start);
         if edits.windows(2).any(|pair| pair[0].0.end > pair[1].0.start) {
             return Err("Changed declaration scopes overlap; no copy was produced.".into());
@@ -753,6 +826,41 @@ mod loop_tests {
             reparsed.draft.values["general:border_size"],
             crate::Value::Int(2)
         );
+    }
+    #[test]
+    fn loops_that_declare_two_changed_families_or_set_values_are_rewritten() {
+        let source = "for i = 1, 3 do\n  hl.bind('SUPER + ' .. i, hl.dsp.focus({ workspace = i }))\n  hl.workspace_rule({ workspace = tostring(i) })\nend\nhl.bind('SUPER + Q', hl.dsp.window.close())\nhl.workspace_rule({ workspace = '9' })\n";
+        // Two changed families share the loop.
+        let target = source
+            .replace("'SUPER + Q'", "'SUPER + W'")
+            .replace("'9'", "'8'");
+        let copy = prepare(&workspace(source, &target, BASELINE), &catalogue()).unwrap();
+        assert!(!copy.contains("for i"), "{copy}");
+        let (reparsed, wanted) = (
+            parse(&copy, BASELINE, &catalogue()).unwrap(),
+            parse(&target, BASELINE, &catalogue()).unwrap(),
+        );
+        assert!(reparsed.diagnostics.is_empty(), "{copy}");
+        assert_eq!(reparsed.bindings, wanted.bindings, "{copy}");
+        assert_eq!(reparsed.workspace_rules, wanted.workspace_rules, "{copy}");
+        // A branch that also sets values keeps them, with the values they end up with.
+        let scalar = "local laptop = true\nif laptop then\n  hl.bind('SUPER + L', hl.dsp.window.close())\n  hl.config({ general = { border_size = 2, gaps_in = 1 } })\nend\nhl.config({ general = { gaps_in = 3 } })\nhl.bind('SUPER + Q', hl.dsp.window.close())\n";
+        for target in [
+            scalar.replace("'SUPER + Q'", "'SUPER + W'"),
+            scalar
+                .replace("'SUPER + Q'", "'SUPER + W'")
+                .replace("border_size = 2", "border_size = 6"),
+        ] {
+            let copy = prepare(&workspace(scalar, &target, BASELINE), &catalogue()).unwrap();
+            let wanted = parse(&target, BASELINE, &catalogue()).unwrap();
+            let reparsed = parse(&copy, BASELINE, &catalogue()).unwrap();
+            assert!(!copy.contains("if laptop"), "{copy}");
+            assert!(reparsed.diagnostics.is_empty(), "{copy}");
+            assert_eq!(reparsed.draft.values, wanted.draft.values, "{copy}");
+            assert_eq!(reparsed.bindings, wanted.bindings, "{copy}");
+            // gaps_in set in the branch is overridden later, so it isn't repeated.
+            assert!(!copy.contains("gaps_in = 1"), "{copy}");
+        }
     }
     #[test]
     fn unbinds_export_first_reimport_and_copy_into_an_overrides_file() {

@@ -155,7 +155,11 @@ const LUA_FORMAT_MODEL: &str =
 const LUA_UNBIND_FROM: &str = "47fcb0eeac22ea2c892ea8973ba3460d09076ac81cac335cc2675ca84300550c";
 const LUA_UNBIND_MODEL: &str =
     include_str!("../../../data/migrations/graph-model-before-lua-unbind.json");
-const TO: &str = "b0158694be61580e546c2fc3381520833e5f71a0cac13310455be543d707a0a4";
+const LUA_SHARED_SLOTS_FROM: &str =
+    "b0158694be61580e546c2fc3381520833e5f71a0cac13310455be543d707a0a4";
+const LUA_SHARED_SLOTS_MODEL: &str =
+    include_str!("../../../data/migrations/graph-model-before-lua-shared-slots.json");
+const TO: &str = "9951522f6f5e501fd25e90f153630bdb83a4d378a0f33591835f7788cc7b2425";
 const OLD: &str = include_str!("../../../data/migrations/graph-model-before-projection.json");
 const FROM_PROJECTION: &str = "046fb098cb5c1f38d6922f37274cfcba56818ec35c68dbcd5d78fc1e5e4d7371";
 const PROJECTION: &str = include_str!("../../../data/migrations/graph-model-projection.json");
@@ -2207,8 +2211,10 @@ fn before_lua_unbind_transition(from: &str) -> Result<(), String> {
 }
 /// Binding drafts gain `hl.unbind` declarations (an overrides file removing
 /// binds from earlier files), projected from Lua and kept by source copies.
-fn transition(from: &str) -> Result<(), String> {
-    if lua::source_hash(LUA_UNBIND_MODEL) != LUA_UNBIND_FROM || lua::source_hash(CURRENT) != TO {
+fn before_lua_shared_slots_transition(from: &str) -> Result<(), String> {
+    if lua::source_hash(LUA_UNBIND_MODEL) != LUA_UNBIND_FROM
+        || lua::source_hash(LUA_SHARED_SLOTS_MODEL) != LUA_SHARED_SLOTS_FROM
+    {
         return Err("No reviewed Lua unbind transition is available".into());
     }
     if from != LUA_UNBIND_FROM {
@@ -2216,7 +2222,7 @@ fn transition(from: &str) -> Result<(), String> {
     }
     if !only_changed(
         LUA_UNBIND_MODEL,
-        CURRENT,
+        LUA_SHARED_SLOTS_MODEL,
         &[
             "crates/editor-core/src/binding.rs",
             "crates/editor-core/src/lua.rs",
@@ -2225,6 +2231,26 @@ fn transition(from: &str) -> Result<(), String> {
         ],
     )? {
         return Err("The Lua unbind model differs from its reviewed transition.".into());
+    }
+    Ok(())
+}
+/// Lua source copies rewrite a loop, branch or helper call that declares
+/// two changed families once, and keep the scalar values a rewritten branch set.
+fn transition(from: &str) -> Result<(), String> {
+    if lua::source_hash(LUA_SHARED_SLOTS_MODEL) != LUA_SHARED_SLOTS_FROM
+        || lua::source_hash(CURRENT) != TO
+    {
+        return Err("No reviewed Lua shared-slot transition is available".into());
+    }
+    if from != LUA_SHARED_SLOTS_FROM {
+        before_lua_shared_slots_transition(from)?;
+    }
+    if !only_changed(
+        LUA_SHARED_SLOTS_MODEL,
+        CURRENT,
+        &["crates/editor-core/src/lua/workspace_copy.rs"],
+    )? {
+        return Err("The Lua shared-slot model differs from its reviewed transition.".into());
     }
     Ok(())
 }
@@ -2491,6 +2517,7 @@ mod tests {
         transition(SESSION_VARIABLES_FROM).unwrap();
         transition(LUA_FORMAT_FROM).unwrap();
         transition(LUA_UNBIND_FROM).unwrap();
+        transition(LUA_SHARED_SLOTS_FROM).unwrap();
         assert!(transition(&"0".repeat(64)).is_err());
         assert_ne!(FROM, TO);
         assert_eq!(lua::source_hash(CURRENT), TO);
