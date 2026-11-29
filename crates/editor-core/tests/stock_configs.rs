@@ -65,3 +65,32 @@ fn stock_native_session_edits_leave_no_trailing_spaces() {
     let copy = legacy_session::edited_copy(source, &session).unwrap();
     assert_eq!(copy, "env = B,2 # first\nenv = A,1\n");
 }
+
+#[test]
+fn native_session_entries_use_preceding_local_variables() {
+    use hyprland_editor_core::{legacy_session, session::Entry};
+    let source = "$terminal = kitty\nexec-once = $terminal\nexec-once = waybar\nenv = PATH,$PATH:/x\nsource = more.conf\nexec-once = $terminal\n";
+    let report = legacy_session::inspect(source).unwrap();
+    let commands: Vec<_> = report
+        .draft
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::LegacyCommand { command, .. } => Some(command.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(commands, ["kitty", "waybar"]);
+    // $PATH is ambient and the include may redefine $terminal.
+    assert_eq!(report.unresolved, [4, 6]);
+    // Editing another entry leaves the variable reference in place.
+    let mut draft = report.draft.clone();
+    if let Entry::LegacyCommand { command, .. } = &mut draft.entries[1] {
+        *command = "eww".into();
+    }
+    let copy = legacy_session::edited_copy(source, &draft).unwrap();
+    assert_eq!(
+        copy,
+        source.replace("exec-once = waybar", "exec-once = eww")
+    );
+}

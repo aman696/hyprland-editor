@@ -5,7 +5,7 @@ const MAX_NAMES: usize = 1024;
 const MAX_VALUE: usize = 65536;
 const MAX_RETAINED: usize = 262144;
 #[derive(Default)]
-pub(super) struct Locals {
+pub(crate) struct Locals {
     values: BTreeMap<String, Option<String>>,
     retained: usize,
     unsupported_names: bool,

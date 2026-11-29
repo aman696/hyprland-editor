@@ -83,12 +83,25 @@ pub fn inspect(content: &str) -> Result<Report, String> {
         unresolved_count: 0,
     };
     let mut retained = 0usize;
+    // `$name = value` lines that precede an entry may supply its values, as for
+    // binds. An include or a computed keyword may redefine them.
+    let mut locals = crate::legacy_binding::variables::Locals::default();
     legacy_syntax::walk(content, |line| {
+        if line.key.starts_with('$') {
+            locals.define(line.key, line.value, line.editable);
+            return;
+        }
+        if line.key == "source" || line.key.contains('$') {
+            locals.invalidate();
+        }
         if !candidate(line.key) {
             return;
         }
         let parsed = if line.editable && report.draft.entries.len() < 256 {
-            decode(line.key, line.value).ok()
+            locals
+                .expand(line.value)
+                .ok()
+                .and_then(|(value, _)| decode(line.key, &value).ok())
         } else {
             None
         };

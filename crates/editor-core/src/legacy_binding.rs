@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 mod fields;
-mod variables;
+pub(crate) mod variables;
 pub const FLAGS: &[(char, &str)] = &[
     ('l', "Locked"),
     ('r', "On release"),
