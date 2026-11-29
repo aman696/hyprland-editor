@@ -155,6 +155,25 @@ pub(super) fn tools_group(section: &Section) -> adw::PreferencesGroup {
     group
 }
 
+/// Adds a command to the Hyprland draft's startup entries (set by the main window).
+type StartHook = std::rc::Rc<dyn Fn(&str) -> Result<(), String>>;
+thread_local! {
+    static START_HOOK: std::cell::RefCell<Option<StartHook>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn set_start_hook(hook: StartHook) {
+    START_HOOK.with(|h| *h.borrow_mut() = Some(hook));
+}
+
+/// Add `command` to run when Hyprland starts, in the Hyprland draft.
+pub(crate) fn add_start_command(command: &str) -> Result<(), String> {
+    let hook = START_HOOK.with(|h| h.borrow().clone());
+    match hook {
+        Some(hook) => hook(command),
+        None => Err("The Hyprland draft is not open".into()),
+    }
+}
+
 /// Show `text` in the window's toast overlay.
 pub(super) fn toast(widget: &impl IsA<gtk::Widget>, text: &str) -> Option<adw::Toast> {
     let overlay = widget

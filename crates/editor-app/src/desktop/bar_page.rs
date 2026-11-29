@@ -618,13 +618,7 @@ pub(crate) fn show(host: &gtk::Box) {
 
 /// The lines that start the applied Quickshell bar with Hyprland.
 pub(crate) fn autostart_lines(dir: &std::path::Path) -> [(&'static str, String); 2] {
-    let path = dir.display().to_string();
-    let path = if path.contains(|c: char| c.is_whitespace() || "'\"$\\`".contains(c)) {
-        format!("'{}'", path.replace('\'', "'\\''"))
-    } else {
-        path
-    };
-    let command = format!("quickshell -p {path}");
+    let command = autostart_command(dir);
     [
         ("hyprland.conf", format!("exec-once = {command}")),
         (
@@ -637,11 +631,41 @@ pub(crate) fn autostart_lines(dir: &std::path::Path) -> [(&'static str, String);
     ]
 }
 
+/// The shell command that starts the applied Quickshell bar.
+pub(crate) fn autostart_command(dir: &std::path::Path) -> String {
+    let path = dir.display().to_string();
+    let path = if path.contains(|c: char| c.is_whitespace() || "'\"$\\`".contains(c)) {
+        format!("'{}'", path.replace('\'', "'\\''"))
+    } else {
+        path
+    };
+    format!("quickshell -p {path}")
+}
+
 fn autostart_group() -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title("Start With Hyprland")
         .description("After Apply, add one of these lines to your Hyprland config so the bar starts at login (and remove the line that starts your old bar).")
         .build();
+    let add = adw::ActionRow::builder()
+        .title("Add to the Hyprland Draft")
+        .subtitle("Puts the start line into your Hyprland draft; Apply on the Hyprland side writes it to your config")
+        .build();
+    let add_button = gtk::Button::builder()
+        .label("Add")
+        .valign(gtk::Align::Center)
+        .build();
+    add_button.set_widget_name("bar-add-start");
+    add.add_suffix(&add_button);
+    group.add(&add);
+    add_button.connect_clicked(|b| {
+        let command = autostart_command(&quickshell_dir());
+        let text = match super::add_start_command(&command) {
+            Ok(()) => "Added to the Hyprland draft".to_owned(),
+            Err(e) => e,
+        };
+        toast(b, &text);
+    });
     for (file, line) in autostart_lines(&quickshell_dir()) {
         let row = adw::ActionRow::builder()
             .title(&line)

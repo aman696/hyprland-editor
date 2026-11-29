@@ -936,6 +936,24 @@ fn navigation(
     (nav, bar)
 }
 
+/// Add `command` to the draft's commands run when Hyprland starts (once).
+fn add_start_command(state: &Shared, command: &str) -> Result<(), String> {
+    use hyprland_editor_core::session::{Entry, Trigger};
+    let mut s = state.borrow_mut();
+    let mut draft = s.session.get(&s.draft.version).cloned().unwrap_or_default();
+    let present = draft.entries.iter().any(|e| {
+        matches!(e, Entry::Command { command: c, .. } | Entry::LegacyCommand { command: c, .. } if c == command)
+    });
+    if present {
+        return Err("The Hyprland draft already starts it".into());
+    }
+    draft.entries.push(Entry::Command {
+        command: command.to_owned(),
+        trigger: Trigger::Start,
+    });
+    s.replace_session(draft)
+}
+
 /// Show `name` as the current section: its group's switch and chip.
 fn select_section(nav: &Nav, name: &str) {
     let Some((section, group, chip)) = nav.chips.iter().find(|c| c.0 == name) else {
@@ -1702,6 +1720,21 @@ fn test_lockscreen(window: &adw::ApplicationWindow) {
 /// Grouped pages: rows change the draft at once and reset removes the override.
 #[cfg(test)]
 fn test_pages() {
+    // The bar's start command lands in the draft once, with undo.
+    {
+        let state = initial_state();
+        add_start_command(&state, "quickshell -p /q").unwrap();
+        assert!(
+            add_start_command(&state, "quickshell -p /q").is_err(),
+            "not twice"
+        );
+        let s = state.borrow();
+        let entries = &s.session[&s.draft.version].entries;
+        assert!(matches!(
+            entries.last(),
+            Some(hyprland_editor_core::session::Entry::Command { command, trigger: hyprland_editor_core::session::Trigger::Start }) if command == "quickshell -p /q"
+        ));
+    }
     let state = initial_state();
     let status = gtk::Label::new(None);
     for (name, _, _, groups) in pages::PAGES {
@@ -2283,6 +2316,18 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     }
     // Sections: under the header, a Hyprland | Desktop switch and the chosen
     // group's sections as chips.
+    // Desktop pages add startup commands (the bar) to the Hyprland draft.
+    {
+        let (state, status) = (Rc::downgrade(&state), status.downgrade());
+        desktop::set_start_hook(Rc::new(move |command| {
+            let (Some(state), Some(status)) = (state.upgrade(), status.upgrade()) else {
+                return Err("The Hyprland draft is not open".into());
+            };
+            add_start_command(&state, command)?;
+            summary(&state, &status);
+            Ok(())
+        }));
+    }
     let (nav, chip_bar) = navigation(&stack, &all_toggle);
     {
         let nav = nav.clone();
