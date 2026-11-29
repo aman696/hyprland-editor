@@ -1453,6 +1453,15 @@ fn test_desktop(window: &adw::ApplicationWindow) {
         Some("grid")
     );
     desktop::theme::with(|c| c.design.parts.remove("launcher"));
+    chip("notifications").emit_clicked();
+    let page = test_support::descendants(stack.visible_child().unwrap().upcast_ref());
+    assert!(page
+        .iter()
+        .any(|w| w.widget_name() == "notifications-preview"));
+    assert!(page
+        .iter()
+        .any(|w| w.widget_name() == "notifications-design-banner"));
+    chip("launcher").emit_clicked();
     desktop::theme::save_now();
     // Back to Hyprland, then Desktop again remembers Launcher.
     segment("hyprland").emit_clicked();

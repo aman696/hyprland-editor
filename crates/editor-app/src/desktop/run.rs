@@ -213,6 +213,17 @@ pub(crate) fn restart_matching(
     spawn_detached(binary, args).map(drop)
 }
 
+/// Run a one-off helper command (`notify-send`, `swaync-client -rs`), not waited for.
+pub(crate) fn spawn_once(program: &str, args: &[&str]) -> Result<(), String> {
+    let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+    let mut child = spawn_detached(program, &args)?;
+    // Reap it in the background so it doesn't linger as a zombie.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 /// End every trial (the app is closing).
 pub(crate) fn stop_all() {
     let names: Vec<&'static str> = TRIALS.with(|t| t.borrow().keys().copied().collect());

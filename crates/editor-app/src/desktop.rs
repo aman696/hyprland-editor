@@ -6,9 +6,11 @@ mod bar_page;
 pub(crate) mod idle;
 mod launcher_page;
 pub(crate) mod lock_design;
+mod notifications_page;
 pub(crate) mod quickshell;
 pub(crate) mod rofi;
 pub(crate) mod run;
+pub(crate) mod swaync;
 pub(crate) mod theme;
 mod theme_page;
 mod token_rows;
@@ -55,7 +57,7 @@ pub(super) const SECTIONS: [Section; 7] = [
         title: "Notifications",
         icon: "preferences-system-notifications-symbolic",
         description: "The daemon that shows notification popups from apps.",
-        tools: &[tools::MAKO, tools::SWAYNC],
+        tools: &[tools::SWAYNC, tools::MAKO],
     },
     Section {
         name: "wallpaper",
@@ -179,6 +181,7 @@ pub(super) fn show(host: &gtk::Box, section: &Section) {
         "theme" => return theme_page::show(host),
         "bar" => return bar_page::show(host),
         "launcher" => return launcher_page::show(host),
+        "notifications" => return notifications_page::show(host),
         _ => {}
     }
     let page = page(section);
