@@ -13,7 +13,9 @@ Read this first when continuing work in a new Claude Code session. Keep it curre
 - Verification before pushing: `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace`, and the GUI smoke test under Xvfb (see `.github/workflows/ci.yml`). Changing files under `crates/editor-core/src` or the pinned data requires `python3 scripts/generate_graph_model.py`.
 - Local builds need `liblua5.4-dev` in addition to the README's GTK dependencies. `scripts/runtime_path_probe.py --check` records host library paths and fails outside CI; that is expected.
 
-## State (2026-11-29 ~23:05 UTC, see the newest commit; five-hour window at ~15%, resets 02:10 UTC (resetsAt 1796004600); weekly ~36%)
+## State (2026-11-29 ~23:25 UTC, see the newest commit; five-hour window at ~50%, resets 02:10 UTC (resetsAt 1796004600); weekly ~41%)
+
+Handoff 2026-11-29 ~23:25 UTC: `main` is at 23aa7be (green). Branch head 0493635; CI for bd4cd88 (animations) and 0493635 (session editor) was still running at handoff: check both, fix if red, fast-forward `main` once green. Owner's standing request: "besides custom design canvas complete everything else" (skip phase I). Use the five-hour window fully; before it runs out push a clean checkpoint, update this file and schedule a `send_later` wake-up just after the reset. Narrow-width asserts: keep ≤340 locally (CI fonts are wider). The session editor's test still asserts ≤350; tighten it if CI fails there.
 
 Done:
 - Animation Studio (`crates/editor-app/src/studio.rs`, `preview.rs`): every animation node, a simulated preview, curve presets, whole-tree presets, live trial on Hyprland (`eval` for Lua drafts, a `[[BATCH]]` of `keyword` commands for native `hyprland.conf` drafts) and revert with `reload`.
