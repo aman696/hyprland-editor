@@ -27,7 +27,7 @@ fn redraw(redraw: &Redraw) {
     }
 }
 type Submit = Rc<dyn Fn() -> Result<(), String>>;
-fn action_name(name: &str) -> String {
+pub(super) fn action_name(name: &str) -> String {
     match name {
         "exec_cmd" => "Run Command".into(),
         "exec_raw" => "Run Raw Command".into(),

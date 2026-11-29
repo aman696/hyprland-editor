@@ -26,6 +26,7 @@ mod legacy_source;
 mod legacy_trace;
 mod legacy_tree_export;
 mod legacy_variables;
+mod live_binds;
 mod live_native;
 mod monitors;
 mod native_build;
@@ -800,7 +801,7 @@ fn overview(s: &State) -> theme::Overview {
     counts.insert(
         "binds",
         s.bindings.get(v).map_or(0, |b| {
-            b.binds.len() + b.legacy.as_ref().map_or(0, |l| l.entries.len())
+            b.binds.len() + b.unbinds.len() + b.legacy.as_ref().map_or(0, |l| l.entries.len())
         }),
     );
     counts.insert("devices", s.devices.get(v).map_or(0, Vec::len));
@@ -1121,6 +1122,84 @@ fn refill(
     {
         model.splice(0, model.n_items(), &labels);
     }
+}
+/// Your Shortcuts: Disable, Restore and Replace… on binds read from Hyprland.
+#[cfg(test)]
+fn test_live_binds(window: &adw::ApplicationWindow) {
+    use hyprland_editor_discovery::LiveBind;
+    let state = initial_state();
+    let status = gtk::Label::new(None);
+    let bind = |keys: &str, description: Option<&str>| LiveBind {
+        keys: keys.into(),
+        submap: String::new(),
+        description: description.map(str::to_owned),
+        action: "Lua function".into(),
+        flags: vec![],
+    };
+    let live = vec![
+        bind("SUPER + Q", Some("Terminal")),
+        bind("SUPER + E", None),
+        bind("SUPER + SHIFT + S", Some("Screenshot")),
+    ];
+    let win = live_binds::show(window, &state, &status, Some(live));
+    let settle = || {
+        let context = gtk::glib::MainContext::default();
+        for _ in 0..10 {
+            while context.pending() {
+                context.iteration(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let buttons = |root: &gtk::Widget, label: &str| -> Vec<gtk::Button> {
+        test_support::descendants(root)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .filter(|b| b.label().as_deref() == Some(label))
+            .collect()
+    };
+    let unbinds = |state: &Shared| {
+        state.borrow().bindings.get(BASELINE).map_or(vec![], |b| {
+            b.unbinds.iter().map(|c| c.text()).collect::<Vec<_>>()
+        })
+    };
+    settle();
+    assert_eq!(buttons(win.upcast_ref(), "Disable").len(), 3);
+    buttons(win.upcast_ref(), "Disable")[0].emit_clicked();
+    settle();
+    assert_eq!(unbinds(&state), ["SUPER + Q"]);
+    // Both the change row and the config row offer Restore.
+    assert_eq!(buttons(win.upcast_ref(), "Restore").len(), 2);
+    test_support::capture(&win, "your-shortcuts.png");
+    buttons(win.upcast_ref(), "Restore")[0].emit_clicked();
+    settle();
+    assert!(unbinds(&state).is_empty());
+    // Replace SUPER + E (the second config row) with "Do Nothing".
+    buttons(win.upcast_ref(), "Replace…")[1].emit_clicked();
+    settle();
+    let dialog = gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Window>().ok())
+        .find(|w| w.title().as_deref() == Some("Replace Shortcut"))
+        .expect("replace dialog");
+    let kind = test_support::descendants(dialog.upcast_ref())
+        .into_iter()
+        .find_map(|w| w.downcast::<gtk::DropDown>().ok())
+        .expect("action kind");
+    let names = kind.model().and_downcast::<gtk::StringList>().unwrap();
+    let no_op = (0..names.n_items())
+        .find(|i| names.string(*i).as_deref() == Some("Do Nothing"))
+        .unwrap();
+    kind.set_selected(no_op);
+    settle();
+    buttons(dialog.upcast_ref(), "Save Shortcut")[0].emit_clicked();
+    settle();
+    assert_eq!(unbinds(&state), ["SUPER + E"]);
+    let binds = state.borrow().bindings[BASELINE].binds.clone();
+    assert_eq!(binds.len(), 1);
+    assert_eq!(binds[0].chord.text(), "SUPER + E");
+    assert!(dialog.root().is_none() || !dialog.is_visible());
+    win.destroy();
 }
 /// Every previewed setting shows a drawn preview in its detail panel.
 #[cfg(test)]
@@ -1714,6 +1793,7 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     let source_copy = gtk::Button::with_label("Review Source Copy");
     let what_changes = gtk::Button::with_label("What Changes");
     let use_overrides = gtk::Button::with_label("Use Overrides File");
+    let shortcuts = gtk::Button::with_label("Your Shortcuts");
     let diagnostics = gtk::Button::with_label("Import Diagnostics");
     let source_modules = gtk::Button::with_label("Inspect Source Modules");
     let prepare_preview = gtk::Button::with_label("Prepare Preview Draft");
@@ -1743,6 +1823,7 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     workflow::connect_live(&live, &window, &state, &status, &selection, &panel);
     workflow::connect_source_copy(&source_copy, &window, &state);
     changes::connect(&what_changes, &window, &state, &status, &selection);
+    live_binds::connect(&shortcuts, &window, &state, &status);
     workflow::connect_overrides(
         &use_overrides,
         &window,
@@ -1767,6 +1848,7 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
         ("source-copy", &source_copy),
         ("what-changes", &what_changes),
         ("use-overrides", &use_overrides),
+        ("shortcuts", &shortcuts),
         ("diagnostics", &diagnostics),
         ("source-modules", &source_modules),
         ("prepare-preview", &prepare_preview),
@@ -2105,6 +2187,7 @@ mod tests {
         }
         if std::env::var("HYE_STOCK_ONLY").as_deref() == Ok("1") {
             workflow::test_stock_configs(&window);
+            test_live_binds(&window);
             window.destroy();
             return;
         }
@@ -2322,6 +2405,7 @@ mod tests {
         workflow::test_legacy_persistence(&window);
         workflow::test_stock_configs(&window);
         test_settings_previews(&window);
+        test_live_binds(&window);
         workflow::test_legacy_session_editing(&window);
         workflow::test_legacy_variable_editing(&window);
         workflow::test_graph_migration(&window);

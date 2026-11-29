@@ -122,6 +122,7 @@ pub fn menu_model() -> gtk::gio::Menu {
     files.append(Some("Undo"), Some("win.undo"));
     files.append(Some("Edit Monitors…"), Some("win.monitors"));
     files.append(Some("Edit Devices…"), Some("win.devices"));
+    files.append(Some("Your Shortcuts…"), Some("win.shortcuts"));
     files.append(Some("Edit Bindings…"), Some("win.bindings"));
     files.append(Some("Edit Shared Variables…"), Some("win.variables"));
     files.append(Some("Edit Included Files…"), Some("win.includes"));

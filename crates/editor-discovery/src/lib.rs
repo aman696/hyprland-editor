@@ -1,5 +1,7 @@
 //! Session-pinned, bounded, read-only Unix IPC. No arbitrary request string is exposed.
+mod binds;
 mod devices;
+pub use binds::{bind_snapshot, current_session_binds, BindSnapshot, LiveBind};
 pub use devices::{
     current_session_devices, device_snapshot, Device, DeviceCategory, DeviceSnapshot,
 };
@@ -98,6 +100,7 @@ enum Query {
     Descriptions,
     Monitors,
     Devices,
+    Binds,
 }
 impl Query {
     fn wire(self) -> &'static [u8] {
@@ -106,6 +109,7 @@ impl Query {
             Self::Descriptions => b"j/descriptions",
             Self::Monitors => b"j/monitors all",
             Self::Devices => b"j/devices",
+            Self::Binds => b"j/binds",
         }
     }
 }

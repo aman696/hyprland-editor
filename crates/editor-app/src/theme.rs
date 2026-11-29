@@ -314,6 +314,16 @@ pub fn home(panel: &gtk::Box, overview: &Overview) {
             }
             row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
             let empty = count == Some(0) && overview.source.is_none();
+            // Overrides mode: the config's own shortcuts come from Hyprland.
+            let overrides = overview
+                .source
+                .as_deref()
+                .is_some_and(|p| p.ends_with("/hyprland-editor.lua"));
+            let action = if *family == "binds" && overrides {
+                "win.shortcuts"
+            } else {
+                action
+            };
             let (action, name) = (action.to_string(), name.to_string());
             row.connect_activated(move |row| {
                 if empty {
