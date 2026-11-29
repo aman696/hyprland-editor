@@ -209,14 +209,14 @@ fn save_png(mut surface: gtk::cairo::ImageSurface, path: &std::path::Path) {
 /// One before → after loop per previewed setting: defaults against an example
 /// value, with the settings it depends on set in both.
 fn settings_frames(dir: &std::path::Path) {
-    use crate::settings_preview::{draw, phase, Look, COVERED};
+    use crate::settings_preview::{Look, COVERED};
     use hyprland_editor_core::Value;
     let gradient = |colors: &[u32], angle| Value::Gradient {
         colors: colors.to_vec(),
         angle,
     };
     type Example<'a> = (&'a str, Value, &'a [(&'a str, Value)]);
-    let examples: [Example; 15] = [
+    let examples: [Example; 18] = [
         ("general:gaps_in", Value::CssGap([15; 4]), &[]),
         ("general:gaps_out", Value::CssGap([60; 4]), &[]),
         ("general:border_size", Value::Int(6), &[]),
@@ -266,9 +266,15 @@ fn settings_frames(dir: &std::path::Path) {
             Value::Color(0xff33ccff),
             &[("decoration:shadow:range", Value::Int(30))],
         ),
+        ("general:layout", Value::String("master".into()), &[]),
+        (
+            "master:mfact",
+            Value::Float(0.75),
+            &[("general:layout", Value::String("master".into()))],
+        ),
+        ("dwindle:default_split_ratio", Value::Float(1.5), &[]),
     ];
     let catalogue = hyprland_editor_core::catalogue();
-    let (w, h) = (480, 270);
     for (id, value, base) in examples {
         assert!(COVERED.contains(&id));
         let before: std::collections::BTreeMap<String, Value> = base
@@ -282,24 +288,47 @@ fn settings_frames(dir: &std::path::Path) {
             Look::of(&after, &catalogue, BASELINE),
         );
         let slug = id.replace([':', '.'], "-");
-        let out = dir.join(format!("settings-{slug}"));
-        std::fs::create_dir_all(&out).expect("create frame directory");
-        for index in 0..100 {
-            let surface =
-                gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, w, h).unwrap();
-            {
-                let cr = gtk::cairo::Context::new(&surface).unwrap();
-                let (p, caption) = phase(index as f64 * 0.04);
-                draw(
-                    &cr,
-                    w as f64,
-                    h as f64,
-                    &Look::mix(&before, &after, p),
-                    &format!("{id}: {caption}"),
-                );
-            }
-            save_png(surface, &out.join(format!("f{index:04}.png")));
-        }
-        println!("{}: 100 frames", out.display());
+        settings_loop(&dir.join(format!("settings-{slug}")), &before, &after, id);
     }
+    // A window rule making the fourth window float at 60% × 60%, 85% opaque.
+    let base = Look::of(&Default::default(), &catalogue, BASELINE);
+    let mut after = base.clone();
+    after.target = crate::settings_preview::Target {
+        float: 1.,
+        size: [0.6, 0.6],
+        opacity: 0.85,
+    };
+    settings_loop(
+        &dir.join("settings-window-rule-float"),
+        &base,
+        &after,
+        "window rule float, size 60%, opacity 0.85",
+    );
+}
+
+fn settings_loop(
+    out: &std::path::Path,
+    before: &crate::settings_preview::Look,
+    after: &crate::settings_preview::Look,
+    label: &str,
+) {
+    use crate::settings_preview::{draw, phase, Look};
+    let (w, h) = (480, 270);
+    std::fs::create_dir_all(out).expect("create frame directory");
+    for index in 0..100 {
+        let surface = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, w, h).unwrap();
+        {
+            let cr = gtk::cairo::Context::new(&surface).unwrap();
+            let (p, caption) = phase(index as f64 * 0.04);
+            draw(
+                &cr,
+                w as f64,
+                h as f64,
+                &Look::mix(before, after, p),
+                &format!("{label}: {caption}"),
+            );
+        }
+        save_png(surface, &out.join(format!("f{index:04}.png")));
+    }
+    println!("{}: 100 frames", out.display());
 }

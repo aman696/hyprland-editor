@@ -1107,6 +1107,21 @@ fn test_settings_previews(window: &adw::ApplicationWindow) {
     }
     test_support::capture(&host, "settings-preview-border_size.png");
     host.destroy();
+    // A new floating window rule shows its effect in What Changes.
+    use hyprland_editor_core::rule::{Effect, EffectValue, Kind, Rule};
+    let mut rule = Rule::new("float-pavucontrol", Kind::Window);
+    rule.effects = vec![Effect {
+        key: "float".into(),
+        value: EffectValue::Literal(Value::Bool(true)),
+    }];
+    state.borrow_mut().rules.insert(BASELINE.into(), vec![rule]);
+    let (_, before, after) = changes::rule_preview(&state.borrow()).expect("a rule preview");
+    assert_ne!(before, after);
+    let changes = changes::show(window, &state, &status, None);
+    assert!(test_support::descendants(changes.upcast_ref())
+        .into_iter()
+        .any(|w| w.is::<gtk::DrawingArea>()));
+    changes.destroy();
 }
 fn initial_state() -> Shared {
     Rc::new(RefCell::new(State {

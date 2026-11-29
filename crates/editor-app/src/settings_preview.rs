@@ -5,7 +5,7 @@ use hyprland_editor_core::{Setting, Value};
 use std::{collections::BTreeMap, f64::consts::PI};
 
 /// Settings the preview draws, in the order the owner asked for.
-pub(super) const COVERED: [&str; 15] = [
+pub(super) const COVERED: [&str; 18] = [
     "general:gaps_in",
     "general:gaps_out",
     "general:border_size",
@@ -21,6 +21,9 @@ pub(super) const COVERED: [&str; 15] = [
     "decoration:shadow:enabled",
     "decoration:shadow:range",
     "decoration:shadow:color",
+    "general:layout",
+    "master:mfact",
+    "dwindle:default_split_ratio",
 ];
 
 type Rgba = [f64; 4];
@@ -41,6 +44,76 @@ pub(super) struct Look {
     shadow: f64,
     shadow_range: f64,
     shadow_color: Rgba,
+    /// 0 = dwindle, 1 = master.
+    master: f64,
+    mfact: f64,
+    split: f64,
+    pub target: Target,
+}
+
+/// The fourth window, shaped by a window rule: floating amount, floating size
+/// as a share of the work area, and opacity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Target {
+    pub float: f64,
+    pub size: [f64; 2],
+    pub opacity: f64,
+}
+impl Default for Target {
+    fn default() -> Self {
+        Target {
+            float: 0.,
+            size: [0.5, 0.55],
+            opacity: 1.,
+        }
+    }
+}
+impl Target {
+    /// The effects of one window rule that the preview can draw.
+    pub fn of(rule: Option<&hyprland_editor_core::rule::Rule>) -> Target {
+        use hyprland_editor_core::rule::EffectValue;
+        let mut target = Target::default();
+        let Some(rule) = rule.filter(|r| r.enabled != Some(false)) else {
+            return target;
+        };
+        let numbers = |text: &str| -> Vec<f64> {
+            text.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .filter_map(|n| n.parse().ok())
+                .collect()
+        };
+        for effect in &rule.effects {
+            let text = match &effect.value {
+                EffectValue::Literal(Value::Bool(b)) => {
+                    if effect.key == "float" {
+                        target.float = f64::from(u8::from(*b));
+                    }
+                    continue;
+                }
+                value => value.lua(),
+            };
+            match effect.key.as_str() {
+                "opacity" => {
+                    if let Some(o) = numbers(&text).first() {
+                        target.opacity = o.clamp(0., 1.);
+                    }
+                }
+                // Pixels of a 1280×720 monitor's work area, or percentages.
+                "size" => {
+                    if let [w, h, ..] = numbers(&text)[..] {
+                        let pct = text.contains('%');
+                        target.size = if pct {
+                            [w / 100., h / 100.]
+                        } else {
+                            [w / 1240., h / 640.]
+                        }
+                        .map(|v| v.clamp(0.1, 1.));
+                    }
+                }
+                _ => {}
+            }
+        }
+        target
+    }
 }
 
 fn argb(c: u32) -> Rgba {
@@ -107,6 +180,13 @@ impl Look {
             shadow: num("decoration:shadow:enabled", 1.),
             shadow_range: num("decoration:shadow:range", 4.),
             shadow_color: colors("decoration:shadow:color", 0xee1a1a1a).0,
+            master: match get("general:layout") {
+                Some(Value::String(layout)) if layout == "master" => 1.,
+                _ => 0.,
+            },
+            mfact: num("master:mfact", 0.55),
+            split: num("dwindle:default_split_ratio", 1.),
+            target: Target::default(),
         }
     }
     pub fn mix(a: &Look, b: &Look, p: f64) -> Look {
@@ -128,6 +208,17 @@ impl Look {
             shadow: l(a.shadow, b.shadow),
             shadow_range: l(a.shadow_range, b.shadow_range),
             shadow_color: c(a.shadow_color, b.shadow_color),
+            master: l(a.master, b.master),
+            mfact: l(a.mfact, b.mfact),
+            split: l(a.split, b.split),
+            target: Target {
+                float: l(a.target.float, b.target.float),
+                size: [
+                    l(a.target.size[0], b.target.size[0]),
+                    l(a.target.size[1], b.target.size[1]),
+                ],
+                opacity: l(a.target.opacity, b.target.opacity),
+            },
         }
     }
 }
@@ -138,6 +229,67 @@ struct Rect {
     y: f64,
     w: f64,
     h: f64,
+}
+impl Rect {
+    fn lerp(a: Rect, b: Rect, p: f64) -> Rect {
+        Rect {
+            x: a.x + (b.x - a.x) * p,
+            y: a.y + (b.y - a.y) * p,
+            w: a.w + (b.w - a.w) * p,
+            h: a.h + (b.h - a.h) * p,
+        }
+    }
+    fn inset(self, by: f64) -> Rect {
+        Rect {
+            x: self.x + by,
+            y: self.y + by,
+            w: (self.w - 2. * by).max(1.),
+            h: (self.h - 2. * by).max(1.),
+        }
+    }
+}
+/// Dwindle: each window takes part of the remaining space, split along its
+/// longer side; `ratio` 1 splits evenly (Hyprland's default_split_ratio).
+fn dwindle(mut rest: Rect, n: usize, ratio: f64) -> Vec<Rect> {
+    let share = (ratio.clamp(0.1, 1.9)) / 2.;
+    let mut out = vec![];
+    for _ in 1..n {
+        if rest.w > rest.h {
+            let w = rest.w * share;
+            out.push(Rect { w, ..rest });
+            rest = Rect {
+                x: rest.x + w,
+                w: rest.w - w,
+                ..rest
+            };
+        } else {
+            let h = rest.h * share;
+            out.push(Rect { h, ..rest });
+            rest = Rect {
+                y: rest.y + h,
+                h: rest.h - h,
+                ..rest
+            };
+        }
+    }
+    out.push(rest);
+    out
+}
+/// Master: one window at `mfact` of the width on the left, the rest stacked.
+fn master(area: Rect, n: usize, mfact: f64) -> Vec<Rect> {
+    if n == 1 {
+        return vec![area];
+    }
+    let w = area.w * mfact.clamp(0.05, 0.95);
+    let h = area.h / (n - 1) as f64;
+    let mut out = vec![Rect { w, ..area }];
+    out.extend((0..n - 1).map(|i| Rect {
+        x: area.x + w,
+        y: area.y + h * i as f64,
+        w: area.w - w,
+        h,
+    }));
+    out
 }
 fn rounded(cr: &cairo::Context, r: Rect, radius: f64) {
     let radius = radius.min(r.w / 2.).min(r.h / 2.).max(0.);
@@ -197,39 +349,53 @@ pub(super) fn draw(cr: &cairo::Context, width: f64, height: f64, look: &Look, ca
         w: (m.w - left - right).max(40.),
         h: (m.h - bar_h - top - bottom).max(40.),
     };
-    let master = Rect {
-        w: (area.w - 2. * gin) * 0.55,
-        ..area
+    // Tile over the area grown by gaps_in, then inset each window by it, so
+    // outer edges keep gaps_out and neighbours sit 2 × gaps_in apart.
+    let grown = Rect {
+        x: area.x - gin,
+        y: area.y - gin,
+        w: area.w + 2. * gin,
+        h: area.h + 2. * gin,
     };
-    let sx = area.x + master.w + 2. * gin;
-    let sw = area.w - master.w - 2. * gin;
-    let sh = (area.h - 2. * gin) / 2.;
-    let windows = [
-        (master, true, 0),
-        (
-            Rect {
-                x: sx,
-                y: area.y,
-                w: sw,
-                h: sh,
-            },
-            false,
-            1,
-        ),
-        (
-            Rect {
-                x: sx,
-                y: area.y + sh + 2. * gin,
-                w: sw,
-                h: sh,
-            },
-            false,
-            2,
-        ),
-    ];
-    for (rect, active, tone) in windows {
-        window(cr, rect, active, tone, look, unit);
+    let tiled = |n: usize| -> Vec<Rect> {
+        let dwindle = dwindle(grown, n, look.split);
+        let master = master(grown, n, look.mfact);
+        dwindle
+            .into_iter()
+            .zip(master)
+            .map(|(d, m)| Rect::lerp(d, m, look.master.clamp(0., 1.)).inset(gin))
+            .collect()
+    };
+    // The fourth window is the rule target: tiled at float 0, centred and
+    // sized by the rule at float 1.
+    let (four, three) = (tiled(4), tiled(3));
+    let f = look.target.float.clamp(0., 1.);
+    let floating = Rect {
+        x: area.x + (area.w - area.w * look.target.size[0]) / 2.,
+        y: area.y + (area.h - area.h * look.target.size[1]) / 2.,
+        w: area.w * look.target.size[0],
+        h: area.h * look.target.size[1],
+    };
+    for (i, rect) in four.iter().take(3).enumerate() {
+        window(
+            cr,
+            Rect::lerp(*rect, three[i], f),
+            i == 0,
+            i,
+            look,
+            unit,
+            1.,
+        );
     }
+    window(
+        cr,
+        Rect::lerp(four[3], floating, f),
+        false,
+        3,
+        look,
+        unit,
+        look.target.opacity.clamp(0., 1.),
+    );
     cr.restore().ok();
     // Caption: always says it is a simulation.
     cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
@@ -255,7 +421,15 @@ pub(super) fn draw(cr: &cairo::Context, width: f64, height: f64, look: &Look, ca
     let _ = cr.show_text(&text);
 }
 
-fn window(cr: &cairo::Context, r: Rect, active: bool, tone: usize, look: &Look, unit: f64) {
+fn window(
+    cr: &cairo::Context,
+    r: Rect,
+    active: bool,
+    tone: usize,
+    look: &Look,
+    unit: f64,
+    alpha: f64,
+) {
     let radius = look.rounding.max(0.) * unit;
     // Shadow rings, fading out over the range.
     let range = look.shadow_range.max(0.) * unit;
@@ -328,7 +502,12 @@ fn window(cr: &cairo::Context, r: Rect, active: bool, tone: usize, look: &Look, 
         w: (r.w - 2. * bw).max(0.),
         h: (r.h - 2. * bw).max(0.),
     };
-    let tones = [(0.16, 0.18, 0.26), (0.14, 0.20, 0.24), (0.20, 0.16, 0.25)];
+    let tones = [
+        (0.16, 0.18, 0.26),
+        (0.14, 0.20, 0.24),
+        (0.20, 0.16, 0.25),
+        (0.22, 0.20, 0.14),
+    ];
     let (tr, tg, tb) = tones[tone % tones.len()];
     // The content is translucent, the border is not.
     cr.push_group();
@@ -363,7 +542,7 @@ fn window(cr: &cairo::Context, r: Rect, active: bool, tone: usize, look: &Look, 
     let _ = cr.pop_group_to_source();
     let _ = cr.paint_with_alpha(opacity);
     let _ = cr.pop_group_to_source();
-    let _ = cr.paint();
+    let _ = cr.paint_with_alpha(alpha);
 }
 
 /// Position in the 4 s loop: hold before, morph, hold after, morph back.
@@ -440,6 +619,47 @@ mod tests {
         assert_eq!(half.border, 3.);
         assert_eq!(Look::mix(&defaults, &after, 1.), after);
         assert_eq!(phase(0.5), (0., "before"));
+        // Layouts: dwindle halves along the longer side, master keeps mfact.
+        let area = Rect {
+            x: 0.,
+            y: 0.,
+            w: 200.,
+            h: 100.,
+        };
+        let d = dwindle(area, 3, 1.);
+        assert_eq!((d[0].w, d[1].h, d[2].y), (100., 50., 50.));
+        let m = master(area, 3, 0.75);
+        assert_eq!((m[0].w, m[1].x, m[2].h), (150., 150., 50.));
+        let mut values = BTreeMap::new();
+        values.insert("general:layout".into(), Value::String("master".into()));
+        assert_eq!(Look::of(&values, &catalogue, BASELINE).master, 1.);
+        // Rule effects the preview draws.
+        use hyprland_editor_core::rule::{Effect, EffectValue, Geometry, Kind, Rule};
+        let mut rule = Rule::new("r", Kind::Window);
+        rule.effects = vec![
+            Effect {
+                key: "float".into(),
+                value: EffectValue::Literal(Value::Bool(true)),
+            },
+            Effect {
+                key: "size".into(),
+                value: EffectValue::Geometry(Geometry::Text("60% 50%".into())),
+            },
+            Effect {
+                key: "opacity".into(),
+                value: EffectValue::Literal(Value::Float(0.8)),
+            },
+        ];
+        assert_eq!(
+            Target::of(Some(&rule)),
+            Target {
+                float: 1.,
+                size: [0.6, 0.5],
+                opacity: 0.8
+            }
+        );
+        rule.enabled = Some(false);
+        assert_eq!(Target::of(Some(&rule)), Target::default());
         assert_eq!(phase(2.5), (1., "after"));
     }
 }

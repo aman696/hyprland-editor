@@ -121,19 +121,66 @@ fn family<T: PartialEq>(
     }
 }
 
+/// The first changed window rule as a preview: its name and the looks before
+/// and after, on the draft's own visual settings.
+pub(super) fn rule_preview(
+    s: &State,
+) -> Option<(
+    String,
+    super::settings_preview::Look,
+    super::settings_preview::Look,
+)> {
+    use super::settings_preview::{Look, Target};
+    let v = s.draft.version.clone();
+    let base = baseline(s, &v);
+    let live = s.rules.get(&v).cloned().unwrap_or_default();
+    let windows = |rules: &[rule::Rule]| -> Vec<rule::Rule> {
+        rules
+            .iter()
+            .filter(|r| r.kind == rule::Kind::Window)
+            .cloned()
+            .collect()
+    };
+    let (old, new) = (windows(&base.rules), windows(&live));
+    let changed = new
+        .iter()
+        .find(|r| old.iter().find(|o| o.id == r.id) != Some(*r))
+        .map(|r| (old.iter().find(|o| o.id == r.id).cloned(), Some(r.clone())))
+        .or_else(|| {
+            old.iter()
+                .find(|o| !new.iter().any(|r| r.id == o.id))
+                .map(|o| (Some(o.clone()), None))
+        })?;
+    let name = changed
+        .1
+        .as_ref()
+        .or(changed.0.as_ref())
+        .map(|r| r.name.clone().unwrap_or_else(|| r.id.clone()))
+        .unwrap_or_default();
+    let look = Look::of(&s.draft.values, &s.catalogue, &v);
+    let (mut before, mut after) = (look.clone(), look);
+    before.target = Target::of(changed.0.as_ref());
+    after.target = Target::of(changed.1.as_ref());
+    Some((name, before, after))
+}
+
+fn baseline(s: &State, v: &str) -> Baseline {
+    s.imported.get(v).cloned().unwrap_or_else(|| Baseline {
+        values: s.saved.get(v).cloned().unwrap_or_default(),
+        monitors: s.saved_monitors.get(v).cloned().unwrap_or_default(),
+        devices: s.saved_devices.get(v).cloned().unwrap_or_default(),
+        bindings: s.saved_bindings.get(v).cloned().unwrap_or_default(),
+        workspace_rules: s.saved_workspace_rules.get(v).cloned().unwrap_or_default(),
+        rules: s.saved_rules.get(v).cloned().unwrap_or_default(),
+        animations: s.saved_animations.get(v).cloned().unwrap_or_default(),
+        gestures: s.saved_gestures.get(v).cloned().unwrap_or_default(),
+        session: s.saved_session.get(v).cloned().unwrap_or_default(),
+    })
+}
+
 pub(super) fn rows(s: &State) -> Vec<Row> {
     let v = s.draft.version.clone();
-    let base = s.imported.get(&v).cloned().unwrap_or_else(|| Baseline {
-        values: s.saved.get(&v).cloned().unwrap_or_default(),
-        monitors: s.saved_monitors.get(&v).cloned().unwrap_or_default(),
-        devices: s.saved_devices.get(&v).cloned().unwrap_or_default(),
-        bindings: s.saved_bindings.get(&v).cloned().unwrap_or_default(),
-        workspace_rules: s.saved_workspace_rules.get(&v).cloned().unwrap_or_default(),
-        rules: s.saved_rules.get(&v).cloned().unwrap_or_default(),
-        animations: s.saved_animations.get(&v).cloned().unwrap_or_default(),
-        gestures: s.saved_gestures.get(&v).cloned().unwrap_or_default(),
-        session: s.saved_session.get(&v).cloned().unwrap_or_default(),
-    });
+    let base = baseline(s, &v);
     let live = Baseline::capture(s, &s.draft);
     let mut rows = value_rows(&base.values, &live.values);
     family(&mut rows, "Monitors", &base.monitors, &live.monitors, |m| {
@@ -143,7 +190,7 @@ pub(super) fn rows(s: &State) -> Vec<Row> {
         device::export_lua(d, &v)
     });
     family(&mut rows, "Bindings", &base.bindings, &live.bindings, |b| {
-        b.export_lua(&v)
+        bindings_text(b, &v)
     });
     family(
         &mut rows,
@@ -173,6 +220,20 @@ pub(super) fn rows(s: &State) -> Vec<Row> {
         |e| e.export_lua(&v),
     );
     rows
+}
+
+/// Lua binds plus the native `bind = …` lines of a `.conf` import.
+fn bindings_text(b: &binding::Draft, version: &str) -> Result<String, String> {
+    let native = b
+        .legacy
+        .as_ref()
+        .map(hyprland_editor_core::legacy_binding::export)
+        .transpose()?;
+    match (b.export_lua(version), native) {
+        (Ok(lua), Some(native)) => Ok(format!("{lua}\n{native}")),
+        (Err(_), Some(native)) => Ok(native),
+        (lua, None) => lua,
+    }
 }
 
 /// The editor a row opens; settings rows have none (the main list edits them).
@@ -210,6 +271,16 @@ pub(super) fn show(
     });
     intro.add_css_class("dim-label");
     content.append(&intro);
+    if let Some((name, before, after)) = rule_preview(&state.borrow()) {
+        let heading = super::label(&format!("Window rule effect: {name} (simulation)"));
+        heading.add_css_class("heading");
+        content.append(&heading);
+        let frame = gtk::Frame::new(None);
+        let area = super::settings_preview::widget(before, after);
+        area.set_content_height(180);
+        frame.set_child(Some(&area));
+        content.append(&frame);
+    }
     let list = gtk::ListBox::new();
     list.add_css_class("boxed-list");
     list.set_selection_mode(gtk::SelectionMode::None);
@@ -339,5 +410,39 @@ mod tests {
             ]
         );
         assert!(line_rows("Rules", "a\n", "a\n").is_empty());
+    }
+    #[test]
+    fn native_bind_changes_are_readable_rows() {
+        use hyprland_editor_core::{legacy_binding, BASELINE};
+        let report = legacy_binding::inspect(
+            "bind = SUPER, Q, exec, kitty\nbind = SUPER, E, exec, dolphin\n",
+        )
+        .unwrap();
+        let before = binding::Draft {
+            legacy: Some(report.draft.clone()),
+            ..Default::default()
+        };
+        let mut after = before.clone();
+        if let Some(legacy_binding::Entry::Bind { argument, .. }) =
+            after.legacy.as_mut().unwrap().entries.first_mut()
+        {
+            *argument = "foot".into();
+        } else {
+            panic!("no bind entry");
+        }
+        let mut rows = vec![];
+        family(&mut rows, "Bindings", &before, &after, |b| {
+            bindings_text(b, BASELINE)
+        });
+        let texts: Vec<_> = rows.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts.len(), 2, "{texts:?}");
+        assert!(
+            texts[0].starts_with("Removed: bind") && texts[0].contains("kitty"),
+            "{texts:?}"
+        );
+        assert!(
+            texts[1].starts_with("Added: bind") && texts[1].contains("foot"),
+            "{texts:?}"
+        );
     }
 }
