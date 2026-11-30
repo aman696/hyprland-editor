@@ -1124,16 +1124,27 @@ fn run_group(page: &adw::PreferencesPage, host: &gtk::Box) {
         } else {
             "Try on your desktop"
         })
-        .subtitle(if !installed {
-            "Install Quickshell to try it".to_string()
+        .subtitle(if installed {
+            trial_memory()
+                .unwrap_or_else(|| "Runs a temporary copy; edits follow while it runs.".into())
         } else {
-            run::trial_rss_kb(TRIAL).map_or_else(
-                || "Runs a temporary copy; edits follow while it runs.".into(),
-                |kb| format!("Trial uses {} MB of memory", (kb + 512) / 1024),
-            )
+            "Install Quickshell to try it".into()
         })
         .build();
     try_row.set_widget_name("custom-try");
+    if trying {
+        // The readout follows the running trial every 2 s while shown.
+        let row = try_row.downgrade();
+        gtk::glib::timeout_add_local(std::time::Duration::from_secs(2), move || {
+            match (row.upgrade(), trial_memory()) {
+                (Some(row), Some(text)) => {
+                    row.set_subtitle(&text);
+                    gtk::glib::ControlFlow::Continue
+                }
+                _ => gtk::glib::ControlFlow::Break,
+            }
+        });
+    }
     let button = gtk::Button::with_label(if trying { "Stop" } else { "Try" });
     button.set_valign(gtk::Align::Center);
     button.set_sensitive(installed);
@@ -1159,6 +1170,7 @@ fn run_group(page: &adw::PreferencesPage, host: &gtk::Box) {
     group.add(&try_row);
     let apply = adw::ActionRow::builder()
         .title("Apply")
+        .name("custom-apply")
         .subtitle(
             config_dir()
                 .map(|d| d.join("shell.qml").display().to_string())
@@ -1213,6 +1225,13 @@ fn run_group(page: &adw::PreferencesPage, host: &gtk::Box) {
     );
     group.add(&code);
     page.add(&group);
+}
+
+/// The running trial's memory, as text; also kept in the design file.
+fn trial_memory() -> Option<String> {
+    let mb = (run::trial_rss_kb(TRIAL)? + 512) / 1024;
+    super::theme_page::remember("custom", "quickshell", mb);
+    Some(format!("Trial uses {mb} MB of memory"))
 }
 
 /// Write the trial copy; return its folder.
@@ -1476,6 +1495,135 @@ pub(crate) fn test_page(parent: &adw::ApplicationWindow) {
     super::super::test_support::capture(&window, ".desktop-custom.png");
     window.destroy();
     store(&[]);
+}
+
+/// Runs Try and Apply against a real Quickshell (opt-in: `HYE_LIVE_QS=1`,
+/// with `quickshell` on PATH and a Wayland compositor in `WAYLAND_DISPLAY`).
+/// Apply writes under a temporary `XDG_CONFIG_HOME`.
+#[cfg(test)]
+pub(crate) fn test_live_quickshell(parent: &adw::ApplicationWindow) {
+    if std::env::var("HYE_LIVE_QS").as_deref() != Ok("1") {
+        return;
+    }
+    let wait = |what: &str, test: &dyn Fn() -> bool| {
+        let start = std::time::Instant::now();
+        while !test() {
+            let c = gtk::glib::MainContext::default();
+            while c.pending() {
+                c.iteration(false);
+            }
+            assert!(start.elapsed().as_secs() < 20, "timed out: {what}");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+    // Instances whose command line names `dir`, other than trials.
+    let instances = |dir: &str| -> Vec<i32> {
+        std::fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .filter_map(|e| {
+                let pid: i32 = e.file_name().to_str()?.parse().ok()?;
+                let argv = std::fs::read(e.path().join("cmdline")).ok()?;
+                let argv = String::from_utf8_lossy(&argv);
+                (argv.starts_with("quickshell\0") && argv.contains(dir)).then_some(pid)
+            })
+            .collect()
+    };
+    let home = super::super::test_support::TempDir::new("live-qs");
+    std::env::set_var("XDG_CONFIG_HOME", home.path());
+    let host = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let window = adw::Window::builder()
+        .transient_for(parent)
+        .default_width(760)
+        .default_height(1000)
+        .content(&gtk::ScrolledWindow::builder().child(&host).build())
+        .build();
+    window.present();
+    EDITOR.with(|ed| *ed.borrow_mut() = Editor::default());
+    store(&[canvas::starter("bar"), canvas::starter("widget")]);
+    show(&host);
+    let button = |label: &str| {
+        let row = find(
+            &host,
+            if label == "Apply" {
+                "custom-apply"
+            } else {
+                "custom-try"
+            },
+        )
+        .unwrap_or_else(|| panic!("{label} row"));
+        super::super::test_support::descendants(&row)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| b.label().as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("{label} button"))
+    };
+    assert!(button("Try").is_sensitive(), "quickshell must be on PATH");
+    button("Try").emit_clicked();
+    wait("trial starts", &|| run::trial_running(TRIAL));
+    // Still running after a few seconds: Quickshell loaded the config.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(run::trial_running(TRIAL), "the trial exited");
+    let trial_dir = run::trial_dir(TRIAL).unwrap();
+    assert!(std::fs::read_to_string(trial_dir.join("shell.qml"))
+        .unwrap()
+        .contains("// Desktop Clock"));
+    let readout = || {
+        find(&host, "custom-try")
+            .and_downcast::<adw::ActionRow>()
+            .and_then(|r| r.subtitle())
+            .unwrap_or_default()
+            .to_string()
+    };
+    wait("memory readout", &|| readout().contains("MB of memory"));
+    let readout = readout();
+    eprintln!("live Try readout: {readout}");
+    super::super::test_support::capture(&window, ".custom-trying.png");
+    button("Stop").emit_clicked();
+    wait("trial stops", &|| !run::trial_running(TRIAL));
+    button("Apply").emit_clicked();
+    let dir = config_dir().unwrap();
+    let file = dir.join("shell.qml");
+    assert!(file.starts_with(home.path()));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), qml());
+    let dir_text = dir.display().to_string();
+    wait("applied instance", &|| !instances(&dir_text).is_empty());
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let first = instances(&dir_text);
+    assert_eq!(first.len(), 1, "one applied instance");
+    // Apply again: a backup of the previous file, and the instance restarted.
+    edit(|s, _| s.name = "Renamed Bar".into());
+    button("Apply").emit_clicked();
+    wait("restarted instance", &|| {
+        let now = instances(&dir_text);
+        now.len() == 1 && now != first
+    });
+    let backups: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".bak"))
+        .collect();
+    assert_eq!(backups.len(), 1, "one backup");
+    assert!(std::fs::read_to_string(&file)
+        .unwrap()
+        .contains("// Renamed Bar"));
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert_eq!(
+        instances(&dir_text).len(),
+        1,
+        "the applied instance keeps running"
+    );
+    eprintln!(
+        "live Apply: {} (+ backup), instance {:?}",
+        file.display(),
+        instances(&dir_text)
+    );
+    for pid in instances(&dir_text) {
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+    }
+    window.destroy();
+    store(&[]);
+    std::env::remove_var("XDG_CONFIG_HOME");
 }
 
 #[cfg(test)]

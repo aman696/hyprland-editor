@@ -206,6 +206,7 @@ pub(super) fn forget_bar() {
 #[cfg(test)]
 pub(super) fn test_custom(window: &adw::ApplicationWindow) {
     custom_page::test_page(window);
+    custom_page::test_live_quickshell(window);
 }
 
 /// Fill `host` with a desktop section's page.
