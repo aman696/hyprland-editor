@@ -1,0 +1,944 @@
+//! Custom designs (phase I): surfaces the user lays out element by element,
+//! written as one Quickshell `shell.qml` (one process for the whole design).
+//!
+//! Stored in the design file under `parts.custom.options.surfaces`.
+//! Quickshell API used here was checked against quickshell 0.3.0's source:
+//! `PanelWindow` (anchors, margins, `exclusionMode`), `WlrLayershell.layer`,
+//! `Hyprland.dispatch`, `Hyprland.workspaces`/`activeToplevel`,
+//! `Quickshell.execDetached`, `SystemClock`, `UPower.displayDevice`,
+//! `Pipewire.defaultAudioSink`, `Networking.devices`, `SystemTray.items`,
+//! `FileView`, `Process` + `StdioCollector`.
+use super::quickshell::{colour, reindent, string};
+use super::theme::Tokens;
+use serde::{Deserialize, Serialize};
+
+/// Where a surface sits on each screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Place {
+    #[default]
+    Top,
+    Bottom,
+    Left,
+    Right,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    Center,
+}
+
+impl Place {
+    pub const ALL: [(Place, &'static str); 9] = [
+        (Place::Top, "Top edge"),
+        (Place::Bottom, "Bottom edge"),
+        (Place::Left, "Left edge"),
+        (Place::Right, "Right edge"),
+        (Place::TopLeft, "Top left corner"),
+        (Place::TopRight, "Top right corner"),
+        (Place::BottomLeft, "Bottom left corner"),
+        (Place::BottomRight, "Bottom right corner"),
+        (Place::Center, "Centre of the screen"),
+    ];
+    /// Edges can stretch along their length.
+    pub fn edge(self) -> bool {
+        matches!(
+            self,
+            Place::Top | Place::Bottom | Place::Left | Place::Right
+        )
+    }
+    /// A vertical edge: stretching runs top to bottom.
+    pub fn vertical(self) -> bool {
+        matches!(self, Place::Left | Place::Right)
+    }
+    fn anchors(self, span: bool) -> &'static str {
+        match (self, span) {
+            (Place::Top, true) => "anchors.top: true; anchors.left: true; anchors.right: true",
+            (Place::Bottom, true) => {
+                "anchors.bottom: true; anchors.left: true; anchors.right: true"
+            }
+            (Place::Left, true) => "anchors.left: true; anchors.top: true; anchors.bottom: true",
+            (Place::Right, true) => "anchors.right: true; anchors.top: true; anchors.bottom: true",
+            (Place::Top, false) => "anchors.top: true",
+            (Place::Bottom, false) => "anchors.bottom: true",
+            (Place::Left, false) => "anchors.left: true",
+            (Place::Right, false) => "anchors.right: true",
+            (Place::TopLeft, _) => "anchors.top: true; anchors.left: true",
+            (Place::TopRight, _) => "anchors.top: true; anchors.right: true",
+            (Place::BottomLeft, _) => "anchors.bottom: true; anchors.left: true",
+            (Place::BottomRight, _) => "anchors.bottom: true; anchors.right: true",
+            (Place::Center, _) => "",
+        }
+    }
+}
+
+/// The layer-shell layer: above windows, below them (desktop widgets), or
+/// above everything (on-screen displays).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Layer {
+    #[default]
+    Top,
+    Bottom,
+    Overlay,
+}
+
+/// What an edge-stretched surface keeps an element's position relative to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Align {
+    #[default]
+    Start,
+    Center,
+    End,
+}
+
+/// What a text element shows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub(crate) enum Source {
+    Static {
+        text: String,
+    },
+    /// A Qt date format such as `HH:mm` or `ddd d MMM`.
+    Clock {
+        format: String,
+    },
+    Window,
+    Battery,
+    Volume,
+    Brightness,
+    Network,
+    Cpu,
+    Memory,
+    /// A shell command's output, run once or every `interval` seconds.
+    Command {
+        command: String,
+        #[serde(default)]
+        interval: u32,
+    },
+}
+
+/// A value between 0 and 1 for a level bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Level {
+    Battery,
+    Volume,
+    Brightness,
+    Cpu,
+    Memory,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub(crate) enum Kind {
+    Text { source: Source },
+    Level { level: Level },
+    Workspaces,
+    Tray,
+    Image { path: String },
+    Shape { round: bool },
+}
+
+/// What a click or scroll does.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub(crate) enum Action {
+    #[default]
+    None,
+    /// A Hyprland dispatcher with its argument, e.g. `workspace +1`.
+    Dispatch {
+        dispatcher: String,
+    },
+    /// A shell command, started detached.
+    Command {
+        command: String,
+    },
+    ToggleMute,
+    VolumeUp,
+    VolumeDown,
+}
+
+/// Per-element overrides of the theme tokens; unset follows the theme.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Style {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radius: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<u32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub bold: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Element {
+    pub kind: Kind,
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+    #[serde(default)]
+    pub align: Align,
+    #[serde(default)]
+    pub style: Style,
+    #[serde(default)]
+    pub on_click: Action,
+    #[serde(default)]
+    pub on_scroll_up: Action,
+    #[serde(default)]
+    pub on_scroll_down: Action,
+}
+
+impl Element {
+    pub fn new(kind: Kind, x: i32, y: i32, w: u32, h: u32) -> Element {
+        Element {
+            kind,
+            x,
+            y,
+            w,
+            h,
+            align: Align::Start,
+            style: Style::default(),
+            on_click: Action::None,
+            on_scroll_up: Action::None,
+            on_scroll_down: Action::None,
+        }
+    }
+}
+
+/// One custom surface: a bar, panel, corner widget or overlay.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Surface {
+    pub name: String,
+    pub place: Place,
+    /// Stretch along its edge (edges only).
+    pub span: bool,
+    /// The designed size; a stretched surface keeps elements by their `align`.
+    pub width: u32,
+    pub height: u32,
+    pub margin: u32,
+    pub layer: Layer,
+    /// Keep windows out of its area (edges only).
+    pub reserve: bool,
+    /// Draw the theme background behind it.
+    pub background: bool,
+    pub elements: Vec<Element>,
+}
+
+impl Default for Surface {
+    fn default() -> Self {
+        Surface {
+            name: "My Bar".into(),
+            place: Place::Top,
+            span: true,
+            width: 1280,
+            height: 36,
+            margin: 0,
+            layer: Layer::Top,
+            reserve: true,
+            background: true,
+            elements: vec![],
+        }
+    }
+}
+
+/// The surfaces stored in a design part's options.
+pub(crate) fn surfaces(options: &serde_json::Map<String, serde_json::Value>) -> Vec<Surface> {
+    options
+        .get("surfaces")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn store(options: &mut serde_json::Map<String, serde_json::Value>, list: &[Surface]) {
+    options.insert(
+        "surfaces".into(),
+        serde_json::to_value(list).unwrap_or_default(),
+    );
+}
+
+/// Which shared readers a design needs.
+#[derive(Default)]
+struct Needs {
+    clock: bool,
+    seconds: bool,
+    audio: bool,
+    battery: bool,
+    network: bool,
+    cpu: bool,
+    memory: bool,
+    brightness: bool,
+    tray: bool,
+    layers: bool,
+    commands: Vec<(String, u32)>,
+}
+
+fn needs(list: &[Surface]) -> Needs {
+    let mut n = Needs::default();
+    for s in list {
+        n.layers |= s.layer != Layer::Top;
+        for e in &s.elements {
+            let level = |l: Level, n: &mut Needs| match l {
+                Level::Battery => n.battery = true,
+                Level::Volume => n.audio = true,
+                Level::Brightness => n.brightness = true,
+                Level::Cpu => n.cpu = true,
+                Level::Memory => n.memory = true,
+            };
+            match &e.kind {
+                Kind::Text { source } => match source {
+                    Source::Clock { format } => {
+                        n.clock = true;
+                        n.seconds |= format.contains('s');
+                    }
+                    Source::Battery => level(Level::Battery, &mut n),
+                    Source::Volume => level(Level::Volume, &mut n),
+                    Source::Brightness => level(Level::Brightness, &mut n),
+                    Source::Cpu => level(Level::Cpu, &mut n),
+                    Source::Memory => level(Level::Memory, &mut n),
+                    Source::Network => n.network = true,
+                    Source::Command { command, interval } => {
+                        if !n.commands.iter().any(|(c, _)| c == command) {
+                            n.commands.push((command.clone(), *interval));
+                        }
+                    }
+                    Source::Static { .. } | Source::Window => {}
+                },
+                Kind::Level { level: l } => level(*l, &mut n),
+                Kind::Tray => n.tray = true,
+                Kind::Workspaces | Kind::Image { .. } | Kind::Shape { .. } => {}
+            }
+            for a in [&e.on_click, &e.on_scroll_up, &e.on_scroll_down] {
+                n.audio |= matches!(
+                    a,
+                    Action::ToggleMute | Action::VolumeUp | Action::VolumeDown
+                );
+            }
+        }
+    }
+    n
+}
+
+/// The first backlight device, read when the QML is written.
+fn backlight_device() -> Option<String> {
+    let mut names: Vec<String> = std::fs::read_dir("/sys/class/backlight")
+        .ok()?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names.into_iter().next()
+}
+
+const AUDIO: &str =
+    "(Pipewire.defaultAudioSink && Pipewire.defaultAudioSink.audio ? Pipewire.defaultAudioSink.audio : null)";
+
+/// A 0–1 JavaScript expression for `level`.
+fn level_expr(level: Level) -> String {
+    match level {
+        Level::Battery => "UPower.displayDevice.percentage".into(),
+        Level::Volume => format!("({AUDIO} ? {AUDIO}.volume : 0)"),
+        Level::Brightness => {
+            "(backlightMax.text() ? Number(backlight.text()) / Number(backlightMax.text()) : 0)"
+                .into()
+        }
+        Level::Cpu => "cpuState.usage".into(),
+        Level::Memory => "memState.used".into(),
+    }
+}
+
+fn percent(level: Level) -> String {
+    format!("Math.round({} * 100) + \"%\"", level_expr(level))
+}
+
+/// The id of a command's process: one per distinct command.
+fn command_id(list: &[(String, u32)], command: &str) -> String {
+    let i = list.iter().position(|(c, _)| c == command).unwrap_or(0);
+    format!("command{i}")
+}
+
+/// A JavaScript string expression for `source`.
+fn text_expr(source: &Source, commands: &[(String, u32)]) -> String {
+    match source {
+        Source::Static { text } => string(text),
+        Source::Clock { format } => format!("Qt.formatDateTime(clock.date, {})", string(format)),
+        Source::Window => "(Hyprland.activeToplevel ? Hyprland.activeToplevel.title : \"\")".into(),
+        Source::Battery => percent(Level::Battery),
+        Source::Volume => format!(
+            "(!{AUDIO} ? \"\" : {AUDIO}.muted ? \"Muted\" : Math.round({AUDIO}.volume * 100) + \"%\")"
+        ),
+        Source::Brightness => percent(Level::Brightness),
+        Source::Cpu => percent(Level::Cpu),
+        Source::Memory => percent(Level::Memory),
+        Source::Network => "(Networking.devices.values.some(d => d.connected && d.type === DeviceType.Wifi) ? \"Wi-Fi\" : Networking.devices.values.some(d => d.connected) ? \"Wired\" : \"Offline\")".into(),
+        Source::Command { command, .. } => {
+            format!("{}Out.text.trim()", command_id(commands, command))
+        }
+    }
+}
+
+/// JavaScript statements for `action`, or None.
+fn action_js(action: &Action) -> Option<String> {
+    Some(match action {
+        Action::None => return None,
+        Action::Dispatch { dispatcher } => format!("Hyprland.dispatch({})", string(dispatcher)),
+        Action::Command { command } => {
+            format!(
+                "Quickshell.execDetached([\"sh\", \"-c\", {}])",
+                string(command)
+            )
+        }
+        Action::ToggleMute => format!("if ({AUDIO}) {AUDIO}.muted = !{AUDIO}.muted"),
+        Action::VolumeUp => {
+            format!("if ({AUDIO}) {AUDIO}.volume = Math.min(1, {AUDIO}.volume + 0.05)")
+        }
+        Action::VolumeDown => {
+            format!("if ({AUDIO}) {AUDIO}.volume = Math.max(0, {AUDIO}.volume - 0.05)")
+        }
+    })
+}
+
+/// The element's position expressions inside a surface designed at
+/// `size` but possibly stretched: `align` keeps its distance to that edge.
+fn position(e: &Element, s: &Surface) -> (String, String) {
+    let along = |offset: i32, designed: u32, axis: &str| match e.align {
+        Align::Start => offset.to_string(),
+        Align::Center => format!("(parent.{axis} - {designed}) / 2 + {offset}"),
+        Align::End => format!(
+            "parent.{axis} - {}",
+            i64::from(designed) - i64::from(offset)
+        ),
+    };
+    let stretch = s.span && s.place.edge();
+    if stretch && !s.place.vertical() {
+        (along(e.x, s.width, "width"), e.y.to_string())
+    } else if stretch {
+        (e.x.to_string(), along(e.y, s.height, "height"))
+    } else {
+        (e.x.to_string(), e.y.to_string())
+    }
+}
+
+fn element_qml(e: &Element, s: &Surface, t: &Tokens, commands: &[(String, u32)]) -> String {
+    let (x, y) = position(e, s);
+    let fg = colour(e.style.color.as_deref().unwrap_or(&t.text), 1.);
+    let radius = e.style.radius.unwrap_or(t.radius).min(e.w.min(e.h) / 2);
+    let size = e.style.font_size.unwrap_or(t.font_size).max(6);
+    let weight = if e.style.bold { 700 } else { t.font_weight };
+    let font = format!(
+        "font.family: {}; font.pixelSize: {size}; font.weight: {weight}",
+        string(&t.font)
+    );
+    let mut out = format!("Item {{\nx: {x}; y: {y}; width: {}; height: {}\n", e.w, e.h);
+    if let Some(bg) = &e.style.background {
+        if !matches!(e.kind, Kind::Shape { .. }) {
+            out.push_str(&format!(
+                "Rectangle {{ anchors.fill: parent; color: {}; radius: {radius} }}\n",
+                colour(bg, 1.)
+            ));
+        }
+    }
+    match &e.kind {
+        Kind::Text { source } => out.push_str(&format!(
+            "Text {{\nanchors.fill: parent\nhorizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter\nelide: Text.ElideRight\ncolor: {fg}; {font}\ntext: {}\n}}\n",
+            text_expr(source, commands)
+        )),
+        Kind::Level { level } => {
+            let fill = colour(e.style.color.as_deref().unwrap_or(&t.accent), 1.);
+            let track = colour(&t.muted, 0.35);
+            out.push_str(&format!(
+                "Rectangle {{ anchors.fill: parent; color: {track}; radius: {radius} }}\nRectangle {{\nheight: parent.height; radius: {radius}; color: {fill}\nwidth: parent.width * Math.max(0, Math.min(1, {}))\n}}\n",
+                level_expr(*level)
+            ));
+        }
+        Kind::Workspaces => {
+            let cell = e.h.max(8);
+            out.push_str(&format!(
+                "Row {{\nanchors.verticalCenter: parent.verticalCenter\nspacing: 4\nRepeater {{\nmodel: Hyprland.workspaces\ndelegate: Rectangle {{\nid: ws\nrequired property var modelData\nvisible: modelData.id > 0\nwidth: Math.max(label.implicitWidth + 12, {cell}); height: {cell}; radius: {r}\ncolor: modelData.focused ? {accent} : \"transparent\"\nText {{\nid: label\nanchors.centerIn: parent\ntext: ws.modelData.name\ncolor: ws.modelData.focused ? {on} : {fg}\n{font}\n}}\nMouseArea {{ anchors.fill: parent; onClicked: ws.modelData.activate() }}\n}}\n}}\n}}\n",
+                r = radius.min(cell / 2),
+                accent = colour(&t.accent, 1.),
+                on = colour(&t.accent_text, 1.),
+            ));
+        }
+        Kind::Tray => out.push_str(&format!(
+            "Row {{\nanchors.verticalCenter: parent.verticalCenter\nspacing: 6\nRepeater {{\nmodel: SystemTray.items\ndelegate: IconImage {{\nid: item\nrequired property var modelData\nsource: modelData.icon\nimplicitSize: {}\nMouseArea {{\nanchors.fill: parent\nacceptedButtons: Qt.LeftButton | Qt.RightButton\nonClicked: (mouse) => mouse.button === Qt.LeftButton ? item.modelData.activate() : item.modelData.secondaryActivate()\n}}\n}}\n}}\n}}\n",
+            e.h.clamp(8, 64)
+        )),
+        // Decoded at its shown size, so a large picture costs little memory.
+        Kind::Image { path } => out.push_str(&format!(
+            "Image {{\nanchors.fill: parent\nsource: {}\nfillMode: Image.PreserveAspectCrop\nsourceSize.width: {}; sourceSize.height: {}\nasynchronous: true\n}}\n",
+            string(&format!("file://{path}")),
+            e.w,
+            e.h
+        )),
+        Kind::Shape { round } => out.push_str(&format!(
+            "Rectangle {{ anchors.fill: parent; color: {}; radius: {} }}\n",
+            colour(e.style.background.as_deref().unwrap_or(&t.accent), 1.),
+            if *round { e.w.min(e.h) / 2 } else { radius }
+        )),
+    }
+    let click = action_js(&e.on_click);
+    let up = action_js(&e.on_scroll_up);
+    let down = action_js(&e.on_scroll_down);
+    if click.is_some() || up.is_some() || down.is_some() {
+        out.push_str("MouseArea {\nanchors.fill: parent\n");
+        if let Some(js) = click {
+            out.push_str(&format!("onClicked: {{ {js} }}\n"));
+        }
+        if up.is_some() || down.is_some() {
+            out.push_str(&format!(
+                "onWheel: (wheel) => {{ if (wheel.angleDelta.y > 0) {{ {} }} else {{ {} }} }}\n",
+                up.unwrap_or_default(),
+                down.unwrap_or_default()
+            ));
+        }
+        out.push_str("}\n");
+    }
+    out.push_str("}\n");
+    out
+}
+
+/// The `shell.qml` for every surface in `list`, drawn with tokens `t`.
+pub(crate) fn shell_qml(list: &[Surface], t: &Tokens, title: &str) -> String {
+    let n = needs(list);
+    let brightness = if n.brightness {
+        backlight_device()
+    } else {
+        None
+    };
+    let mut imports = vec!["QtQuick", "Quickshell", "Quickshell.Hyprland"];
+    if n.battery {
+        imports.push("Quickshell.Services.UPower");
+    }
+    if n.audio {
+        imports.push("Quickshell.Services.Pipewire");
+    }
+    if n.network {
+        imports.push("Quickshell.Networking");
+    }
+    let reads = n.cpu || n.memory || brightness.is_some();
+    if reads || !n.commands.is_empty() {
+        imports.push("Quickshell.Io");
+    }
+    if n.layers {
+        imports.push("Quickshell.Wayland");
+    }
+    if n.tray {
+        imports.push("Quickshell.Services.SystemTray");
+        imports.push("Quickshell.Widgets");
+    }
+    let mut out = format!(
+        "pragma ComponentBehavior: Bound\n// Custom design written by hyprland-editor for the desktop design {}.\n// Edits made here are replaced the next time the design is applied from the editor.\n",
+        string(title)
+    );
+    for i in &imports {
+        out.push_str(&format!("import {i}\n"));
+    }
+    out.push_str("\nShellRoot {\n");
+    if n.clock {
+        out.push_str(&format!(
+            "SystemClock {{ id: clock; precision: SystemClock.{} }}\n",
+            if n.seconds { "Seconds" } else { "Minutes" }
+        ));
+    }
+    if n.audio {
+        out.push_str("PwObjectTracker { objects: [Pipewire.defaultAudioSink] }\n");
+    }
+    if reads {
+        // File reads every 5 s; no process per tick.
+        let mut reload = vec![];
+        if n.cpu {
+            out.push_str("QtObject { id: cpuState; property real usage: 0; property real idle: 0; property real total: 0 }\nFileView {\nid: procStat\npath: \"/proc/stat\"\nonLoaded: {\nconst f = text().split(\"\\n\")[0].trim().split(/\\s+/).slice(1).map(Number);\nconst idle = f[3] + (f[4] || 0);\nconst total = f.reduce((a, b) => a + b, 0);\nif (cpuState.total > 0 && total > cpuState.total)\ncpuState.usage = 1 - (idle - cpuState.idle) / (total - cpuState.total);\ncpuState.idle = idle;\ncpuState.total = total;\n}\n}\n");
+            reload.push("procStat.reload()");
+        }
+        if n.memory {
+            out.push_str("QtObject { id: memState; property real used: 0 }\nFileView {\nid: procMem\npath: \"/proc/meminfo\"\nonLoaded: {\nlet total = 0, avail = 0;\nfor (const line of text().split(\"\\n\")) {\nconst p = line.split(/\\s+/);\nif (p[0] === \"MemTotal:\") total = Number(p[1]);\nelse if (p[0] === \"MemAvailable:\") avail = Number(p[1]);\n}\nif (total) memState.used = 1 - avail / total;\n}\n}\n");
+            reload.push("procMem.reload()");
+        }
+        if let Some(device) = &brightness {
+            let dir = format!("/sys/class/backlight/{device}");
+            out.push_str(&format!(
+                "FileView {{ id: backlight; path: {} }}\nFileView {{ id: backlightMax; path: {} }}\n",
+                string(&format!("{dir}/brightness")),
+                string(&format!("{dir}/max_brightness"))
+            ));
+            reload.push("backlight.reload()");
+        }
+        out.push_str(&format!(
+            "Timer {{ interval: 5000; running: true; repeat: true; onTriggered: {{ {} }} }}\n",
+            reload.join("; ")
+        ));
+    }
+    if n.brightness && brightness.is_none() {
+        // No backlight on this machine: brightness reads stay empty.
+        out.push_str("QtObject { id: backlight; function text() { return \"\" } }\nQtObject { id: backlightMax; function text() { return \"\" } }\n");
+    }
+    for (i, (command, interval)) in n.commands.iter().enumerate() {
+        out.push_str(&format!(
+            "Process {{ id: command{i}; command: [\"sh\", \"-c\", {}]; running: true; stdout: StdioCollector {{ id: command{i}Out }} }}\n",
+            string(command)
+        ));
+        if *interval > 0 {
+            out.push_str(&format!(
+                "Timer {{ interval: {}; running: true; repeat: true; onTriggered: command{i}.running = true }}\n",
+                interval.max(&1) * 1000
+            ));
+        }
+    }
+    for s in list {
+        let stretch = s.span && s.place.edge();
+        let size = match (stretch, s.place.vertical()) {
+            (true, false) => format!("implicitHeight: {}", s.height),
+            (true, true) => format!("implicitWidth: {}", s.width),
+            _ => format!("implicitWidth: {}; implicitHeight: {}", s.width, s.height),
+        };
+        let mut window = format!(
+            "\n// {}\nVariants {{\nmodel: Quickshell.screens\nPanelWindow {{\nrequired property var modelData\nscreen: modelData\n{}\n{size}\nmargins.top: {m}; margins.bottom: {m}; margins.left: {m}; margins.right: {m}\ncolor: \"transparent\"\n",
+            s.name.replace('\n', " "),
+            s.place.anchors(stretch),
+            m = s.margin
+        );
+        if !(s.reserve && s.place.edge()) {
+            window.push_str("exclusionMode: ExclusionMode.Ignore\n");
+        }
+        match s.layer {
+            Layer::Top => {}
+            Layer::Bottom => window.push_str("WlrLayershell.layer: WlrLayer.Bottom\n"),
+            Layer::Overlay => window.push_str("WlrLayershell.layer: WlrLayer.Overlay\n"),
+        }
+        if s.background {
+            window.push_str(&format!(
+                "Rectangle {{ anchors.fill: parent; color: {}; radius: {} }}\n",
+                colour(&t.background, t.opacity),
+                t.radius.min(s.width.min(s.height) / 2)
+            ));
+        }
+        for e in &s.elements {
+            window.push_str(&element_qml(e, s, t, &n.commands));
+        }
+        window.push_str("}\n}\n");
+        out.push_str(&window);
+    }
+    out.push_str("}\n");
+    reindent(&out)
+}
+
+/// A starting point for a new surface of each kind.
+pub(crate) fn starter(kind: &str) -> Surface {
+    let text = |source: Source, x, w| Element::new(Kind::Text { source }, x, 0, w, 36);
+    match kind {
+        "widget" => Surface {
+            name: "Desktop Clock".into(),
+            place: Place::TopRight,
+            span: false,
+            width: 260,
+            height: 120,
+            margin: 40,
+            layer: Layer::Bottom,
+            reserve: false,
+            background: false,
+            elements: vec![
+                Element {
+                    style: Style {
+                        font_size: Some(48),
+                        bold: true,
+                        ..Style::default()
+                    },
+                    ..Element::new(
+                        Kind::Text {
+                            source: Source::Clock {
+                                format: "HH:mm".into(),
+                            },
+                        },
+                        0,
+                        0,
+                        260,
+                        72,
+                    )
+                },
+                Element::new(
+                    Kind::Text {
+                        source: Source::Clock {
+                            format: "dddd d MMMM".into(),
+                        },
+                    },
+                    0,
+                    76,
+                    260,
+                    32,
+                ),
+            ],
+        },
+        "panel" => Surface {
+            name: "Side Panel".into(),
+            place: Place::Right,
+            span: true,
+            width: 320,
+            height: 720,
+            margin: 8,
+            layer: Layer::Top,
+            reserve: false,
+            background: true,
+            elements: vec![
+                Element::new(
+                    Kind::Text {
+                        source: Source::Clock {
+                            format: "HH:mm".into(),
+                        },
+                    },
+                    16,
+                    16,
+                    288,
+                    48,
+                ),
+                Element::new(
+                    Kind::Text {
+                        source: Source::Volume,
+                    },
+                    16,
+                    80,
+                    80,
+                    24,
+                ),
+                Element::new(
+                    Kind::Level {
+                        level: Level::Volume,
+                    },
+                    104,
+                    88,
+                    200,
+                    8,
+                ),
+                Element::new(
+                    Kind::Text {
+                        source: Source::Cpu,
+                    },
+                    16,
+                    112,
+                    80,
+                    24,
+                ),
+                Element::new(Kind::Level { level: Level::Cpu }, 104, 120, 200, 8),
+                Element::new(
+                    Kind::Text {
+                        source: Source::Memory,
+                    },
+                    16,
+                    144,
+                    80,
+                    24,
+                ),
+                Element::new(
+                    Kind::Level {
+                        level: Level::Memory,
+                    },
+                    104,
+                    152,
+                    200,
+                    8,
+                ),
+            ],
+        },
+        _ => Surface {
+            elements: vec![
+                Element::new(Kind::Workspaces, 8, 4, 200, 28),
+                Element {
+                    align: Align::Center,
+                    ..text(Source::Window, 440, 400)
+                },
+                Element {
+                    align: Align::End,
+                    on_click: Action::ToggleMute,
+                    on_scroll_up: Action::VolumeUp,
+                    on_scroll_down: Action::VolumeDown,
+                    ..text(Source::Volume, 1080, 80)
+                },
+                Element {
+                    align: Align::End,
+                    ..text(
+                        Source::Clock {
+                            format: "HH:mm".into(),
+                        },
+                        1180,
+                        92,
+                    )
+                },
+            ],
+            ..Surface::default()
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn balanced(qml: &str) -> bool {
+        let (mut depth, mut in_string, mut escaped) = (0i32, false, false);
+        for c in qml.chars() {
+            if in_string {
+                match (escaped, c) {
+                    (true, _) => escaped = false,
+                    (false, '\\') => escaped = true,
+                    (false, '"') => in_string = false,
+                    _ => {}
+                }
+                continue;
+            }
+            match c {
+                '"' => in_string = true,
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+            if depth < 0 {
+                return false;
+            }
+        }
+        depth == 0 && !in_string
+    }
+    #[test]
+    fn starters_generate_balanced_qml_in_one_process() {
+        let list = vec![starter("bar"), starter("panel"), starter("widget")];
+        let qml = shell_qml(&list, &Tokens::default(), "Test");
+        assert!(balanced(&qml), "{qml}");
+        assert_eq!(qml.matches("PanelWindow {").count(), 3);
+        assert_eq!(qml.matches("ShellRoot").count(), 1);
+        assert!(
+            qml.contains("import Quickshell.Wayland")
+                && qml.contains("WlrLayershell.layer: WlrLayer.Bottom")
+        );
+        assert!(qml.contains("precision: SystemClock.Minutes"));
+        assert!(qml.contains("procStat.reload()") && qml.contains("procMem.reload()"));
+        assert!(qml.contains("onWheel"));
+    }
+    #[test]
+    fn stretched_surfaces_keep_elements_by_their_edge() {
+        let s = starter("bar");
+        let qml = shell_qml(std::slice::from_ref(&s), &Tokens::default(), "x");
+        // The clock is designed 1180 px into a 1280 px bar, aligned to the end.
+        assert!(
+            qml.contains("x: parent.width - 100; y: 0; width: 92"),
+            "{qml}"
+        );
+        assert!(qml.contains("x: (parent.width - 1280) / 2 + 440"));
+        assert!(qml.contains("anchors.top: true; anchors.left: true; anchors.right: true"));
+        assert!(!qml.contains("ExclusionMode.Ignore"));
+    }
+    #[test]
+    fn actions_and_commands() {
+        let mut s = Surface {
+            span: false,
+            place: Place::Center,
+            ..Surface::default()
+        };
+        let mut e = Element::new(
+            Kind::Text {
+                source: Source::Command {
+                    command: "date +%s".into(),
+                    interval: 30,
+                },
+            },
+            0,
+            0,
+            100,
+            30,
+        );
+        e.on_click = Action::Dispatch {
+            dispatcher: "workspace +1".into(),
+        };
+        e.on_scroll_up = Action::Command {
+            command: "notify-send hi".into(),
+        };
+        s.elements = vec![e.clone(), e];
+        let qml = shell_qml(&[s], &Tokens::default(), "x");
+        assert!(balanced(&qml));
+        assert_eq!(
+            qml.matches("Process {").count(),
+            1,
+            "one process per distinct command"
+        );
+        assert!(qml.contains("interval: 30000"));
+        assert!(qml.contains("Hyprland.dispatch(\"workspace +1\")"));
+        assert!(qml.contains("Quickshell.execDetached([\"sh\", \"-c\", \"notify-send hi\"])"));
+        assert!(qml.contains("exclusionMode: ExclusionMode.Ignore"));
+        assert!(!qml.contains("Pipewire"));
+    }
+    #[test]
+    fn surfaces_round_trip_through_part_options() {
+        let list = vec![starter("bar"), starter("widget")];
+        let mut options = serde_json::Map::new();
+        store(&mut options, &list);
+        assert_eq!(surfaces(&options), list);
+        assert!(surfaces(&serde_json::Map::new()).is_empty());
+    }
+}
+
+/// Writes the starter designs for checking with `qmllint` or a real Quickshell:
+/// `HYE_CANVAS_OUT=<dir> cargo test -p hyprland-editor --bin hyprland-editor dump_canvas -- --ignored`.
+#[cfg(test)]
+#[test]
+#[ignore]
+fn dump_canvas_samples() {
+    let Some(dir) = std::env::var_os("HYE_CANVAS_OUT").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let mut list = vec![starter("bar"), starter("panel"), starter("widget")];
+    list[0]
+        .elements
+        .push(Element::new(Kind::Tray, 900, 4, 120, 28));
+    list[1].elements.push(Element::new(
+        Kind::Text {
+            source: Source::Battery,
+        },
+        16,
+        180,
+        80,
+        24,
+    ));
+    list[1].elements.push(Element::new(
+        Kind::Level {
+            level: Level::Brightness,
+        },
+        104,
+        188,
+        200,
+        8,
+    ));
+    list[1].elements.push(Element::new(
+        Kind::Text {
+            source: Source::Network,
+        },
+        16,
+        212,
+        120,
+        24,
+    ));
+    list[1]
+        .elements
+        .push(Element::new(Kind::Shape { round: true }, 16, 250, 40, 40));
+    list[1].elements.push(Element::new(
+        Kind::Image {
+            path: "/usr/share/pixmaps/x.png".into(),
+        },
+        64,
+        250,
+        40,
+        40,
+    ));
+    list[2].elements[0].on_click = Action::Dispatch {
+        dispatcher: "workspace 1".into(),
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("shell.qml"),
+        shell_qml(&list, &Tokens::default(), "Samples"),
+    )
+    .unwrap();
+}

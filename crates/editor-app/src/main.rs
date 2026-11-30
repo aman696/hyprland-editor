@@ -1610,6 +1610,7 @@ fn test_desktop(window: &adw::ApplicationWindow) {
         .contains("\"position\": \"left\""));
     desktop::forget_bar();
     desktop::theme::save_now();
+    desktop::test_custom(window);
     desktop::theme::forget();
 }
 /// Lock Screen: a switch edits hyprlock.conf in memory; Save writes it with a backup.

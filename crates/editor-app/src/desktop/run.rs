@@ -156,6 +156,31 @@ pub(crate) fn start_trial(binary: &'static str, args: &[String]) -> Result<(), S
     }
 }
 
+/// Run a trial of `binary` under its own `key`, next to the user's own
+/// instances (nothing of theirs is stopped). [`stop_trial`],
+/// [`trial_running`] and [`trial_rss_kb`] take the key.
+pub(crate) fn start_side_trial(
+    key: &'static str,
+    binary: &str,
+    args: &[String],
+) -> Result<(), String> {
+    if let Some(mut trial) = TRIALS.with(|t| t.borrow_mut().remove(key)) {
+        let _ = trial.child.kill();
+        let _ = trial.child.wait();
+    }
+    let child = spawn_detached(binary, args)?;
+    TRIALS.with(|t| {
+        t.borrow_mut().insert(
+            key,
+            Trial {
+                child,
+                restore: vec![],
+            },
+        )
+    });
+    Ok(())
+}
+
 pub(crate) fn trial_running(binary: &str) -> bool {
     TRIALS.with(|t| {
         t.borrow_mut()

@@ -63,7 +63,7 @@ pub(crate) fn backlight_device(bar: &Bar) -> Option<String> {
 }
 
 /// A QML colour literal: `"#rrggbb"`, or `"#aarrggbb"` below full opacity.
-fn colour(c: &str, alpha: f64) -> String {
+pub(crate) fn colour(c: &str, alpha: f64) -> String {
     let (h, a) = hex(c).unwrap_or_else(|| ("#808080".into(), 1.));
     let a = (a * alpha).clamp(0., 1.);
     if a >= 0.999 {
@@ -74,7 +74,7 @@ fn colour(c: &str, alpha: f64) -> String {
 }
 
 /// A QML string literal.
-fn string(s: &str) -> String {
+pub(crate) fn string(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
 }
 
@@ -613,7 +613,7 @@ pub(crate) fn shell_qml(bar: &Bar, t: &Tokens, design: &str, title: &str) -> Str
 }
 
 /// Indent each line by its brace depth (four spaces), ignoring braces in strings.
-fn reindent(qml: &str) -> String {
+pub(crate) fn reindent(qml: &str) -> String {
     let mut out = String::with_capacity(qml.len());
     let mut depth = 0usize;
     for line in qml.lines() {

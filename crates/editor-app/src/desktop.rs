@@ -3,6 +3,8 @@
 //! major tools for its part, says which are installed and how to install the
 //! rest, and hosts that part's designer.
 mod bar_page;
+pub(crate) mod canvas;
+mod custom_page;
 pub(crate) mod idle;
 mod launcher_page;
 pub(crate) mod lock_design;
@@ -32,7 +34,7 @@ pub(super) struct Section {
 }
 
 /// Sidebar order. `lockscreen` is built by `lockscreen.rs`, the rest here.
-pub(super) const SECTIONS: [Section; 7] = [
+pub(super) const SECTIONS: [Section; 8] = [
     Section {
         name: "theme",
         title: "Theme",
@@ -82,6 +84,13 @@ pub(super) const SECTIONS: [Section; 7] = [
         icon: "system-shutdown-symbolic",
         description: "The menu for locking, logging out, suspending, rebooting and shutting down.",
         tools: &[tools::WLEAVE, tools::WLOGOUT],
+    },
+    Section {
+        name: "custom",
+        title: "Custom",
+        icon: "applications-engineering-symbolic",
+        description: "Bars, panels and desktop widgets you design yourself, run by Quickshell.",
+        tools: &[tools::QUICKSHELL],
     },
 ];
 
@@ -194,6 +203,11 @@ pub(super) fn forget_bar() {
     bar_page::forget();
 }
 
+#[cfg(test)]
+pub(super) fn test_custom(window: &adw::ApplicationWindow) {
+    custom_page::test_page(window);
+}
+
 /// Fill `host` with a desktop section's page.
 pub(super) fn show(host: &gtk::Box, section: &Section) {
     while let Some(child) = host.first_child() {
@@ -206,6 +220,7 @@ pub(super) fn show(host: &gtk::Box, section: &Section) {
         "notifications" => return notifications_page::show(host),
         "wallpaper" => return wallpaper_page::show(host),
         "power" => return power_page::show(host),
+        "custom" => return custom_page::show(host),
         _ => {}
     }
     let page = page(section);
@@ -234,12 +249,21 @@ mod tests {
     #[test]
     fn every_section_lists_tools_with_unique_ids() {
         let mut ids = std::collections::BTreeSet::new();
-        for s in SECTIONS.iter().filter(|s| s.name != "theme") {
+        // Custom designs run on the Bar's Quickshell, so they list it again.
+        for s in SECTIONS
+            .iter()
+            .filter(|s| !["theme", "custom"].contains(&s.name))
+        {
             assert!(!s.tools.is_empty(), "{}", s.name);
             for t in s.tools {
                 assert!(ids.insert(t.id), "{} listed twice", t.id);
             }
         }
         assert!(section("lockscreen").is_some());
+        assert!(section("custom")
+            .unwrap()
+            .tools
+            .iter()
+            .all(|t| ids.contains(t.id)));
     }
 }

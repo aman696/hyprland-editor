@@ -1,0 +1,1512 @@
+//! The Custom page (phase I): lay out your own bars, panels and desktop
+//! widgets on a drawn canvas; written as one Quickshell `shell.qml`.
+use super::canvas::{self, Action, Align, Element, Kind, Layer, Level, Place, Source, Surface};
+use super::{run, theme};
+use adw::prelude::*;
+use gtk::cairo;
+use std::{cell::RefCell, rc::Rc};
+
+/// The trial key and the applied config's folder name.
+const TRIAL: &str = "quickshell-custom";
+const DIR: &str = "quickshell/hyprland-editor-custom";
+
+/// What the page is editing; the surfaces themselves live in the design file.
+#[derive(Default)]
+struct Editor {
+    surface: usize,
+    element: Option<usize>,
+}
+
+thread_local! {
+    static EDITOR: RefCell<Editor> = RefCell::new(Editor::default());
+}
+
+fn load() -> Vec<Surface> {
+    theme::with(|c| canvas::surfaces(&c.design.part("custom").options))
+}
+
+fn store(list: &[Surface]) {
+    theme::with(|c| {
+        let part = c.design.part("custom");
+        part.program = Some("quickshell".into());
+        canvas::store(&mut part.options, list);
+    });
+    theme::save_later();
+}
+
+/// Change the edited surface's data and keep it.
+fn edit(f: impl FnOnce(&mut Surface, Option<usize>)) {
+    let mut list = load();
+    let (s, e) = EDITOR.with(|ed| {
+        let ed = ed.borrow();
+        (ed.surface, ed.element)
+    });
+    if let Some(surface) = list.get_mut(s) {
+        f(surface, e.filter(|i| *i < surface.elements.len()));
+        store(&list);
+    }
+}
+
+fn edit_element(f: impl FnOnce(&mut Element)) {
+    edit(|s, e| {
+        if let Some(e) = e.and_then(|i| s.elements.get_mut(i)) {
+            f(e);
+        }
+    });
+}
+
+fn qml() -> String {
+    let title = theme::with(|c| c.design.name.clone());
+    canvas::shell_qml(&load(), &theme::resolved("custom"), &title)
+}
+
+fn config_dir() -> Option<std::path::PathBuf> {
+    run::config_path(DIR)
+}
+
+/// A sample of a Qt date format, for the canvas.
+fn sample_time(format: &str) -> String {
+    let chars: Vec<char> = format.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let mut n = 1;
+        while i + n < chars.len() && chars[i + n] == c {
+            n += 1;
+        }
+        out.push_str(&match (c, n) {
+            ('H' | 'h', _) => "12".into(),
+            ('m', _) => "34".into(),
+            ('s', _) => "56".into(),
+            ('d', 1 | 2) => "1".into(),
+            ('d', 3) => "Mon".into(),
+            ('d', _) => "Monday".into(),
+            ('M', 1 | 2) => "12".into(),
+            ('M', 3) => "Dec".into(),
+            ('M', _) => "December".into(),
+            ('y', _) => "2026".into(),
+            ('A' | 'a', _) => "PM".into(),
+            _ => c.to_string().repeat(n),
+        });
+        i += n;
+    }
+    out
+}
+
+/// What an element shows on the canvas.
+fn sample(kind: &Kind) -> String {
+    match kind {
+        Kind::Text { source } => match source {
+            Source::Static { text } => text.clone(),
+            Source::Clock { format } => sample_time(format),
+            Source::Window => "Firefox — Hyprland Wiki".into(),
+            Source::Battery => "87%".into(),
+            Source::Volume => "45%".into(),
+            Source::Brightness => "70%".into(),
+            Source::Network => "Wi-Fi".into(),
+            Source::Cpu => "12%".into(),
+            Source::Memory => "38%".into(),
+            Source::Command { command, .. } => format!("$ {command}"),
+        },
+        Kind::Image { .. } => "Image".into(),
+        _ => String::new(),
+    }
+}
+
+fn rgba(hex: &str, alpha: f64) -> (f64, f64, f64, f64) {
+    let (h, a) = theme::hex(hex).unwrap_or_else(|| ("#808080".into(), 1.));
+    let n = u32::from_str_radix(&h[1..], 16).unwrap_or(0x808080);
+    let c = |s: u32| f64::from((n >> s) & 0xff) / 255.;
+    (c(16), c(8), c(0), a * alpha)
+}
+
+fn rounded(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    let r = r.min(w / 2.).min(h / 2.).max(0.);
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -std::f64::consts::FRAC_PI_2, 0.);
+    cr.arc(x + w - r, y + h - r, r, 0., std::f64::consts::FRAC_PI_2);
+    cr.arc(
+        x + r,
+        y + h - r,
+        r,
+        std::f64::consts::FRAC_PI_2,
+        std::f64::consts::PI,
+    );
+    cr.arc(
+        x + r,
+        y + r,
+        r,
+        std::f64::consts::PI,
+        1.5 * std::f64::consts::PI,
+    );
+    cr.close_path();
+}
+
+/// How much the canvas enlarges or shrinks a surface to fit about 680 px.
+fn scale(s: &Surface) -> f64 {
+    (680. / f64::from(s.width.max(1)))
+        .min(480. / f64::from(s.height.max(1)))
+        .min(2.)
+}
+
+fn set_source(cr: &cairo::Context, (r, g, b, a): (f64, f64, f64, f64)) {
+    cr.set_source_rgba(r, g, b, a);
+}
+
+/// Draw `s` with tokens `t`; `selected` gets an outline and a resize handle.
+fn draw(cr: &cairo::Context, s: &Surface, t: &theme::Tokens, selected: Option<usize>) {
+    let k = scale(s);
+    cr.scale(k, k);
+    let (w, h) = (f64::from(s.width), f64::from(s.height));
+    // A dark desktop behind it, like the wallpaper it will sit on.
+    set_source(cr, (0.16, 0.17, 0.21, 1.));
+    cr.rectangle(0., 0., w, h);
+    let _ = cr.fill();
+    if s.background {
+        rounded(cr, 0., 0., w, h, f64::from(t.radius));
+        set_source(cr, rgba(&t.background, t.opacity));
+        let _ = cr.fill();
+    }
+    for (i, e) in s.elements.iter().enumerate() {
+        let (x, y, ew, eh) = (
+            f64::from(e.x),
+            f64::from(e.y),
+            f64::from(e.w),
+            f64::from(e.h),
+        );
+        let radius = f64::from(e.style.radius.unwrap_or(t.radius));
+        if let Some(bg) = &e.style.background {
+            if !matches!(e.kind, Kind::Shape { .. }) {
+                rounded(cr, x, y, ew, eh, radius);
+                set_source(cr, rgba(bg, 1.));
+                let _ = cr.fill();
+            }
+        }
+        let fg = rgba(e.style.color.as_deref().unwrap_or(&t.text), 1.);
+        match &e.kind {
+            Kind::Level { .. } => {
+                rounded(cr, x, y, ew, eh, radius);
+                set_source(cr, rgba(&t.muted, 0.35));
+                let _ = cr.fill();
+                rounded(cr, x, y, ew * 0.6, eh, radius);
+                set_source(cr, rgba(e.style.color.as_deref().unwrap_or(&t.accent), 1.));
+                let _ = cr.fill();
+            }
+            Kind::Shape { round } => {
+                let r = if *round { ew.min(eh) / 2. } else { radius };
+                rounded(cr, x, y, ew, eh, r);
+                set_source(
+                    cr,
+                    rgba(e.style.background.as_deref().unwrap_or(&t.accent), 1.),
+                );
+                let _ = cr.fill();
+            }
+            Kind::Workspaces => {
+                let cell = eh.max(8.);
+                for n in 0..4 {
+                    let cx = x + f64::from(n) * (cell + 4.);
+                    if cx + cell > x + ew {
+                        break;
+                    }
+                    rounded(cr, cx, y, cell, cell, radius.min(cell / 2.));
+                    if n == 0 {
+                        set_source(cr, rgba(&t.accent, 1.));
+                        let _ = cr.fill();
+                    } else {
+                        set_source(cr, rgba(&t.muted, 0.25));
+                        let _ = cr.fill();
+                    }
+                }
+            }
+            Kind::Tray => {
+                let d = eh.min(24.);
+                for n in 0..3 {
+                    cr.arc(
+                        x + d / 2. + f64::from(n) * (d + 6.),
+                        y + eh / 2.,
+                        d / 2.5,
+                        0.,
+                        2. * std::f64::consts::PI,
+                    );
+                    set_source(cr, rgba(&t.muted, 0.7));
+                    let _ = cr.fill();
+                }
+            }
+            Kind::Image { .. } => {
+                cr.rectangle(x, y, ew, eh);
+                set_source(cr, rgba(&t.muted, 0.3));
+                let _ = cr.fill();
+            }
+            Kind::Text { .. } => {}
+        }
+        let text = sample(&e.kind);
+        if !text.is_empty() {
+            let size = f64::from(e.style.font_size.unwrap_or(t.font_size).max(6));
+            cr.select_font_face(
+                &t.font,
+                cairo::FontSlant::Normal,
+                if e.style.bold || t.font_weight >= 600 {
+                    cairo::FontWeight::Bold
+                } else {
+                    cairo::FontWeight::Normal
+                },
+            );
+            cr.set_font_size(size);
+            if let Ok(ext) = cr.text_extents(&text) {
+                cr.save().ok();
+                cr.rectangle(x, y, ew, eh);
+                cr.clip();
+                set_source(cr, fg);
+                cr.move_to(
+                    x + (ew - ext.width()).max(0.) / 2. - ext.x_bearing(),
+                    y + (eh - ext.height()) / 2. - ext.y_bearing(),
+                );
+                let _ = cr.show_text(&text);
+                cr.restore().ok();
+            }
+        }
+        if selected == Some(i) {
+            cr.set_line_width(1.5 / k);
+            cr.set_source_rgba(0.35, 0.6, 1., 1.);
+            cr.rectangle(x, y, ew, eh);
+            let _ = cr.stroke();
+            let hs = 8. / k;
+            cr.rectangle(x + ew - hs, y + eh - hs, hs, hs);
+            let _ = cr.fill();
+        }
+    }
+}
+
+/// The element under `(x, y)` (surface units), topmost first, and whether
+/// the point is on its resize handle.
+fn hit(s: &Surface, x: f64, y: f64, selected: Option<usize>) -> Option<(usize, bool)> {
+    let handle = 10. / scale(s);
+    if let Some(i) = selected {
+        if let Some(e) = s.elements.get(i) {
+            let (ex, ey) = (f64::from(e.x + e.w as i32), f64::from(e.y + e.h as i32));
+            if (x - ex).abs() <= handle && (y - ey).abs() <= handle {
+                return Some((i, true));
+            }
+        }
+    }
+    s.elements.iter().enumerate().rev().find_map(|(i, e)| {
+        let inside = x >= f64::from(e.x)
+            && y >= f64::from(e.y)
+            && x <= f64::from(e.x) + f64::from(e.w)
+            && y <= f64::from(e.y) + f64::from(e.h);
+        inside.then_some((i, false))
+    })
+}
+
+fn snap(v: f64) -> i32 {
+    ((v / 4.).round() * 4.) as i32
+}
+
+/// A drag in progress: the element, whether it resizes, and its starting
+/// x, y, width and height.
+type Drag = (usize, bool, (i32, i32, u32, u32));
+
+/// The canvas: draw, select, move and resize by dragging.
+fn canvas_widget(host: &gtk::Box) -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::new();
+    area.set_widget_name("custom-canvas");
+    area.set_halign(gtk::Align::Center);
+    let size = |area: &gtk::DrawingArea| {
+        let list = load();
+        let s = EDITOR.with(|ed| ed.borrow().surface);
+        if let Some(s) = list.get(s) {
+            let k = scale(s);
+            area.set_content_width((f64::from(s.width) * k).ceil() as i32);
+            area.set_content_height((f64::from(s.height) * k).ceil() as i32);
+        }
+    };
+    size(&area);
+    area.set_draw_func(|_, cr, _, _| {
+        let list = load();
+        let (s, e) = EDITOR.with(|ed| {
+            let ed = ed.borrow();
+            (ed.surface, ed.element)
+        });
+        if let Some(s) = list.get(s) {
+            draw(cr, s, &theme::resolved("custom"), e);
+        }
+    });
+    // Drag state: (element, resizing, its starting rectangle).
+    let start: Rc<RefCell<Option<Drag>>> = Rc::default();
+    let drag = gtk::GestureDrag::new();
+    {
+        let (start, host) = (start.clone(), host.downgrade());
+        drag.connect_drag_begin(move |g, x, y| {
+            let list = load();
+            let (si, selected) = EDITOR.with(|ed| {
+                let ed = ed.borrow();
+                (ed.surface, ed.element)
+            });
+            let Some(s) = list.get(si) else { return };
+            let k = scale(s);
+            let found = hit(s, x / k, y / k, selected);
+            let changed = found.map(|f| f.0) != selected;
+            EDITOR.with(|ed| ed.borrow_mut().element = found.map(|f| f.0));
+            *start.borrow_mut() = found.map(|(i, resize)| {
+                let e = &s.elements[i];
+                (i, resize, (e.x, e.y, e.w, e.h))
+            });
+            if changed {
+                // The element's rows change with the selection.
+                if let Some(host) = host.upgrade() {
+                    gtk::glib::idle_add_local_once(move || show(&host));
+                }
+            } else if let Some(w) = g.widget() {
+                w.queue_draw();
+            }
+        });
+    }
+    {
+        let start = start.clone();
+        drag.connect_drag_update(move |g, dx, dy| {
+            let Some((i, resize, (x, y, w, h))) = *start.borrow() else {
+                return;
+            };
+            let mut list = load();
+            let si = EDITOR.with(|ed| ed.borrow().surface);
+            let Some(s) = list.get_mut(si) else { return };
+            let k = scale(s);
+            let (sw, sh) = (s.width as i32, s.height as i32);
+            if let Some(e) = s.elements.get_mut(i) {
+                if resize {
+                    e.w = snap(f64::from(w) + dx / k).clamp(4, sw - e.x.max(0)).max(4) as u32;
+                    e.h = snap(f64::from(h) + dy / k).clamp(4, sh - e.y.max(0)).max(4) as u32;
+                } else {
+                    e.x = snap(f64::from(x) + dx / k).clamp(0, (sw - e.w as i32).max(0));
+                    e.y = snap(f64::from(y) + dy / k).clamp(0, (sh - e.h as i32).max(0));
+                }
+            }
+            // Only the data changes while dragging; saved once at the end.
+            theme::with(|c| canvas::store(&mut c.design.part("custom").options, &list));
+            if let Some(w) = g.widget() {
+                w.queue_draw();
+            }
+        });
+    }
+    {
+        let host = host.downgrade();
+        drag.connect_drag_end(move |_, dx, dy| {
+            if start.borrow_mut().take().is_some() && (dx != 0. || dy != 0.) {
+                store(&load());
+                if let Some(host) = host.upgrade() {
+                    gtk::glib::idle_add_local_once(move || show(&host));
+                }
+            }
+        });
+    }
+    area.add_controller(drag);
+    area
+}
+
+/// Rebuild the page later (from handlers whose widgets the rebuild removes).
+fn again(host: &gtk::Box) {
+    let host = host.downgrade();
+    gtk::glib::idle_add_local_once(move || {
+        if let Some(host) = host.upgrade() {
+            show(&host);
+        }
+    });
+}
+
+fn spin(title: &str, value: f64, range: (f64, f64), apply: impl Fn(f64) + 'static) -> adw::SpinRow {
+    let row = adw::SpinRow::with_range(range.0, range.1, 1.);
+    row.set_title(title);
+    row.set_value(value);
+    row.set_update_policy(gtk::SpinButtonUpdatePolicy::Always);
+    row.connect_value_notify(move |r| apply(r.value()));
+    row
+}
+
+fn switch(title: &str, on: bool, apply: impl Fn(bool) + 'static) -> adw::SwitchRow {
+    let row = adw::SwitchRow::builder().title(title).active(on).build();
+    row.connect_active_notify(move |r| apply(r.is_active()));
+    row
+}
+
+fn combo(
+    title: &str,
+    items: &[&str],
+    selected: usize,
+    apply: impl Fn(usize) + 'static,
+) -> adw::ComboRow {
+    let row = adw::ComboRow::builder()
+        .title(title)
+        .model(&gtk::StringList::new(items))
+        .selected(selected as u32)
+        .build();
+    row.connect_selected_notify(move |r| apply(r.selected() as usize));
+    row
+}
+
+fn entry(title: &str, text: &str, apply: impl Fn(String) + 'static) -> adw::EntryRow {
+    let row = adw::EntryRow::builder()
+        .title(title)
+        .text(text)
+        .show_apply_button(true)
+        .build();
+    row.connect_apply(move |r| apply(r.text().to_string()));
+    row
+}
+
+/// A colour that follows the theme until switched on.
+fn colour_row(
+    title: &str,
+    value: Option<&str>,
+    fallback: &str,
+    apply: impl Fn(Option<String>) + 'static,
+) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title(title)
+        .subtitle(if value.is_some() {
+            "Own colour"
+        } else {
+            "From theme"
+        })
+        .build();
+    let start = theme::hex(value.unwrap_or(fallback))
+        .and_then(|(h, _)| u32::from_str_radix(&h[1..], 16).ok())
+        .unwrap_or(0x808080);
+    let button = crate::controls::color_button(0xff00_0000 | start);
+    button.set_valign(gtk::Align::Center);
+    button.set_sensitive(value.is_some());
+    let on = gtk::Switch::builder()
+        .active(value.is_some())
+        .valign(gtk::Align::Center)
+        .build();
+    row.add_suffix(&button);
+    row.add_suffix(&on);
+    let apply = Rc::new(apply);
+    let hex = |b: &gtk::ColorDialogButton| {
+        format!("#{:06x}", crate::controls::color_value(b) & 0xff_ffff)
+    };
+    {
+        let (apply, button, row) = (apply.clone(), button.downgrade(), row.downgrade());
+        on.connect_active_notify(move |s| {
+            let Some(button) = button.upgrade() else {
+                return;
+            };
+            button.set_sensitive(s.is_active());
+            if let Some(row) = row.upgrade() {
+                row.set_subtitle(if s.is_active() {
+                    "Own colour"
+                } else {
+                    "From theme"
+                });
+            }
+            apply(s.is_active().then(|| hex(&button)));
+        });
+    }
+    {
+        let on = on.downgrade();
+        button.connect_rgba_notify(move |b| {
+            if on.upgrade().is_some_and(|s| s.is_active()) {
+                apply(Some(hex(b)));
+            }
+        });
+    }
+    row
+}
+
+const SOURCES: [&str; 10] = [
+    "Fixed text",
+    "Clock",
+    "Active window title",
+    "Battery",
+    "Volume",
+    "Brightness",
+    "Network",
+    "CPU use",
+    "Memory use",
+    "Command output",
+];
+
+fn source_index(s: &Source) -> usize {
+    match s {
+        Source::Static { .. } => 0,
+        Source::Clock { .. } => 1,
+        Source::Window => 2,
+        Source::Battery => 3,
+        Source::Volume => 4,
+        Source::Brightness => 5,
+        Source::Network => 6,
+        Source::Cpu => 7,
+        Source::Memory => 8,
+        Source::Command { .. } => 9,
+    }
+}
+
+fn source_at(i: usize) -> Source {
+    match i {
+        1 => Source::Clock {
+            format: "HH:mm".into(),
+        },
+        2 => Source::Window,
+        3 => Source::Battery,
+        4 => Source::Volume,
+        5 => Source::Brightness,
+        6 => Source::Network,
+        7 => Source::Cpu,
+        8 => Source::Memory,
+        9 => Source::Command {
+            command: "echo hello".into(),
+            interval: 60,
+        },
+        _ => Source::Static {
+            text: "Text".into(),
+        },
+    }
+}
+
+const LEVELS: [(Level, &str); 5] = [
+    (Level::Battery, "Battery"),
+    (Level::Volume, "Volume"),
+    (Level::Brightness, "Brightness"),
+    (Level::Cpu, "CPU use"),
+    (Level::Memory, "Memory use"),
+];
+
+const ACTIONS: [&str; 6] = [
+    "Nothing",
+    "Hyprland dispatcher",
+    "Run a command",
+    "Mute or unmute",
+    "Volume up",
+    "Volume down",
+];
+
+fn action_index(a: &Action) -> usize {
+    match a {
+        Action::None => 0,
+        Action::Dispatch { .. } => 1,
+        Action::Command { .. } => 2,
+        Action::ToggleMute => 3,
+        Action::VolumeUp => 4,
+        Action::VolumeDown => 5,
+    }
+}
+
+fn action_at(i: usize) -> Action {
+    match i {
+        1 => Action::Dispatch {
+            dispatcher: "workspace +1".into(),
+        },
+        2 => Action::Command {
+            command: "notify-send Hello".into(),
+        },
+        3 => Action::ToggleMute,
+        4 => Action::VolumeUp,
+        5 => Action::VolumeDown,
+        _ => Action::None,
+    }
+}
+
+/// Which action of an element a row edits.
+#[derive(Clone, Copy)]
+enum Slot {
+    Click,
+    Up,
+    Down,
+}
+
+fn slot(e: &mut Element, which: Slot) -> &mut Action {
+    match which {
+        Slot::Click => &mut e.on_click,
+        Slot::Up => &mut e.on_scroll_up,
+        Slot::Down => &mut e.on_scroll_down,
+    }
+}
+
+/// An action row: the kind, and the dispatcher or command when it takes one.
+fn action_rows(
+    group: &adw::PreferencesGroup,
+    host: &gtk::Box,
+    title: &str,
+    action: &Action,
+    which: Slot,
+) {
+    let h = host.downgrade();
+    group.add(&combo(title, &ACTIONS, action_index(action), move |i| {
+        edit_element(|e| {
+            if action_index(slot(e, which)) != i {
+                *slot(e, which) = action_at(i);
+            }
+        });
+        if let Some(host) = h.upgrade() {
+            again(&host);
+        }
+    }));
+    let text = match action {
+        Action::Dispatch { dispatcher } => Some(("Dispatcher and argument", dispatcher.clone())),
+        Action::Command { command } => Some(("Command", command.clone())),
+        _ => None,
+    };
+    if let Some((label, value)) = text {
+        group.add(&entry(&format!("{title}: {label}"), &value, move |v| {
+            edit_element(|e| match slot(e, which) {
+                Action::Dispatch { dispatcher } => *dispatcher = v,
+                Action::Command { command } => *command = v,
+                _ => {}
+            })
+        }));
+    }
+}
+
+/// The rows for the selected element.
+fn element_group(page: &adw::PreferencesPage, host: &gtk::Box, s: &Surface, i: usize) {
+    let e = &s.elements[i];
+    let group = adw::PreferencesGroup::builder()
+        .title("Element")
+        .description("Drag it on the canvas to move it; drag its corner square to resize it.")
+        .build();
+    group.set_widget_name("custom-element");
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    for (icon, tip, op) in [
+        ("go-up-symbolic", "Bring forward", 0u8),
+        ("go-down-symbolic", "Send backward", 1),
+        ("edit-copy-symbolic", "Duplicate", 2),
+        ("user-trash-symbolic", "Remove", 3),
+    ] {
+        let b = crate::controls::icon(icon, tip, true);
+        let h = host.downgrade();
+        b.connect_clicked(move |_| {
+            let mut next = Some(i);
+            edit(|s, _| {
+                let n = s.elements.len();
+                match op {
+                    0 if i + 1 < n => {
+                        s.elements.swap(i, i + 1);
+                        next = Some(i + 1);
+                    }
+                    1 if i > 0 => {
+                        s.elements.swap(i, i - 1);
+                        next = Some(i - 1);
+                    }
+                    2 => {
+                        let mut copy = s.elements[i].clone();
+                        copy.x += 8;
+                        copy.y += 8;
+                        s.elements.push(copy);
+                        next = Some(n);
+                    }
+                    3 => {
+                        s.elements.remove(i);
+                        next = None;
+                    }
+                    _ => {}
+                }
+            });
+            EDITOR.with(|ed| ed.borrow_mut().element = next);
+            if let Some(host) = h.upgrade() {
+                again(&host);
+            }
+        });
+        buttons.append(&b);
+    }
+    group.set_header_suffix(Some(&buttons));
+    let h = host.downgrade();
+    let reload = move || {
+        if let Some(host) = h.upgrade() {
+            again(&host);
+        }
+    };
+    match &e.kind {
+        Kind::Text { source } => {
+            let r = reload.clone();
+            group.add(&combo("Shows", &SOURCES, source_index(source), move |i| {
+                edit_element(|e| {
+                    if let Kind::Text { source } = &mut e.kind {
+                        if source_index(source) != i {
+                            *source = source_at(i);
+                        }
+                    }
+                });
+                r();
+            }));
+            match source {
+                Source::Static { text } => group.add(&entry("Text", text, |v| {
+                    edit_element(|e| {
+                        e.kind = Kind::Text {
+                            source: Source::Static { text: v },
+                        }
+                    })
+                })),
+                Source::Clock { format } => {
+                    let row = entry("Time format (Qt: HH:mm, ddd d MMM)", format, |v| {
+                        edit_element(|e| {
+                            e.kind = Kind::Text {
+                                source: Source::Clock { format: v },
+                            }
+                        })
+                    });
+                    group.add(&row);
+                }
+                Source::Command { command, interval } => {
+                    let interval = *interval;
+                    group.add(&entry("Command", command, move |v| {
+                        edit_element(|e| {
+                            e.kind = Kind::Text {
+                                source: Source::Command {
+                                    command: v,
+                                    interval,
+                                },
+                            }
+                        })
+                    }));
+                    let row = spin(
+                        "Run again every (seconds, 0 = once)",
+                        f64::from(interval),
+                        (0., 86400.),
+                        |v| {
+                            edit_element(|e| {
+                                if let Kind::Text {
+                                    source: Source::Command { interval, .. },
+                                } = &mut e.kind
+                                {
+                                    *interval = v as u32;
+                                }
+                            })
+                        },
+                    );
+                    row.set_subtitle(
+                        "Each run starts a shell; keep it as long as the value allows.",
+                    );
+                    group.add(&row);
+                }
+                _ => {}
+            }
+        }
+        Kind::Level { level } => {
+            let at = LEVELS.iter().position(|(l, _)| l == level).unwrap_or(0);
+            let names: Vec<&str> = LEVELS.iter().map(|(_, n)| *n).collect();
+            group.add(&combo("Shows", &names, at, |i| {
+                edit_element(|e| e.kind = Kind::Level { level: LEVELS[i].0 })
+            }));
+        }
+        Kind::Image { path } => group.add(&entry("Image file", path, |v| {
+            edit_element(|e| e.kind = Kind::Image { path: v })
+        })),
+        Kind::Shape { round } => group.add(&switch("Round", *round, |v| {
+            edit_element(|e| e.kind = Kind::Shape { round: v })
+        })),
+        Kind::Workspaces | Kind::Tray => {}
+    }
+    let h = host.downgrade();
+    let draw_later = move || {
+        if let Some(host) = h.upgrade() {
+            if let Some(area) = find(&host, "custom-canvas") {
+                area.queue_draw();
+            }
+        }
+    };
+    for (title, value, max, which) in [
+        ("X", e.x, s.width, 0u8),
+        ("Y", e.y, s.height, 1),
+        ("Width", e.w as i32, s.width, 2),
+        ("Height", e.h as i32, s.height, 3),
+    ] {
+        let d = draw_later.clone();
+        group.add(&spin(
+            title,
+            f64::from(value),
+            (0., f64::from(max)),
+            move |v| {
+                edit_element(|e| match which {
+                    0 => e.x = v as i32,
+                    1 => e.y = v as i32,
+                    2 => e.w = (v as u32).max(4),
+                    _ => e.h = (v as u32).max(4),
+                });
+                d();
+            },
+        ));
+    }
+    if s.span && s.place.edge() {
+        let row = combo(
+            "Keeps its distance to",
+            if s.place.vertical() {
+                &["The top", "The middle", "The bottom"]
+            } else {
+                &["The left end", "The middle", "The right end"]
+            },
+            match e.align {
+                Align::Start => 0,
+                Align::Center => 1,
+                Align::End => 2,
+            },
+            |i| {
+                edit_element(|e| {
+                    e.align = [Align::Start, Align::Center, Align::End][i.min(2)];
+                })
+            },
+        );
+        row.set_subtitle(
+            "The surface stretches with the screen; the element stays this far from that side.",
+        );
+        group.add(&row);
+    }
+    page.add(&group);
+    let look = adw::PreferencesGroup::builder().title("Look").build();
+    let t = theme::resolved("custom");
+    let d = draw_later.clone();
+    look.add(&colour_row(
+        "Text or fill colour",
+        e.style.color.as_deref(),
+        &t.text,
+        move |c| {
+            edit_element(|e| e.style.color = c);
+            d();
+        },
+    ));
+    let d = draw_later.clone();
+    look.add(&colour_row(
+        "Background",
+        e.style.background.as_deref(),
+        &t.surface,
+        move |c| {
+            edit_element(|e| e.style.background = c);
+            d();
+        },
+    ));
+    let d = draw_later.clone();
+    let size = spin(
+        "Font size (0 = theme)",
+        f64::from(e.style.font_size.unwrap_or(0)),
+        (0., 200.),
+        move |v| {
+            edit_element(|e| e.style.font_size = (v >= 1.).then_some(v as u32));
+            d();
+        },
+    );
+    look.add(&size);
+    let d = draw_later.clone();
+    look.add(&switch("Bold", e.style.bold, move |v| {
+        edit_element(|e| e.style.bold = v);
+        d();
+    }));
+    let d = draw_later;
+    look.add(&spin(
+        "Corner radius (0 = theme)",
+        f64::from(e.style.radius.unwrap_or(0)),
+        (0., 200.),
+        move |v| {
+            edit_element(|e| e.style.radius = (v >= 1.).then_some(v as u32));
+            d();
+        },
+    ));
+    page.add(&look);
+    let actions = adw::PreferencesGroup::builder()
+        .title("When Clicked or Scrolled")
+        .build();
+    action_rows(&actions, host, "Click", &e.on_click, Slot::Click);
+    action_rows(&actions, host, "Scroll up", &e.on_scroll_up, Slot::Up);
+    action_rows(&actions, host, "Scroll down", &e.on_scroll_down, Slot::Down);
+    page.add(&actions);
+}
+
+/// The first descendant of `root` named `name`.
+fn find(root: &impl IsA<gtk::Widget>, name: &str) -> Option<gtk::Widget> {
+    let mut stack = vec![root.clone().upcast::<gtk::Widget>()];
+    while let Some(w) = stack.pop() {
+        if w.widget_name() == name {
+            return Some(w);
+        }
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            stack.push(c.clone());
+            child = c.next_sibling();
+        }
+    }
+    None
+}
+
+const PLACES: [&str; 9] = [
+    "Top edge",
+    "Bottom edge",
+    "Left edge",
+    "Right edge",
+    "Top left corner",
+    "Top right corner",
+    "Bottom left corner",
+    "Bottom right corner",
+    "Centre of the screen",
+];
+
+/// The rows for the selected surface.
+fn surface_group(page: &adw::PreferencesPage, host: &gtk::Box, s: &Surface) {
+    let group = adw::PreferencesGroup::builder().title("Surface").build();
+    group.set_widget_name("custom-surface");
+    let reload = {
+        let h = host.downgrade();
+        move || {
+            if let Some(host) = h.upgrade() {
+                again(&host);
+            }
+        }
+    };
+    let r = reload.clone();
+    group.add(&entry("Name", &s.name, move |v| {
+        edit(|s, _| s.name = v);
+        r();
+    }));
+    let at = Place::ALL
+        .iter()
+        .position(|(p, _)| *p == s.place)
+        .unwrap_or(0);
+    let r = reload.clone();
+    group.add(&combo("Where", &PLACES, at, move |i| {
+        edit(|s, _| s.place = Place::ALL[i.min(8)].0);
+        r();
+    }));
+    if s.place.edge() {
+        let r = reload.clone();
+        group.add(&switch("Stretch along the edge", s.span, move |v| {
+            edit(|s, _| s.span = v);
+            r();
+        }));
+        group.add(&switch("Keep windows out of its area", s.reserve, |v| {
+            edit(|s, _| s.reserve = v)
+        }));
+    }
+    for (title, value, which) in [("Width", s.width, 0u8), ("Height", s.height, 1)] {
+        let r = reload.clone();
+        let row = spin(title, f64::from(value), (16., 7680.), move |v| {
+            edit(|s, _| {
+                if which == 0 {
+                    s.width = v as u32;
+                } else {
+                    s.height = v as u32;
+                }
+            });
+            r();
+        });
+        if s.span && s.place.edge() && (which == 0) != s.place.vertical() {
+            row.set_subtitle("The designed length; the surface stretches to the screen.");
+        }
+        group.add(&row);
+    }
+    group.add(&spin(
+        "Distance from the screen edge",
+        f64::from(s.margin),
+        (0., 400.),
+        |v| edit(|s, _| s.margin = v as u32),
+    ));
+    let layer = match s.layer {
+        Layer::Top => 0,
+        Layer::Bottom => 1,
+        Layer::Overlay => 2,
+    };
+    group.add(&combo(
+        "Layer",
+        &[
+            "Above windows",
+            "Below windows (desktop widget)",
+            "Above everything",
+        ],
+        layer,
+        |i| edit(|s, _| s.layer = [Layer::Top, Layer::Bottom, Layer::Overlay][i.min(2)]),
+    ));
+    let r = reload;
+    group.add(&switch(
+        "Theme background behind it",
+        s.background,
+        move |v| {
+            edit(|s, _| s.background = v);
+            r();
+        },
+    ));
+    page.add(&group);
+}
+
+/// Elements the Add Element row offers, with their starting size.
+fn new_element(i: usize, s: &Surface) -> Element {
+    let h = s.height.clamp(16, 36);
+    let (kind, w, eh) = match i {
+        1 => (
+            Kind::Text {
+                source: Source::Clock {
+                    format: "HH:mm".into(),
+                },
+            },
+            80,
+            h,
+        ),
+        2 => (Kind::Workspaces, 160, h.min(28)),
+        3 => (
+            Kind::Text {
+                source: Source::Window,
+            },
+            300,
+            h,
+        ),
+        4 => (
+            Kind::Text {
+                source: Source::Volume,
+            },
+            64,
+            h,
+        ),
+        5 => (
+            Kind::Level {
+                level: Level::Volume,
+            },
+            120,
+            8,
+        ),
+        6 => (Kind::Tray, 100, h.min(28)),
+        7 => (
+            Kind::Image {
+                path: String::new(),
+            },
+            64,
+            64.min(s.height),
+        ),
+        8 => (Kind::Shape { round: false }, 48, 48.min(s.height)),
+        9 => (
+            Kind::Text {
+                source: Source::Command {
+                    command: "echo hello".into(),
+                    interval: 60,
+                },
+            },
+            120,
+            h,
+        ),
+        _ => (
+            Kind::Text {
+                source: Source::Static {
+                    text: "Text".into(),
+                },
+            },
+            100,
+            h,
+        ),
+    };
+    let w = w.min(s.width);
+    Element::new(
+        kind,
+        ((s.width - w) / 2) as i32,
+        ((s.height - eh) / 2) as i32,
+        w,
+        eh,
+    )
+}
+
+const ADD: [&str; 10] = [
+    "Text",
+    "Clock",
+    "Workspaces",
+    "Window title",
+    "Volume",
+    "Level bar",
+    "Tray icons",
+    "Image",
+    "Shape",
+    "Command output",
+];
+
+/// Try, Apply and start-up for the whole design (one Quickshell process).
+fn run_group(page: &adw::PreferencesPage, host: &gtk::Box) {
+    let group = adw::PreferencesGroup::builder()
+        .title("Run It")
+        .description("All your custom surfaces run as one Quickshell process, next to your bar.")
+        .build();
+    let installed = super::tools::installed(&super::tools::QUICKSHELL);
+    let trying = run::trial_running(TRIAL);
+    let try_row = adw::ActionRow::builder()
+        .title(if trying {
+            "Trying on your desktop"
+        } else {
+            "Try on your desktop"
+        })
+        .subtitle(if !installed {
+            "Install Quickshell to try it".to_string()
+        } else {
+            run::trial_rss_kb(TRIAL).map_or_else(
+                || "Runs a temporary copy; edits follow while it runs.".into(),
+                |kb| format!("Trial uses {} MB of memory", (kb + 512) / 1024),
+            )
+        })
+        .build();
+    try_row.set_widget_name("custom-try");
+    let button = gtk::Button::with_label(if trying { "Stop" } else { "Try" });
+    button.set_valign(gtk::Align::Center);
+    button.set_sensitive(installed);
+    try_row.add_suffix(&button);
+    {
+        let h = host.downgrade();
+        button.connect_clicked(move |b| {
+            let result = if run::trial_running(TRIAL) {
+                run::stop_trial(TRIAL);
+                Ok(())
+            } else {
+                write_trial()
+                    .and_then(|dir| run::start_side_trial(TRIAL, "quickshell", &["-p".into(), dir]))
+            };
+            if let Err(e) = result {
+                super::toast(b, &e);
+            }
+            if let Some(host) = h.upgrade() {
+                again(&host);
+            }
+        });
+    }
+    group.add(&try_row);
+    let apply = adw::ActionRow::builder()
+        .title("Apply")
+        .subtitle(
+            config_dir()
+                .map(|d| d.join("shell.qml").display().to_string())
+                .unwrap_or_default(),
+        )
+        .build();
+    let apply_button = gtk::Button::with_label("Apply");
+    apply_button.add_css_class("suggested-action");
+    apply_button.set_valign(gtk::Align::Center);
+    apply_button.set_sensitive(installed);
+    apply.add_suffix(&apply_button);
+    apply_button.connect_clicked(|b| match apply_now() {
+        Ok(text) => {
+            super::toast(b, &text);
+        }
+        Err(e) => {
+            super::toast(b, &e);
+        }
+    });
+    group.add(&apply);
+    let start = adw::ActionRow::builder()
+        .title("Start it with Hyprland")
+        .subtitle("Adds the command to the Hyprland draft's startup entries.")
+        .build();
+    let add = gtk::Button::with_label("Add");
+    add.set_valign(gtk::Align::Center);
+    add.connect_clicked(|b| {
+        let Some(dir) = config_dir() else { return };
+        let text = match super::add_start_command(&format!("quickshell -p {}", dir.display())) {
+            Ok(()) => "Added to the Hyprland draft".to_string(),
+            Err(e) => e,
+        };
+        super::toast(b, &text);
+    });
+    start.add_suffix(&add);
+    group.add(&start);
+    let code = adw::ExpanderRow::builder()
+        .title("Generated QML")
+        .subtitle("What Apply writes")
+        .build();
+    let view = gtk::TextView::builder()
+        .editable(false)
+        .monospace(true)
+        .wrap_mode(gtk::WrapMode::None)
+        .build();
+    view.buffer().set_text(&qml());
+    code.add_row(
+        &gtk::ScrolledWindow::builder()
+            .child(&view)
+            .min_content_height(240)
+            .build(),
+    );
+    group.add(&code);
+    page.add(&group);
+}
+
+/// Write the trial copy; return its folder.
+fn write_trial() -> Result<String, String> {
+    let dir = run::trial_dir(TRIAL)?;
+    std::fs::write(dir.join("shell.qml"), qml()).map_err(|e| e.to_string())?;
+    Ok(dir.display().to_string())
+}
+
+/// Write the applied config (backup first) and restart only its instance.
+fn apply_now() -> Result<String, String> {
+    let dir = config_dir().ok_or("No configuration folder (HOME is unset)")?;
+    let path = dir.join("shell.qml");
+    let origin = hyprland_editor_core::storage::read_source(&path)
+        .ok()
+        .map(|c| c.identity);
+    let written = run::write_config(&path, origin.as_ref(), &qml())?;
+    run::stop_trial(TRIAL);
+    let dir = dir.display().to_string();
+    run::restart_matching("quickshell", &dir, &["-p".into(), dir.clone()])?;
+    Ok(match written.backup {
+        Some(b) => format!("Applied; the old file is kept as {}", b.display()),
+        None => "Applied".into(),
+    })
+}
+
+/// Fill `host` with the Custom page.
+pub(crate) fn show(host: &gtk::Box) {
+    while let Some(child) = host.first_child() {
+        host.remove(&child);
+    }
+    let list = load();
+    let (si, ei) = EDITOR.with(|ed| {
+        let mut ed = ed.borrow_mut();
+        if ed.surface >= list.len() {
+            ed.surface = list.len().saturating_sub(1);
+        }
+        let n = list.get(ed.surface).map_or(0, |s| s.elements.len());
+        if ed.element.is_some_and(|e| e >= n) {
+            ed.element = None;
+        }
+        (ed.surface, ed.element)
+    });
+    // A running trial follows every rebuild (Quickshell reloads on change).
+    if run::trial_running(TRIAL) {
+        let _ = write_trial();
+    }
+    let page = adw::PreferencesPage::new();
+    page.set_widget_name("desktop-custom");
+    page.set_vexpand(true);
+    if let Some(section) = super::section("custom") {
+        page.add(&super::tools_group(section));
+    }
+    let surfaces = adw::PreferencesGroup::builder()
+        .title("Your Surfaces")
+        .description("Bars, side panels and desktop widgets you lay out yourself.")
+        .build();
+    surfaces.set_widget_name("custom-surfaces");
+    let change: Rc<dyn Fn(u8, usize)> = {
+        let h = host.downgrade();
+        Rc::new(move |op, i| {
+            let mut list = load();
+            let n = list.len();
+            let next = match op {
+                1 if i > 0 && i < n => {
+                    list.swap(i, i - 1);
+                    i - 1
+                }
+                2 if i + 1 < n => {
+                    list.swap(i, i + 1);
+                    i + 1
+                }
+                3 if i < n => {
+                    let mut copy = list[i].clone();
+                    copy.name = format!("{} (copy)", copy.name);
+                    list.insert(i + 1, copy);
+                    i + 1
+                }
+                4 if i < n => {
+                    list.remove(i);
+                    i.saturating_sub(1)
+                }
+                _ => return,
+            };
+            store(&list);
+            EDITOR.with(|ed| {
+                *ed.borrow_mut() = Editor {
+                    surface: next,
+                    element: None,
+                }
+            });
+            if let Some(host) = h.upgrade() {
+                again(&host);
+            }
+        })
+    };
+    for (i, s) in list.iter().enumerate() {
+        let row = adw::ActionRow::builder()
+            .title(gtk::glib::markup_escape_text(&s.name))
+            .subtitle(format!(
+                "{} · {} × {} · {} elements",
+                PLACES[Place::ALL
+                    .iter()
+                    .position(|(p, _)| *p == s.place)
+                    .unwrap_or(0)],
+                s.width,
+                s.height,
+                s.elements.len()
+            ))
+            .activatable(true)
+            .build();
+        row.set_widget_name(&format!("custom-surface-row-{i}"));
+        crate::controls::row_buttons(
+            &row,
+            i == si,
+            (i, list.len()),
+            "Move up",
+            [1, 2, 3, 4],
+            &change,
+        );
+        let h = host.downgrade();
+        row.connect_activated(move |_| {
+            EDITOR.with(|ed| {
+                *ed.borrow_mut() = Editor {
+                    surface: i,
+                    element: None,
+                }
+            });
+            if let Some(host) = h.upgrade() {
+                again(&host);
+            }
+        });
+        surfaces.add(&row);
+    }
+    for (kind, title, name) in [
+        ("bar", "Add Bar", "custom-add-bar"),
+        ("panel", "Add Side Panel", "custom-add-panel"),
+        ("widget", "Add Desktop Widget", "custom-add-widget"),
+    ] {
+        let add = crate::controls::add_row(title, name);
+        let h = host.downgrade();
+        add.connect_activated(move |_| {
+            let mut list = load();
+            list.push(canvas::starter(kind));
+            store(&list);
+            EDITOR.with(|ed| {
+                *ed.borrow_mut() = Editor {
+                    surface: list.len() - 1,
+                    element: None,
+                }
+            });
+            if let Some(host) = h.upgrade() {
+                again(&host);
+            }
+        });
+        surfaces.add(&add);
+    }
+    page.add(&surfaces);
+    if let Some(s) = list.get(si) {
+        let canvas_group = adw::PreferencesGroup::builder()
+            .title(gtk::glib::markup_escape_text(&s.name))
+            .description("Click an element to edit it. Positions snap to 4 px.")
+            .build();
+        let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        frame.set_margin_top(6);
+        frame.set_margin_bottom(6);
+        frame.append(&canvas_widget(host));
+        canvas_group.add(&frame);
+        page.add(&canvas_group);
+        let add_group = adw::PreferencesGroup::new();
+        let h = host.downgrade();
+        let add = combo("Add Element", &ADD, 0, |_| {});
+        add.set_widget_name("custom-add-element");
+        let pick = gtk::Button::with_label("Add");
+        pick.set_valign(gtk::Align::Center);
+        {
+            let add = add.downgrade();
+            pick.connect_clicked(move |_| {
+                let Some(add) = add.upgrade() else { return };
+                let i = add.selected() as usize;
+                let mut index = None;
+                edit(|s, _| {
+                    s.elements.push(new_element(i, s));
+                    index = Some(s.elements.len() - 1);
+                });
+                EDITOR.with(|ed| ed.borrow_mut().element = index);
+                if let Some(host) = h.upgrade() {
+                    again(&host);
+                }
+            });
+        }
+        add.add_suffix(&pick);
+        add_group.add(&add);
+        page.add(&add_group);
+        if let Some(e) = ei {
+            element_group(&page, host, s, e);
+        }
+        surface_group(&page, host, s);
+        run_group(&page, host);
+    }
+    host.append(&page);
+}
+
+/// The page adds surfaces and elements, keeps them in the design, and writes
+/// them as QML (GUI smoke test).
+#[cfg(test)]
+pub(crate) fn test_page(parent: &adw::ApplicationWindow) {
+    let settle = || {
+        for _ in 0..10 {
+            let c = gtk::glib::MainContext::default();
+            while c.pending() {
+                c.iteration(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let host = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let window = adw::Window::builder()
+        .transient_for(parent)
+        .default_width(760)
+        .default_height(1000)
+        .content(&gtk::ScrolledWindow::builder().child(&host).build())
+        .build();
+    window.present();
+    EDITOR.with(|ed| *ed.borrow_mut() = Editor::default());
+    store(&[]);
+    show(&host);
+    let named = |name: &str| find(&host, name).unwrap_or_else(|| panic!("{name}"));
+    assert!(
+        find(&host, "custom-canvas").is_none(),
+        "no canvas without a surface"
+    );
+    named("custom-add-widget")
+        .downcast::<adw::ActionRow>()
+        .unwrap()
+        .emit_by_name::<()>("activated", &[]);
+    settle();
+    let _ = named("custom-surface-row-0");
+    let _ = named("custom-canvas");
+    assert_eq!(load().len(), 1);
+    EDITOR.with(|ed| ed.borrow_mut().element = Some(0));
+    show(&host);
+    let _ = named("custom-element");
+    let add = named("custom-add-element")
+        .downcast::<adw::ComboRow>()
+        .unwrap();
+    add.set_selected(8);
+    super::super::test_support::descendants(add.upcast_ref())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .find(|b| b.label().as_deref() == Some("Add"))
+        .unwrap()
+        .emit_clicked();
+    settle();
+    let list = load();
+    assert_eq!(list[0].elements.len(), 3);
+    assert!(matches!(list[0].elements[2].kind, Kind::Shape { .. }));
+    assert_eq!(EDITOR.with(|ed| ed.borrow().element), Some(2));
+    let code = qml();
+    assert!(code.contains("// Desktop Clock") && code.contains("WlrLayer.Bottom"));
+    super::super::test_support::capture(&window, ".desktop-custom.png");
+    window.destroy();
+    store(&[]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn samples_read_like_their_format() {
+        assert_eq!(sample_time("HH:mm"), "12:34");
+        assert_eq!(sample_time("dddd d MMMM"), "Monday 1 December");
+        assert_eq!(sample_time("ddd, HH:mm:ss"), "Mon, 12:34:56");
+    }
+    #[test]
+    fn new_elements_fit_their_surface() {
+        let s = canvas::starter("widget");
+        for i in 0..ADD.len() {
+            let e = new_element(i, &s);
+            assert!(e.x >= 0 && e.y >= 0, "{i}");
+            assert!(
+                e.x as u32 + e.w <= s.width && e.y as u32 + e.h <= s.height,
+                "{i}"
+            );
+        }
+    }
+    #[test]
+    fn hits_find_the_topmost_element_and_its_handle() {
+        let mut s = canvas::starter("widget");
+        s.elements
+            .push(Element::new(Kind::Shape { round: false }, 0, 0, 40, 40));
+        assert_eq!(hit(&s, 10., 10., None), Some((2, false)));
+        assert_eq!(hit(&s, 40., 40., Some(2)), Some((2, true)));
+        assert_eq!(hit(&s, 250., 115., None), None);
+        assert_eq!(snap(13.), 12);
+    }
+}
