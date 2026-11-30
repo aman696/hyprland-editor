@@ -60,17 +60,6 @@ pub(super) fn show(
     }
     show_lua(parent, state, status)
 }
-/// A small flat icon button.
-fn icon(name: &str, tip: &str, enabled: bool) -> gtk::Button {
-    let b = gtk::Button::builder()
-        .icon_name(name)
-        .tooltip_text(tip)
-        .valign(gtk::Align::Center)
-        .sensitive(enabled)
-        .build();
-    b.add_css_class("flat");
-    b
-}
 
 /// A box with the usual padding inside an expander row.
 fn inset() -> gtk::Box {
@@ -161,7 +150,7 @@ pub(super) fn show_lua(
         .title("Shortcuts and Submaps")
         .build();
     list.set_widget_name("binding-list");
-    let undo = icon("edit-undo-symbolic", "Undo the last change", true);
+    let undo = super::controls::icon("edit-undo-symbolic", "Undo the last change", true);
     undo.set_widget_name("binding-undo");
     list.set_header_suffix(Some(&undo));
     content.append(&list);
@@ -390,23 +379,14 @@ pub(super) fn show_lua(
                     .build();
                 row.set_widget_name(&format!("binding-row-{i}"));
                 let is_chosen = chosen.as_deref() == Some(id.as_str());
-                let mark = gtk::Image::from_icon_name("object-select-symbolic");
-                mark.set_opacity(if is_chosen { 1. } else { 0. });
-                row.add_prefix(&mark);
-                if is_chosen {
-                    row.add_css_class("selected-rule");
-                }
-                for (code, name, tip, enabled) in [
-                    (3u8, "go-up-symbolic", "Move up", i > 0),
-                    (4, "go-down-symbolic", "Move down", i + 1 < len),
-                    (5, "edit-copy-symbolic", "Duplicate", true),
-                    (2, "user-trash-symbolic", "Remove", true),
-                ] {
-                    let b = icon(name, tip, enabled);
-                    let op = op.clone();
-                    b.connect_clicked(move |_| op(code, i));
-                    row.add_suffix(&b);
-                }
+                super::controls::row_buttons(
+                    &row,
+                    is_chosen,
+                    (i, len),
+                    "Move up",
+                    [3, 4, 5, 2],
+                    &op,
+                );
                 {
                     let (selected, report, again, flush, id) = (
                         selected.clone(),
@@ -435,12 +415,7 @@ pub(super) fn show_lua(
                 (0u8, "Add Shortcut", "binding-add"),
                 (1, "Add Submap", "binding-add-submap"),
             ] {
-                let add = adw::ActionRow::builder()
-                    .title(title)
-                    .activatable(true)
-                    .build();
-                add.set_widget_name(name);
-                add.add_prefix(&gtk::Image::from_icon_name("list-add-symbolic"));
+                let add = super::controls::add_row(title, name);
                 let op = op.clone();
                 add.connect_activated(move |_| op(code, 0));
                 list.add(&add);
@@ -887,7 +862,7 @@ fn edit_bind(host: &gtk::Box, ctx: &Ctx, bind: &Bind) -> Submit {
             (1, "go-down-symbolic", "Run later", i + 1 < count),
             (0, "go-up-symbolic", "Run earlier", i > 0),
         ] {
-            let b = icon(name, tip, enabled);
+            let b = super::controls::icon(name, tip, enabled);
             let (update, rebuild, getters) = (update.clone(), ctx.rebuild.clone(), getters.clone());
             b.connect_clicked(move |_| {
                 // Keep edits in the other action forms.
@@ -958,12 +933,7 @@ fn edit_bind(host: &gtk::Box, ctx: &Ctx, bind: &Bind) -> Submit {
         apply.set_tooltip_text(Some("Put this action's values into the draft"));
         actions.add(&row);
     }
-    let add_action = adw::ActionRow::builder()
-        .title("Add Action")
-        .activatable(true)
-        .build();
-    add_action.set_widget_name("binding-add-action");
-    add_action.add_prefix(&gtk::Image::from_icon_name("list-add-symbolic"));
+    let add_action = super::controls::add_row("Add Action", "binding-add-action");
     {
         let (update, rebuild, getters, defs) = (
             update.clone(),

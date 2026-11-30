@@ -407,3 +407,57 @@ pub(super) fn titled(content: &impl IsA<gtk::Widget>) -> gtk::Box {
     root.append(content);
     root
 }
+
+/// A small flat icon button.
+pub(super) fn icon(name: &str, tip: &str, enabled: bool) -> gtk::Button {
+    let b = gtk::Button::builder()
+        .icon_name(name)
+        .tooltip_text(tip)
+        .valign(gtk::Align::Center)
+        .sensitive(enabled)
+        .build();
+    b.add_css_class("flat");
+    b
+}
+
+/// Marks entry `i` of `len` in an editor's list (a check while `selected`)
+/// and adds Move up, Move down, Duplicate and Remove buttons, which call
+/// `change(op, i)` with the matching code from `ops` (in that order).
+pub(super) fn row_buttons<F: Fn(u8, usize) + ?Sized + 'static>(
+    row: &adw::ActionRow,
+    selected: bool,
+    (i, len): (usize, usize),
+    up_tip: &str,
+    ops: [u8; 4],
+    change: &std::rc::Rc<F>,
+) {
+    let mark = gtk::Image::from_icon_name("object-select-symbolic");
+    mark.set_opacity(if selected { 1. } else { 0. });
+    row.add_prefix(&mark);
+    if selected {
+        row.add_css_class("selected-rule");
+    }
+    let [up, down, duplicate, remove] = ops;
+    for (op, name, tip, enabled) in [
+        (up, "go-up-symbolic", up_tip, i > 0),
+        (down, "go-down-symbolic", "Move down", i + 1 < len),
+        (duplicate, "edit-copy-symbolic", "Duplicate", true),
+        (remove, "user-trash-symbolic", "Remove", true),
+    ] {
+        let b = icon(name, tip, enabled);
+        let change = change.clone();
+        b.connect_clicked(move |_| change(op, i));
+        row.add_suffix(&b);
+    }
+}
+
+/// An activatable "Add …" row with a plus icon.
+pub(super) fn add_row(title: &str, name: &str) -> adw::ActionRow {
+    let add = adw::ActionRow::builder()
+        .title(title)
+        .activatable(true)
+        .build();
+    add.set_widget_name(name);
+    add.add_prefix(&gtk::Image::from_icon_name("list-add-symbolic"));
+    add
+}

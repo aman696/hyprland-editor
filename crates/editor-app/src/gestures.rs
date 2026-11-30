@@ -574,17 +574,6 @@ fn action_form(
         Ok(draft.borrow().clone())
     })
 }
-/// A small flat icon button.
-fn icon(name: &str, tip: &str, enabled: bool) -> gtk::Button {
-    let b = gtk::Button::builder()
-        .icon_name(name)
-        .tooltip_text(tip)
-        .valign(gtk::Align::Center)
-        .sensitive(enabled)
-        .build();
-    b.add_css_class("flat");
-    b
-}
 /// A box with the usual padding inside an expander row.
 fn inset() -> gtk::Box {
     let b = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -1004,7 +993,7 @@ pub(super) fn show(
     content.append(&intro);
     let list = adw::PreferencesGroup::builder().title("Gestures").build();
     list.set_widget_name("gesture-list");
-    let undo = icon("edit-undo-symbolic", "Undo the last change", true);
+    let undo = super::controls::icon("edit-undo-symbolic", "Undo the last change", true);
     undo.set_widget_name("gesture-undo");
     list.set_header_suffix(Some(&undo));
     content.append(&list);
@@ -1204,23 +1193,14 @@ pub(super) fn show(
                     .activatable(true)
                     .build();
                 row.set_widget_name(&format!("gesture-row-{i}"));
-                let mark = gtk::Image::from_icon_name("object-select-symbolic");
-                mark.set_opacity(if i == selected.get() { 1. } else { 0. });
-                row.add_prefix(&mark);
-                if i == selected.get() {
-                    row.add_css_class("selected-rule");
-                }
-                for (op, name, tip, enabled) in [
-                    (4u8, "go-up-symbolic", "Move up (registered earlier)", i > 0),
-                    (5, "go-down-symbolic", "Move down", i + 1 < len),
-                    (1, "edit-copy-symbolic", "Duplicate", true),
-                    (2, "user-trash-symbolic", "Remove", true),
-                ] {
-                    let b = icon(name, tip, enabled);
-                    let change = change.clone();
-                    b.connect_clicked(move |_| change(op, i));
-                    row.add_suffix(&b);
-                }
+                super::controls::row_buttons(
+                    &row,
+                    i == selected.get(),
+                    (i, len),
+                    "Move up (registered earlier)",
+                    [4, 5, 1, 2],
+                    &change,
+                );
                 {
                     let (selected, feedback, again, flush) = (
                         selected.clone(),
@@ -1244,12 +1224,7 @@ pub(super) fn show(
                 list.add(&row);
                 rows.borrow_mut().push(row.upcast());
             }
-            let add = adw::ActionRow::builder()
-                .title("Add Gesture")
-                .activatable(true)
-                .build();
-            add.set_widget_name("gesture-add");
-            add.add_prefix(&gtk::Image::from_icon_name("list-add-symbolic"));
+            let add = super::controls::add_row("Add Gesture", "gesture-add");
             {
                 let change = change.clone();
                 add.connect_activated(move |_| change(0, 0));

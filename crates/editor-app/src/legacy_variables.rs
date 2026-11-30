@@ -473,17 +473,6 @@ pub(super) fn connect(
         }
     });
 }
-/// A small flat icon button.
-fn icon(name: &str, tip: &str, enabled: bool) -> gtk::Button {
-    let b = gtk::Button::builder()
-        .icon_name(name)
-        .tooltip_text(tip)
-        .valign(gtk::Align::Center)
-        .sensitive(enabled)
-        .build();
-    b.add_css_class("flat");
-    b
-}
 /// The value as one short line for a list row.
 fn short_value(value: &str) -> String {
     let line = value.lines().next().unwrap_or("");
@@ -696,23 +685,14 @@ pub(super) fn show(
                     .activatable(true)
                     .build();
                 row.set_widget_name(&format!("variable-row-{i}"));
-                let mark = gtk::Image::from_icon_name("object-select-symbolic");
-                mark.set_opacity(if i == index { 1. } else { 0. });
-                row.add_prefix(&mark);
-                if i == index {
-                    row.add_css_class("selected-rule");
-                }
-                for (op, name, tip, enabled) in [
-                    (3u8, "go-up-symbolic", "Move up", i > 0),
-                    (4, "go-down-symbolic", "Move down", i + 1 < len),
-                    (1, "edit-copy-symbolic", "Duplicate", true),
-                    (2, "user-trash-symbolic", "Remove", true),
-                ] {
-                    let b = icon(name, tip, enabled);
-                    let change = change.clone();
-                    b.connect_clicked(move |_| change(op, i));
-                    row.add_suffix(&b);
-                }
+                super::controls::row_buttons(
+                    &row,
+                    i == index,
+                    (i, len),
+                    "Move up",
+                    [3, 4, 1, 2],
+                    &change,
+                );
                 {
                     let (active, flush, feedback, later) = (
                         active.clone(),
@@ -736,12 +716,7 @@ pub(super) fn show(
                 list.add(&row);
                 rows.borrow_mut().push(row.upcast());
             }
-            let add = adw::ActionRow::builder()
-                .title("Add Variable")
-                .activatable(true)
-                .build();
-            add.set_widget_name("variable-add");
-            add.add_prefix(&gtk::Image::from_icon_name("list-add-symbolic"));
+            let add = super::controls::add_row("Add Variable", "variable-add");
             {
                 let change = change.clone();
                 add.connect_activated(move |_| change(0, 0));

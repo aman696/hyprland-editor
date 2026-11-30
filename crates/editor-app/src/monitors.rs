@@ -543,17 +543,6 @@ impl FieldForm {
         self.row.upgrade().is_some_and(|r| r.enables_expansion())
     }
 }
-/// A small flat icon button.
-fn icon(name: &str, tip: &str, enabled: bool) -> gtk::Button {
-    let b = gtk::Button::builder()
-        .icon_name(name)
-        .tooltip_text(tip)
-        .valign(gtk::Align::Center)
-        .sensitive(enabled)
-        .build();
-    b.add_css_class("flat");
-    b
-}
 /// A box with the usual padding inside an expander row.
 fn inset() -> gtk::Box {
     let b = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -1040,7 +1029,7 @@ fn show_with_outputs(
     content.append(&canvas);
     let list = adw::PreferencesGroup::builder().title("Monitors").build();
     list.set_widget_name("monitor-list");
-    let undo = icon("edit-undo-symbolic", "Undo the last change", true);
+    let undo = super::controls::icon("edit-undo-symbolic", "Undo the last change", true);
     undo.set_widget_name("monitor-undo");
     list.set_header_suffix(Some(&undo));
     content.append(&list);
@@ -1225,23 +1214,14 @@ fn show_with_outputs(
                     .activatable(true)
                     .build();
                 row.set_widget_name(&format!("monitor-row-{i}"));
-                let mark = gtk::Image::from_icon_name("object-select-symbolic");
-                mark.set_opacity(if i == selected.get() { 1. } else { 0. });
-                row.add_prefix(&mark);
-                if i == selected.get() {
-                    row.add_css_class("selected-rule");
-                }
-                for (op, name, tip, enabled) in [
-                    (3u8, "go-up-symbolic", "Move up", i > 0),
-                    (4, "go-down-symbolic", "Move down", i + 1 < len),
-                    (1, "edit-copy-symbolic", "Duplicate", true),
-                    (2, "user-trash-symbolic", "Remove", true),
-                ] {
-                    let b = icon(name, tip, enabled);
-                    let change = change.clone();
-                    b.connect_clicked(move |_| change(op, i));
-                    row.add_suffix(&b);
-                }
+                super::controls::row_buttons(
+                    &row,
+                    i == selected.get(),
+                    (i, len),
+                    "Move up",
+                    [3, 4, 1, 2],
+                    &change,
+                );
                 {
                     let (selected, feedback, again, flush, open) = (
                         selected.clone(),
@@ -1267,12 +1247,7 @@ fn show_with_outputs(
                 list.add(&row);
                 rows.borrow_mut().push(row.upcast());
             }
-            let add = adw::ActionRow::builder()
-                .title("Add Monitor")
-                .activatable(true)
-                .build();
-            add.set_widget_name("monitor-add");
-            add.add_prefix(&gtk::Image::from_icon_name("list-add-symbolic"));
+            let add = super::controls::add_row("Add Monitor", "monitor-add");
             {
                 let change = change.clone();
                 add.connect_activated(move |_| change(0, 0));

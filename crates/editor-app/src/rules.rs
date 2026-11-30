@@ -461,17 +461,6 @@ fn split_effects(rules: &mut Vec<Rule>, index: usize) -> Result<(), String> {
     }
     Ok(())
 }
-/// A small flat icon button.
-fn icon(name: &str, tip: &str, enabled: bool) -> gtk::Button {
-    let b = gtk::Button::builder()
-        .icon_name(name)
-        .tooltip_text(tip)
-        .valign(gtk::Align::Center)
-        .sensitive(enabled)
-        .build();
-    b.add_css_class("flat");
-    b
-}
 /// A box with the usual padding inside an expander row.
 fn inset() -> gtk::Box {
     let b = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -644,7 +633,7 @@ fn details(
             .build();
         row.set_widget_name(&format!("rule-condition-{i}"));
         row.add_suffix(&{
-            let b = icon("user-trash-symbolic", "Remove condition", true);
+            let b = super::controls::icon("user-trash-symbolic", "Remove condition", true);
             b.set_widget_name(&format!("rule-condition-remove-{i}"));
             b
         });
@@ -717,7 +706,7 @@ fn details(
             (1, "go-down-symbolic", "Apply later", i + 1 < count),
             (0, "go-up-symbolic", "Apply earlier", i > 0),
         ] {
-            let b = icon(icon_name, tip, on);
+            let b = super::controls::icon(icon_name, tip, on);
             b.set_widget_name(&format!("rule-effect-op-{code}-{i}"));
             row.add_suffix(&b);
         }
@@ -1016,7 +1005,7 @@ pub(super) fn show(
     content.append(&intro);
     let list = adw::PreferencesGroup::builder().title("Rules").build();
     list.set_widget_name("rule-list");
-    let undo = icon("edit-undo-symbolic", "Undo the last change", true);
+    let undo = super::controls::icon("edit-undo-symbolic", "Undo the last change", true);
     undo.set_widget_name("rule-undo");
     list.set_header_suffix(Some(&undo));
     content.append(&list);
@@ -1190,28 +1179,14 @@ pub(super) fn show(
                     .activatable(true)
                     .build();
                 row.set_widget_name(&format!("rule-row-{i}"));
-                let mark = gtk::Image::from_icon_name("object-select-symbolic");
-                mark.set_opacity(if i == selected.get() { 1. } else { 0. });
-                row.add_prefix(&mark);
-                if i == selected.get() {
-                    row.add_css_class("selected-rule");
-                }
-                for (op, name, tip, enabled) in [
-                    (
-                        3u8,
-                        "go-up-symbolic",
-                        "Move up (earlier rules apply first)",
-                        i > 0,
-                    ),
-                    (4, "go-down-symbolic", "Move down", i + 1 < len),
-                    (1, "edit-copy-symbolic", "Duplicate", true),
-                    (2, "user-trash-symbolic", "Remove", true),
-                ] {
-                    let b = icon(name, tip, enabled);
-                    let change = change.clone();
-                    b.connect_clicked(move |_| change(op, i));
-                    row.add_suffix(&b);
-                }
+                super::controls::row_buttons(
+                    &row,
+                    i == selected.get(),
+                    (i, len),
+                    "Move up (earlier rules apply first)",
+                    [3, 4, 1, 2],
+                    &change,
+                );
                 {
                     let (selected, feedback, again, flush) = (
                         selected.clone(),
@@ -1239,12 +1214,7 @@ pub(super) fn show(
                 (0u8, "Add Window Rule", "rule-add-window"),
                 (5, "Add Layer Rule", "rule-add-layer"),
             ] {
-                let add = adw::ActionRow::builder()
-                    .title(title)
-                    .activatable(true)
-                    .build();
-                add.set_widget_name(name);
-                add.add_prefix(&gtk::Image::from_icon_name("list-add-symbolic"));
+                let add = super::controls::add_row(title, name);
                 let change = change.clone();
                 add.connect_activated(move |_| change(op, 0));
                 list.add(&add);

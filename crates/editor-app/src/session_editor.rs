@@ -218,17 +218,6 @@ fn form(panel: &gtk::Box, entry: &Entry, legacy: bool) -> GetEntry {
         }
     }
 }
-/// A small flat icon button.
-fn icon(name: &str, tip: &str, enabled: bool) -> gtk::Button {
-    let b = gtk::Button::builder()
-        .icon_name(name)
-        .tooltip_text(tip)
-        .valign(gtk::Align::Center)
-        .sensitive(enabled)
-        .build();
-    b.add_css_class("flat");
-    b
-}
 /// A new entry of the kind picked from the Add rows.
 fn template(kind: u8, legacy: bool) -> Entry {
     match kind {
@@ -395,7 +384,7 @@ pub(super) fn show(
     content.append(&intro);
     let list = adw::PreferencesGroup::builder().title("Entries").build();
     list.set_widget_name("session-entries");
-    let undo = icon("edit-undo-symbolic", "Undo the last change", true);
+    let undo = super::controls::icon("edit-undo-symbolic", "Undo the last change", true);
     undo.set_widget_name("session-undo");
     list.set_header_suffix(Some(&undo));
     content.append(&list);
@@ -513,23 +502,14 @@ pub(super) fn show(
                     .build();
                 row.set_widget_name(&format!("session-row-{i}"));
                 row.set_title_lines(2);
-                let mark = gtk::Image::from_icon_name("object-select-symbolic");
-                mark.set_opacity(if i == selected.get() { 1. } else { 0. });
-                row.add_prefix(&mark);
-                if i == selected.get() {
-                    row.add_css_class("selected-rule");
-                }
-                for (op, name, tip, enabled) in [
-                    (5u8, "go-up-symbolic", "Move up", i > 0),
-                    (6, "go-down-symbolic", "Move down", i + 1 < len),
-                    (3, "edit-copy-symbolic", "Duplicate", true),
-                    (4, "user-trash-symbolic", "Remove", true),
-                ] {
-                    let b = icon(name, tip, enabled);
-                    let change = change.clone();
-                    b.connect_clicked(move |_| change(op, i));
-                    row.add_suffix(&b);
-                }
+                super::controls::row_buttons(
+                    &row,
+                    i == selected.get(),
+                    (i, len),
+                    "Move up",
+                    [5, 6, 3, 4],
+                    &change,
+                );
                 {
                     let (selected, again) = (selected.clone(), again.clone());
                     row.connect_activated(move |_| {
@@ -547,12 +527,7 @@ pub(super) fn show(
                 (1, "Add Startup Command", "session-add-command"),
                 (2, "Add Permission Rule", "session-add-permission"),
             ] {
-                let add = adw::ActionRow::builder()
-                    .title(title)
-                    .activatable(true)
-                    .build();
-                add.set_widget_name(name);
-                add.add_prefix(&gtk::Image::from_icon_name("list-add-symbolic"));
+                let add = super::controls::add_row(title, name);
                 let change = change.clone();
                 add.connect_activated(move |_| change(op, 0));
                 list.add(&add);
