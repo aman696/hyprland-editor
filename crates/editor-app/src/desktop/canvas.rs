@@ -244,7 +244,22 @@ pub(crate) struct Surface {
     pub reserve: bool,
     /// Draw the theme background behind it.
     pub background: bool,
+    /// Always shown, or only for `hide_after` ms after a value changes (OSD).
+    pub show: Show,
+    pub hide_after: u32,
     pub elements: Vec<Element>,
+}
+
+/// When a surface is on screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Show {
+    #[default]
+    Always,
+    /// When the volume or mute changes.
+    OnVolume,
+    /// When the screen brightness changes.
+    OnBrightness,
 }
 
 impl Default for Surface {
@@ -259,6 +274,8 @@ impl Default for Surface {
             layer: Layer::Top,
             reserve: true,
             background: true,
+            show: Show::Always,
+            hide_after: 1500,
             elements: vec![],
         }
     }
@@ -294,6 +311,8 @@ struct Needs {
     layers: bool,
     submap: bool,
     media: bool,
+    /// A surface shows on brightness changes: read it often, not every 5 s.
+    fast_brightness: bool,
     commands: Vec<(String, u32)>,
 }
 
@@ -301,6 +320,14 @@ fn needs(list: &[Surface]) -> Needs {
     let mut n = Needs::default();
     for s in list {
         n.layers |= s.layer != Layer::Top;
+        match s.show {
+            Show::Always => {}
+            Show::OnVolume => n.audio = true,
+            Show::OnBrightness => {
+                n.brightness = true;
+                n.fast_brightness = true;
+            }
+        }
         for e in &s.elements {
             let level = |l: Level, n: &mut Needs| match l {
                 Level::Battery => n.battery = true,
@@ -706,12 +733,19 @@ pub(crate) fn shell_qml(list: &[Surface], t: &Tokens, title: &str) -> String {
                 string(&format!("{dir}/brightness")),
                 string(&format!("{dir}/max_brightness"))
             ));
-            reload.push("backlight.reload()");
+            if n.fast_brightness {
+                // Quick enough for a popup; a tiny sysfs read.
+                out.push_str("Timer { interval: 250; running: true; repeat: true; onTriggered: backlight.reload() }\n");
+            } else {
+                reload.push("backlight.reload()");
+            }
         }
-        out.push_str(&format!(
-            "Timer {{ interval: 5000; running: true; repeat: true; onTriggered: {{ {} }} }}\n",
-            reload.join("; ")
-        ));
+        if !reload.is_empty() {
+            out.push_str(&format!(
+                "Timer {{ interval: 5000; running: true; repeat: true; onTriggered: {{ {} }} }}\n",
+                reload.join("; ")
+            ));
+        }
     }
     if n.brightness && brightness.is_none() {
         // No backlight on this machine: brightness reads stay empty.
@@ -729,7 +763,22 @@ pub(crate) fn shell_qml(list: &[Surface], t: &Tokens, title: &str) -> String {
             ));
         }
     }
-    for s in list {
+    for (i, s) in list.iter().enumerate() {
+        let watched = match s.show {
+            Show::Always => None,
+            Show::OnVolume => Some(format!(
+                "({AUDIO} ? {AUDIO}.volume + ({AUDIO}.muted ? 2 : 0) : -1)"
+            )),
+            Show::OnBrightness => Some(level_expr(Level::Brightness)),
+        };
+        if let Some(watched) = &watched {
+            // Shown after a change, hidden `hide_after` ms later; changes in
+            // the first 1.5 s (values arriving at start) show nothing.
+            out.push_str(&format!(
+                "QtObject {{\nid: popup{i}\nproperty bool shown: false\nproperty bool ready: false\nproperty real watched: {watched}\nonWatchedChanged: if (ready) {{ shown = true; popup{i}Hide.restart() }}\n}}\nTimer {{ id: popup{i}Hide; interval: {}; onTriggered: popup{i}.shown = false }}\nTimer {{ interval: 1500; running: true; onTriggered: popup{i}.ready = true }}\n",
+                s.hide_after.max(100)
+            ));
+        }
         let stretch = s.span && s.place.edge();
         let size = match (stretch, s.place.vertical()) {
             (true, false) => format!("implicitHeight: {}", s.height),
@@ -742,7 +791,10 @@ pub(crate) fn shell_qml(list: &[Surface], t: &Tokens, title: &str) -> String {
             s.place.anchors(stretch),
             m = s.margin
         );
-        if !(s.reserve && s.place.edge()) {
+        if watched.is_some() {
+            window.push_str(&format!("visible: popup{i}.shown\n"));
+        }
+        if !(s.reserve && s.place.edge()) || watched.is_some() {
             window.push_str("exclusionMode: ExclusionMode.Ignore\n");
         }
         match s.layer {
@@ -771,6 +823,40 @@ pub(crate) fn shell_qml(list: &[Surface], t: &Tokens, title: &str) -> String {
 pub(crate) fn starter(kind: &str) -> Surface {
     let text = |source: Source, x, w| Element::new(Kind::Text { source }, x, 0, w, 36);
     match kind {
+        // A volume popup (OSD): shown for 1.5 s after the volume changes.
+        "osd" => Surface {
+            name: "Volume Popup".into(),
+            place: Place::Bottom,
+            span: false,
+            width: 320,
+            height: 56,
+            margin: 96,
+            layer: Layer::Overlay,
+            reserve: false,
+            background: true,
+            show: Show::OnVolume,
+            hide_after: 1500,
+            elements: vec![
+                Element::new(
+                    Kind::Text {
+                        source: Source::Volume,
+                    },
+                    16,
+                    12,
+                    64,
+                    32,
+                ),
+                Element::new(
+                    Kind::Level {
+                        level: Level::Volume,
+                    },
+                    88,
+                    24,
+                    216,
+                    8,
+                ),
+            ],
+        },
         "widget" => Surface {
             name: "Desktop Clock".into(),
             place: Place::TopRight,
@@ -781,6 +867,8 @@ pub(crate) fn starter(kind: &str) -> Surface {
             layer: Layer::Bottom,
             reserve: false,
             background: false,
+            show: Show::Always,
+            hide_after: 1500,
             elements: vec![
                 Element {
                     style: Style {
@@ -823,6 +911,8 @@ pub(crate) fn starter(kind: &str) -> Surface {
             layer: Layer::Top,
             reserve: false,
             background: true,
+            show: Show::Always,
+            hide_after: 1500,
             elements: vec![
                 Element::new(
                     Kind::Text {
@@ -1030,6 +1120,25 @@ mod tests {
         s.elements.truncate(1);
         let qml = shell_qml(&[s], &Tokens::default(), "x");
         assert!(!qml.contains("Mpris") && !qml.contains("submapState"));
+    }
+    #[test]
+    fn popups_show_after_a_change_and_hide_again() {
+        let mut list = vec![starter("osd"), starter("osd")];
+        list[1].show = Show::OnBrightness;
+        list[1].hide_after = 900;
+        let qml = shell_qml(&list, &Tokens::default(), "x");
+        assert!(balanced(&qml), "{qml}");
+        assert!(qml.contains("id: popup0") && qml.contains("visible: popup0.shown"));
+        assert!(qml.contains(".muted ? 2 : 0"));
+        assert!(qml.contains("id: popup1Hide; interval: 900"));
+        assert!(qml.contains("import Quickshell.Services.Pipewire"));
+        assert_eq!(
+            qml.matches("exclusionMode: ExclusionMode.Ignore").count(),
+            2
+        );
+        // Always-shown surfaces have none of it.
+        let qml = shell_qml(&[starter("widget")], &Tokens::default(), "x");
+        assert!(!qml.contains("popup") && !qml.contains("visible:"));
     }
     #[test]
     fn surfaces_also_generate_as_a_scope_component() {

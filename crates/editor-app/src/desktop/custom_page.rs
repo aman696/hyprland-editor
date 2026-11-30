@@ -1,6 +1,8 @@
 //! The Custom page (phase I): lay out your own bars, panels and desktop
 //! widgets on a drawn canvas; written as one Quickshell `shell.qml`.
-use super::canvas::{self, Action, Align, Element, Kind, Layer, Level, Place, Source, Surface};
+use super::canvas::{
+    self, Action, Align, Element, Kind, Layer, Level, Place, Show, Source, Surface,
+};
 use super::{run, theme};
 use adw::prelude::*;
 use gtk::cairo;
@@ -1341,6 +1343,31 @@ fn surface_group(page: &adw::PreferencesPage, host: &gtk::Box, s: &Surface) {
         layer,
         |i| edit(|s, _| s.layer = [Layer::Top, Layer::Bottom, Layer::Overlay][i.min(2)]),
     ));
+    const SHOWS: [Show; 3] = [Show::Always, Show::OnVolume, Show::OnBrightness];
+    let r = reload.clone();
+    let shows = combo(
+        "Shows",
+        &[
+            "Always",
+            "For a moment when the volume changes",
+            "For a moment when the brightness changes",
+        ],
+        SHOWS.iter().position(|x| *x == s.show).unwrap_or(0),
+        move |i| {
+            edit(|s, _| s.show = SHOWS[i.min(2)]);
+            r();
+        },
+    );
+    shows.set_widget_name("custom-surface-shows");
+    group.add(&shows);
+    if s.show != Show::Always {
+        group.add(&spin(
+            "Hides after (milliseconds)",
+            f64::from(s.hide_after),
+            (100., 10000.),
+            |v| edit(|s, _| s.hide_after = v as u32),
+        ));
+    }
     let r = reload;
     group.add(&switch(
         "Theme background behind it",
@@ -1746,6 +1773,7 @@ pub(crate) fn show(host: &gtk::Box) {
         ("bar", "Add Bar", "custom-add-bar"),
         ("panel", "Add Side Panel", "custom-add-panel"),
         ("widget", "Add Desktop Widget", "custom-add-widget"),
+        ("osd", "Add Volume Popup", "custom-add-osd"),
     ] {
         let add = crate::controls::add_row(title, name);
         let h = host.downgrade();
@@ -1957,6 +1985,23 @@ pub(crate) fn test_page(parent: &adw::ApplicationWindow) {
     lua.set_text("hl.dsp.focus({ workspace = \"+1\" })");
     lua.emit_by_name::<()>("apply", &[]);
     assert_eq!(own(&load()), "");
+    // A volume popup: shown on change, with its timing row.
+    named("custom-add-osd")
+        .downcast::<adw::ActionRow>()
+        .unwrap()
+        .emit_by_name::<()>("activated", &[]);
+    settle();
+    let list = load();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[1].show, Show::OnVolume);
+    let shows = named("custom-surface-shows")
+        .downcast::<adw::ComboRow>()
+        .unwrap();
+    assert_eq!(shows.selected(), 1);
+    shows.set_selected(0);
+    settle();
+    assert_eq!(load()[1].show, Show::Always);
+    assert!(!qml().contains("popup1"));
     super::super::test_support::capture(&window, ".desktop-custom.png");
     window.destroy();
     store(&[]);
