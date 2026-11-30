@@ -395,7 +395,7 @@ fn whole_group() -> adw::PreferencesGroup {
 
     let apply_row = adw::ActionRow::builder()
         .title("Apply Whole Desktop")
-        .subtitle("Write every part you chose a design for (programs that are installed), each backed up first. Lock & Idle save on their own page.")
+        .subtitle("Write every part you chose a design for (programs that are installed), each backed up first. Lock &amp; Idle save on their own page.")
         .build();
     let apply = gtk::Button::builder()
         .label("Apply All…")
