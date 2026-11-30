@@ -147,9 +147,14 @@ pub(crate) enum Kind {
 pub(crate) enum Action {
     #[default]
     None,
-    /// A Hyprland dispatcher with its argument, e.g. `workspace +1`.
+    /// A Hyprland dispatcher with its argument, e.g. `workspace +1`. With a
+    /// `hyprland.lua` config Hyprland takes a Lua expression instead
+    /// (Quickshell's `Hyprland.usingLua`): `lua`, or when empty what
+    /// [`lua_dispatch`] makes of `dispatcher`.
     Dispatch {
         dispatcher: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        lua: String,
     },
     /// A shell command, started detached.
     Command {
@@ -384,11 +389,87 @@ fn text_expr(source: &Source, commands: &[(String, u32)]) -> String {
     }
 }
 
+/// A Lua string literal (double quotes, escaped).
+fn lua_string(s: &str) -> String {
+    let mut out = String::from('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The Lua form (`hl.dsp.…`, as a `hyprland.lua` config takes it) of a
+/// common classic dispatcher line, or `None` when it is not one of them.
+/// Constructors and arguments as in the pinned catalogue (`data/actions.json`,
+/// Hyprland 0.56.2); `workspace` follows Quickshell 0.3.0's own
+/// `HyprlandWorkspace::activate` (`hl.dsp.focus({ workspace = "…" })`).
+pub(crate) fn lua_dispatch(classic: &str) -> Option<String> {
+    let classic = classic.trim();
+    let (name, arg) = classic
+        .split_once(char::is_whitespace)
+        .map_or((classic, ""), |(n, a)| (n, a.trim()));
+    let toggle = |constructor: &str| {
+        arg.is_empty()
+            .then(|| format!("hl.dsp.{constructor}({{ action = \"toggle\" }})"))
+    };
+    match name {
+        "workspace" if !arg.is_empty() => Some(format!(
+            "hl.dsp.focus({{ workspace = {} }})",
+            lua_string(arg)
+        )),
+        "exec" if !arg.is_empty() => Some(format!("hl.dsp.exec_cmd({})", lua_string(arg))),
+        "submap" if !arg.is_empty() => Some(format!("hl.dsp.submap({})", lua_string(arg))),
+        "togglespecialworkspace" => Some(format!(
+            "hl.dsp.workspace.toggle_special({})",
+            if arg.is_empty() {
+                String::new()
+            } else {
+                lua_string(arg)
+            }
+        )),
+        "killactive" if arg.is_empty() => Some("hl.dsp.window.close()".into()),
+        "forcekillactive" if arg.is_empty() => Some("hl.dsp.window.kill()".into()),
+        "togglefloating" => toggle("window.float"),
+        "pseudo" => toggle("window.pseudo"),
+        "fullscreen" => match arg {
+            "" | "0" => Some("hl.dsp.window.fullscreen()".into()),
+            "1" => Some("hl.dsp.window.fullscreen({ mode = \"maximized\" })".into()),
+            _ => None,
+        },
+        "exit" if arg.is_empty() => Some("hl.dsp.exit()".into()),
+        _ => None,
+    }
+}
+
 /// JavaScript statements for `action`, or None.
 fn action_js(action: &Action) -> Option<String> {
     Some(match action {
         Action::None => return None,
-        Action::Dispatch { dispatcher } => format!("Hyprland.dispatch({})", string(dispatcher)),
+        Action::Dispatch { dispatcher, lua } => {
+            let classic = string(dispatcher);
+            match (!lua.trim().is_empty())
+                .then(|| lua.trim().to_string())
+                .or_else(|| lua_dispatch(dispatcher))
+            {
+                Some(lua) => format!(
+                    "Hyprland.dispatch(Hyprland.usingLua ? {} : {classic})",
+                    string(&lua)
+                ),
+                None => format!(
+                    "if (Hyprland.usingLua) console.warn({}); else Hyprland.dispatch({classic})",
+                    string(&format!(
+                        "\"{}\" has no Lua form: add one in Hyprland Editor",
+                        dispatcher.trim()
+                    ))
+                ),
+            }
+        }
         Action::Command { command } => {
             format!(
                 "Quickshell.execDetached([\"sh\", \"-c\", {}])",
@@ -852,6 +933,7 @@ mod tests {
         );
         e.on_click = Action::Dispatch {
             dispatcher: "workspace +1".into(),
+            lua: String::new(),
         };
         e.on_scroll_up = Action::Command {
             command: "notify-send hi".into(),
@@ -865,10 +947,68 @@ mod tests {
             "one process per distinct command"
         );
         assert!(qml.contains("interval: 30000"));
-        assert!(qml.contains("Hyprland.dispatch(\"workspace +1\")"));
+        assert!(qml.contains(
+            "Hyprland.dispatch(Hyprland.usingLua ? \"hl.dsp.focus({ workspace = \\\"+1\\\" })\" : \"workspace +1\")"
+        ));
         assert!(qml.contains("Quickshell.execDetached([\"sh\", \"-c\", \"notify-send hi\"])"));
         assert!(qml.contains("exclusionMode: ExclusionMode.Ignore"));
         assert!(!qml.contains("Pipewire"));
+    }
+    #[test]
+    fn common_dispatchers_have_lua_forms() {
+        for (classic, lua) in [
+            ("workspace +1", "hl.dsp.focus({ workspace = \"+1\" })"),
+            (
+                "workspace name:\"x\"",
+                "hl.dsp.focus({ workspace = \"name:\\\"x\\\"\" })",
+            ),
+            ("exec  kitty", "hl.dsp.exec_cmd(\"kitty\")"),
+            ("killactive", "hl.dsp.window.close()"),
+            (
+                "togglefloating",
+                "hl.dsp.window.float({ action = \"toggle\" })",
+            ),
+            (
+                "fullscreen 1",
+                "hl.dsp.window.fullscreen({ mode = \"maximized\" })",
+            ),
+            (
+                "togglespecialworkspace",
+                "hl.dsp.workspace.toggle_special()",
+            ),
+            ("submap resize", "hl.dsp.submap(\"resize\")"),
+            ("exit", "hl.dsp.exit()"),
+        ] {
+            assert_eq!(lua_dispatch(classic).as_deref(), Some(lua), "{classic}");
+        }
+        for classic in [
+            "movefocus l",
+            "workspace",
+            "togglefloating address:0x1",
+            "fullscreen 2",
+        ] {
+            assert_eq!(lua_dispatch(classic), None, "{classic}");
+        }
+        // An own Lua form wins; without any, Lua configs get a warning.
+        let js = action_js(&Action::Dispatch {
+            dispatcher: "movefocus l".into(),
+            lua: "hl.dsp.focus({ direction = \"left\" })".into(),
+        })
+        .unwrap();
+        assert!(js.contains("Hyprland.usingLua ? \"hl.dsp.focus({ direction = \\\"left\\\" })\""));
+        let js = action_js(&Action::Dispatch {
+            dispatcher: "movefocus l".into(),
+            lua: String::new(),
+        })
+        .unwrap();
+        assert!(
+            js.starts_with("if (Hyprland.usingLua) console.warn("),
+            "{js}"
+        );
+        assert!(
+            js.ends_with("else Hyprland.dispatch(\"movefocus l\")"),
+            "{js}"
+        );
     }
     #[test]
     fn surfaces_round_trip_through_part_options() {
@@ -934,6 +1074,7 @@ fn dump_canvas_samples() {
     ));
     list[2].elements[0].on_click = Action::Dispatch {
         dispatcher: "workspace 1".into(),
+        lua: String::new(),
     };
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(

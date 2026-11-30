@@ -4,6 +4,7 @@ use super::canvas::{self, Action, Align, Element, Kind, Layer, Level, Place, Sou
 use super::{run, theme};
 use adw::prelude::*;
 use gtk::cairo;
+use gtk::prelude::GdkCairoContextExt;
 use std::{cell::RefCell, rc::Rc};
 
 /// The trial key and the applied config's folder name.
@@ -180,6 +181,51 @@ fn shown_scale(s: &Surface) -> f64 {
     scale(s, EDITOR.with(|ed| ed.borrow().zoom))
 }
 
+/// A decoded image at the canvas size it was asked for.
+type Picture = (i32, i32, Option<gtk::gdk_pixbuf::Pixbuf>);
+
+thread_local! {
+    /// The last image drawn per path, at the size it was drawn (redraws
+    /// while dragging reuse it instead of decoding the file again).
+    static PICTURES: RefCell<std::collections::HashMap<String, Picture>> =
+        RefCell::default();
+}
+
+/// `path` scaled to cover `w` × `h` with its aspect ratio kept (centre it
+/// and clip, as the generated `PreserveAspectCrop` shows it), or `None`
+/// when it can't be read.
+fn picture(path: &str, w: i32, h: i32) -> Option<gtk::gdk_pixbuf::Pixbuf> {
+    if path.is_empty() || w < 1 || h < 1 {
+        return None;
+    }
+    PICTURES.with(|p| {
+        let mut cache = p.borrow_mut();
+        if let Some((cw, ch, pic)) = cache.get(path) {
+            if (*cw, *ch) == (w, h) {
+                return pic.clone();
+            }
+        }
+        let pic = gtk::gdk_pixbuf::Pixbuf::from_file(path)
+            .ok()
+            .and_then(|full| {
+                let (cover_w, cover_h) = cover((full.width(), full.height()), (w, h));
+                full.scale_simple(cover_w, cover_h, gtk::gdk_pixbuf::InterpType::Bilinear)
+            });
+        cache.insert(path.to_string(), (w, h, pic.clone()));
+        pic
+    })
+}
+
+/// The smallest size with `image`'s aspect ratio that covers `area`.
+fn cover(image: (i32, i32), area: (i32, i32)) -> (i32, i32) {
+    let (iw, ih) = (f64::from(image.0.max(1)), f64::from(image.1.max(1)));
+    let f = (f64::from(area.0) / iw).max(f64::from(area.1) / ih);
+    (
+        ((iw * f).round() as i32).max(area.0),
+        ((ih * f).round() as i32).max(area.1),
+    )
+}
+
 fn set_source(cr: &cairo::Context, (r, g, b, a): (f64, f64, f64, f64)) {
     cr.set_source_rgba(r, g, b, a);
 }
@@ -263,11 +309,25 @@ fn draw(cr: &cairo::Context, s: &Surface, t: &theme::Tokens, selected: Option<us
                     let _ = cr.fill();
                 }
             }
-            Kind::Image { .. } => {
-                cr.rectangle(x, y, ew, eh);
-                set_source(cr, rgba(&t.muted, 0.3));
-                let _ = cr.fill();
-            }
+            Kind::Image { path } => match picture(path, (ew * k) as i32, (eh * k) as i32) {
+                // Painted at canvas resolution, so zoom stays sharp.
+                Some(pixbuf) => {
+                    cr.save().ok();
+                    cr.rectangle(x, y, ew, eh);
+                    cr.clip();
+                    cr.translate(x, y);
+                    cr.scale(1. / k, 1. / k);
+                    let (pw, ph) = (f64::from(pixbuf.width()), f64::from(pixbuf.height()));
+                    cr.set_source_pixbuf(&pixbuf, (ew * k - pw) / 2., (eh * k - ph) / 2.);
+                    let _ = cr.paint();
+                    cr.restore().ok();
+                }
+                None => {
+                    cr.rectangle(x, y, ew, eh);
+                    set_source(cr, rgba(&t.muted, 0.3));
+                    let _ = cr.fill();
+                }
+            },
             Kind::Text { .. } => {}
         }
         let text = sample(&e.kind);
@@ -769,6 +829,7 @@ fn action_at(i: usize) -> Action {
     match i {
         1 => Action::Dispatch {
             dispatcher: "workspace +1".into(),
+            lua: String::new(),
         },
         2 => Action::Command {
             command: "notify-send Hello".into(),
@@ -816,18 +877,50 @@ fn action_rows(
         }
     }));
     let text = match action {
-        Action::Dispatch { dispatcher } => Some(("Dispatcher and argument", dispatcher.clone())),
+        Action::Dispatch { dispatcher, .. } => {
+            Some(("Dispatcher and argument", dispatcher.clone()))
+        }
         Action::Command { command } => Some(("Command", command.clone())),
         _ => None,
     };
     if let Some((label, value)) = text {
         group.add(&entry(&format!("{title}: {label}"), &value, move |v| {
             edit_element(|e| match slot(e, which) {
-                Action::Dispatch { dispatcher } => *dispatcher = v,
+                Action::Dispatch { dispatcher, .. } => *dispatcher = v,
                 Action::Command { command } => *command = v,
                 _ => {}
             })
         }));
+    }
+    if let Action::Dispatch { dispatcher, lua } = action {
+        // hyprland.lua configs take a Lua expression instead (Quickshell
+        // picks the form that fits the running Hyprland).
+        let auto = canvas::lua_dispatch(dispatcher);
+        let shown = if lua.is_empty() {
+            auto.clone().unwrap_or_default()
+        } else {
+            lua.clone()
+        };
+        let row = entry(&format!("{title}: Lua form"), &shown, move |v| {
+            edit_element(|e| {
+                if let Action::Dispatch { dispatcher, lua } = slot(e, which) {
+                    // The automatic form keeps following the dispatcher line.
+                    *lua = if canvas::lua_dispatch(dispatcher).as_deref() == Some(v.trim()) {
+                        String::new()
+                    } else {
+                        v.trim().to_string()
+                    };
+                }
+            })
+        });
+        row.set_widget_name("custom-action-lua");
+        row.set_tooltip_text(Some(if auto.is_some() || !lua.is_empty() {
+            "Used when your Hyprland config is hyprland.lua, e.g. hl.dsp.focus({ workspace = \"+1\" })"
+        } else {
+            "Needed when your Hyprland config is hyprland.lua (this dispatcher has no automatic \
+             Lua form), e.g. hl.dsp.focus({ direction = \"left\" })"
+        }));
+        group.add(&row);
     }
 }
 
@@ -965,9 +1058,41 @@ fn element_group(page: &adw::PreferencesPage, host: &gtk::Box, s: &Surface, i: u
                 edit_element(|e| e.kind = Kind::Level { level: LEVELS[i].0 })
             }));
         }
-        Kind::Image { path } => group.add(&entry("Image file", path, |v| {
-            edit_element(|e| e.kind = Kind::Image { path: v })
-        })),
+        Kind::Image { path } => {
+            let row = entry("Image file", path, |v| {
+                edit_element(|e| e.kind = Kind::Image { path: v })
+            });
+            row.set_widget_name("custom-image-path");
+            let choose = gtk::Button::with_label("Choose…");
+            choose.set_valign(gtk::Align::Center);
+            let r = reload.clone();
+            choose.connect_clicked(move |b| {
+                let filter = gtk::FileFilter::new();
+                filter.set_name(Some("Images"));
+                filter.add_pixbuf_formats();
+                let filters = gtk::gio::ListStore::new::<gtk::FileFilter>();
+                filters.append(&filter);
+                let dialog = gtk::FileDialog::builder()
+                    .title("Choose an Image")
+                    .filters(&filters)
+                    .build();
+                let r = r.clone();
+                dialog.open(
+                    b.root().and_downcast::<gtk::Window>().as_ref(),
+                    gtk::gio::Cancellable::NONE,
+                    move |picked| {
+                        let Some(path) = picked.ok().and_then(|f| f.path()) else {
+                            return;
+                        };
+                        let path = path.display().to_string();
+                        edit_element(|e| e.kind = Kind::Image { path });
+                        r();
+                    },
+                );
+            });
+            row.add_suffix(&choose);
+            group.add(&row);
+        }
         Kind::Shape { round } => group.add(&switch("Round", *round, |v| {
             edit_element(|e| e.kind = Kind::Shape { round: v })
         })),
@@ -1705,6 +1830,50 @@ pub(crate) fn test_page(parent: &adw::ApplicationWindow) {
     assert_eq!(EDITOR.with(|ed| ed.borrow().element), Some(2));
     let code = qml();
     assert!(code.contains("// Desktop Clock") && code.contains("WlrLayer.Bottom"));
+    // An image element: drawn from the file, with a Choose… button.
+    let dir = std::env::temp_dir().join(format!("hye-custom-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("dot.png");
+    let dot =
+        gtk::gdk_pixbuf::Pixbuf::new(gtk::gdk_pixbuf::Colorspace::Rgb, true, 8, 30, 10).unwrap();
+    dot.fill(0xff0000ff);
+    dot.savev(&png, "png", &[]).unwrap();
+    let path = png.display().to_string();
+    edit_element(|e| e.kind = Kind::Image { path: path.clone() });
+    show(&host);
+    settle();
+    let row = named("custom-image-path");
+    assert!(super::super::test_support::descendants(&row)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .any(|b| b.label().as_deref() == Some("Choose…")));
+    let pic = picture(&path, 40, 40).expect("the image decodes");
+    assert_eq!(
+        (pic.width(), pic.height()),
+        (120, 40),
+        "covers, aspect kept"
+    );
+    assert!(picture("/nonexistent.png", 40, 40).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+    // A dispatcher action shows its Lua form; editing it to the automatic
+    // form keeps nothing of its own.
+    edit_element(|e| e.on_click = action_at(1));
+    show(&host);
+    settle();
+    let lua = named("custom-action-lua")
+        .downcast::<adw::EntryRow>()
+        .unwrap();
+    assert_eq!(lua.text(), "hl.dsp.focus({ workspace = \"+1\" })");
+    lua.set_text("hl.dsp.focus({ workspace = \"+2\" })");
+    lua.emit_by_name::<()>("apply", &[]);
+    let own = |list: &[Surface]| match &list[0].elements[2].on_click {
+        Action::Dispatch { lua, .. } => lua.clone(),
+        _ => panic!("not a dispatcher"),
+    };
+    assert_eq!(own(&load()), "hl.dsp.focus({ workspace = \"+2\" })");
+    lua.set_text("hl.dsp.focus({ workspace = \"+1\" })");
+    lua.emit_by_name::<()>("apply", &[]);
+    assert_eq!(own(&load()), "");
     super::super::test_support::capture(&window, ".desktop-custom.png");
     window.destroy();
     store(&[]);
@@ -1895,6 +2064,12 @@ mod tests {
         assert!(xs.contains(&10.) && xs.contains(&30.) && xs.contains(&50.));
         assert!(xs.contains(&130.) && xs.contains(&260.));
         assert!(!xs.contains(&20.), "its own edge is no guide");
+    }
+    #[test]
+    fn images_cover_their_box_like_preserve_aspect_crop() {
+        assert_eq!(cover((200, 100), (50, 50)), (100, 50));
+        assert_eq!(cover((100, 200), (50, 50)), (50, 100));
+        assert_eq!(cover((10, 10), (40, 20)), (40, 40));
     }
     #[test]
     fn zoom_draws_wide_bars_at_their_size() {
