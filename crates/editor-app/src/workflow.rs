@@ -3979,8 +3979,42 @@ pub(super) fn test_legacy_variable_editing(parent: &adw::ApplicationWindow) {
     assert!(!state.borrow().dirty());
     let status = gtk::Label::new(None);
     let editor = super::legacy_variables::show(parent, &state, &status).unwrap();
-    let pick: gtk::DropDown = named(editor.upcast_ref(), "variable-declaration");
-    assert_eq!(pick.selected(), 0);
+    let settle = || {
+        for _ in 0..5 {
+            let c = gtk::glib::MainContext::default();
+            while c.pending() {
+                c.iteration(false);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let pick = |i: usize| {
+        named::<adw::ActionRow>(editor.upcast_ref(), &format!("variable-row-{i}"))
+            .emit_by_name::<()>("activated", &[]);
+        settle();
+    };
+    let picked = |i: usize| {
+        named::<adw::ActionRow>(editor.upcast_ref(), &format!("variable-row-{i}"))
+            .has_css_class("selected-rule")
+    };
+    let count = || {
+        widgets(editor.upcast_ref())
+            .into_iter()
+            .filter(|w| w.widget_name().starts_with("variable-row-"))
+            .count()
+    };
+    let row_tip = |i: usize, tip: &str| {
+        widgets(
+            named::<gtk::Widget>(editor.upcast_ref(), &format!("variable-row-{i}")).upcast_ref(),
+        )
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .find(|b| b.tooltip_text().as_deref() == Some(tip))
+        .unwrap_or_else(|| panic!("{tip}"))
+        .emit_clicked();
+        settle();
+    };
+    assert!(picked(0));
     assert_eq!(
         named::<gtk::DropDown>(editor.upcast_ref(), "variable-value-helper").selected(),
         3
@@ -3993,10 +4027,10 @@ pub(super) fn test_legacy_variable_editing(parent: &adw::ApplicationWindow) {
             .unwrap();
         toggle.set_active(active);
     }
-    pick.set_selected(1);
+    pick(1);
     named::<gtk::Entry>(editor.upcast_ref(), "variable-name").set_text("");
-    pick.set_selected(2);
-    assert_eq!(pick.selected(), 1);
+    pick(2);
+    assert!(picked(1));
     assert_eq!(
         named::<gtk::Entry>(editor.upcast_ref(), "variable-name").text(),
         ""
@@ -4005,24 +4039,28 @@ pub(super) fn test_legacy_variable_editing(parent: &adw::ApplicationWindow) {
     named::<gtk::TextView>(editor.upcast_ref(), "variable-template")
         .buffer()
         .set_text("updated application");
-    pick.set_selected(2);
+    pick(2);
     assert_eq!(
         named::<gtk::DropDown>(editor.upcast_ref(), "variable-value-helper").selected(),
         1
     );
     named::<gtk::ColorDialogButton>(editor.upcast_ref(), "variable-color")
         .set_rgba(&gtk::gdk::RGBA::new(0.1, 0.2, 0.3, 1.));
-    named::<gtk::Expander>(editor.upcast_ref(), "variable-management").set_expanded(true);
-    button(editor.upcast_ref(), "Duplicate").emit_clicked();
-    assert_eq!(pick.model().unwrap().n_items(), 4);
-    button(editor.upcast_ref(), "Remove").emit_clicked();
-    assert_eq!(pick.model().unwrap().n_items(), 3);
-    button(editor.upcast_ref(), "Add").emit_clicked();
+    row_tip(2, "Duplicate");
+    assert_eq!(count(), 4);
+    row_tip(3, "Remove");
+    assert_eq!(count(), 3);
+    named::<adw::ActionRow>(editor.upcast_ref(), "variable-add")
+        .emit_by_name::<()>("activated", &[]);
+    settle();
+    assert!(picked(3));
     named::<gtk::Entry>(editor.upcast_ref(), "variable-name").set_text("custom_toggle");
     named::<gtk::DropDown>(editor.upcast_ref(), "variable-value-helper").set_selected(4);
     named::<gtk::Switch>(editor.upcast_ref(), "variable-switch").set_active(true);
-    button(editor.upcast_ref(), "↑").emit_clicked();
-    button(editor.upcast_ref(), "↓").emit_clicked();
+    row_tip(3, "Move up");
+    assert!(picked(2));
+    row_tip(2, "Move down");
+    assert!(picked(3));
     let initial_generation = state.borrow().generation;
     button(editor.upcast_ref(), "Review Variable Changes").emit_clicked();
     wait(|| proposal().is_some());
@@ -4133,13 +4171,21 @@ pub(super) fn test_legacy_variable_editing(parent: &adw::ApplicationWindow) {
     assert!(saved.mark_saved(&state));
     assert!(!state.borrow().dirty());
     let editor = super::legacy_variables::show(parent, &state, &status).unwrap();
-    named::<gtk::DropDown>(editor.upcast_ref(), "variable-declaration").set_selected(2);
+    named::<adw::ActionRow>(editor.upcast_ref(), "variable-row-2")
+        .emit_by_name::<()>("activated", &[]);
+    for _ in 0..5 {
+        let c = gtk::glib::MainContext::default();
+        while c.pending() {
+            c.iteration(false);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
     if let Some(path) = std::env::var_os("HYPRLAND_EDITOR_TEST_CAPTURE") {
         let (min, _, _, _) = editor
             .content()
             .unwrap()
             .measure(gtk::Orientation::Horizontal, -1);
-        assert!(min <= 350, "Variable editor requires {min}px");
+        assert!(min <= 340, "Variable editor requires {min}px");
         editor.set_default_size(360, 760);
         for _ in 0..10 {
             let c = gtk::glib::MainContext::default();

@@ -473,6 +473,30 @@ pub(super) fn connect(
         }
     });
 }
+/// A small flat icon button.
+fn icon(name: &str, tip: &str, enabled: bool) -> gtk::Button {
+    let b = gtk::Button::builder()
+        .icon_name(name)
+        .tooltip_text(tip)
+        .valign(gtk::Align::Center)
+        .sensitive(enabled)
+        .build();
+    b.add_css_class("flat");
+    b
+}
+/// The value as one short line for a list row.
+fn short_value(value: &str) -> String {
+    let line = value.lines().next().unwrap_or("");
+    let mut out = line.chars().take(60).collect::<String>();
+    if out.len() < value.len() {
+        out.push('…');
+    }
+    if out.is_empty() {
+        "(empty)".into()
+    } else {
+        out
+    }
+}
 pub(super) fn show(
     parent: &impl IsA<gtk::Window>,
     state: &Shared,
@@ -487,72 +511,46 @@ pub(super) fn show(
         super::notice(parent,"Native configuration required","Import a .conf project to edit its source-defined variables. Lua local-definition editing remains separate work.");
         return None;
     };
-    let win = adw::Window::builder()
-        .title("Shared Variables")
-        .transient_for(parent)
-        .modal(true)
-        .default_width(560)
-        .default_height(720)
-        .build();
-    win.set_size_request(350, 480);
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    root.append(&adw::HeaderBar::new());
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    for f in [
-        gtk::Widget::set_margin_top,
-        gtk::Widget::set_margin_bottom,
-        gtk::Widget::set_margin_start,
-        gtk::Widget::set_margin_end,
-    ] {
-        f(content.upcast_ref(), 16);
-    }
+    let (win, root, content) = super::controls::editor_window(parent, "Shared Variables", 560);
     root.append(
         &gtk::ScrolledWindow::builder()
-            .child(&content)
+            .child(
+                &adw::Clamp::builder()
+                    .maximum_size(760)
+                    .child(&content)
+                    .build(),
+            )
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
             .build(),
     );
     win.set_content(Some(&root));
-    let introduction=super::label("Edit shared values, then review their source changes. Your original configuration stays intact.");
-    introduction.set_selectable(false);
+    let introduction = super::label("Edit shared $values, then review their source changes. Your original configuration stays intact until you keep the changes.");
+    introduction.add_css_class("dim-label");
     content.append(&introduction);
     let initial = source.variables.definitions.clone();
     let draft = Rc::new(RefCell::new(initial.clone()));
-    let model = gtk::StringList::new(&[]);
-    let pick = gtk::DropDown::builder().model(&model).hexpand(true).build();
-    super::monitors::compact(&pick);
-    pick.set_widget_name("variable-declaration");
-    content.append(&pick);
-    let manage = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    let expander = gtk::Expander::builder()
-        .label("Add, reorder or remove definitions")
-        .child(&manage)
-        .build();
-    expander.set_widget_name("variable-management");
-    content.append(&expander);
-    let actions = gtk::FlowBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .min_children_per_line(1)
-        .max_children_per_line(3)
-        .row_spacing(6)
-        .column_spacing(6)
-        .build();
-    manage.append(&actions);
-    let panel = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    content.append(&panel);
+    let list = adw::PreferencesGroup::builder().title("Variables").build();
+    list.set_widget_name("variable-declarations");
+    content.append(&list);
+    let host = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    content.append(&host);
     let feedback = super::label("");
     feedback.set_widget_name("variable-feedback");
     content.append(&feedback);
     let review = gtk::Button::with_label("Review Variable Changes");
     review.add_css_class("suggested-action");
+    review.set_halign(gtk::Align::End);
     content.append(&review);
-    content.append(&super::label("Only captured source definitions are edited. Includes, environment values and expressions are not evaluated. Renaming a definition leaves its references unchanged."));
+    let note = super::label("Only captured source definitions are edited. Includes, environment values and expressions are not evaluated. Renaming a definition leaves its references unchanged.");
+    note.add_css_class("dim-label");
+    content.append(&note);
     let active = Rc::new(Cell::new(gtk::INVALID_LIST_POSITION));
-    let busy = Rc::new(Cell::new(false));
     let getter = Rc::new(RefCell::new(
         None::<Box<dyn Fn() -> Result<Definition, String>>>,
     ));
+    let rows: Rc<RefCell<Vec<gtk::Widget>>> = Rc::default();
+    // Commits the open form into the local draft.
     let flush: Get = Rc::new({
         let active = active.clone();
         let draft = draft.clone();
@@ -571,119 +569,37 @@ pub(super) fn show(
             Ok(())
         }
     });
-    let render: Rc<dyn Fn(usize)> = Rc::new({
-        let draft = draft.clone();
-        let active = active.clone();
-        let getter = getter.clone();
-        let panel = panel.clone();
-        let model = model.clone();
-        let pick = pick.clone();
-        let busy = busy.clone();
-        let source = source.clone();
-        move |index| {
-            busy.set(true);
-            while let Some(c) = panel.first_child() {
-                panel.remove(&c);
-            }
-            let defs = draft.borrow();
-            let names = defs
-                .iter()
-                .enumerate()
-                .map(|(i, d)| format!("{}. ${}", i + 1, d.name))
-                .collect::<Vec<_>>();
-            model.splice(
-                0,
-                model.n_items(),
-                &names.iter().map(String::as_str).collect::<Vec<_>>(),
-            );
-            let index = index.min(defs.len().saturating_sub(1));
-            active.set(if defs.is_empty() {
-                gtk::INVALID_LIST_POSITION
-            } else {
-                index as u32
-            });
-            pick.set_selected(active.get());
-            *getter.borrow_mut() = None;
-            if let Some(d) = defs.get(index) {
-                panel.append(&super::label("Variable name (without $)"));
-                let name = gtk::Entry::builder()
-                    .text(&d.name)
-                    .max_length(256)
-                    .hexpand(true)
-                    .build();
-                name.set_widget_name("variable-name");
-                name.update_property(&[gtk::accessible::Property::Label(
-                    "Variable name without dollar sign",
-                )]);
-                panel.append(&name);
-                if defs.iter().filter(|other| other.name == d.name).count() > 1 {
-                    panel.append(&super::label("This name is assigned more than once. Order matters; removing a definition can expose an earlier value."));
+    type Render = Rc<RefCell<Option<Rc<dyn Fn(usize)>>>>;
+    let cell: Render = Rc::default();
+    // Redraws on idle, for handlers whose own widget the redraw removes.
+    let later: Rc<dyn Fn(usize)> = {
+        let cell = cell.clone();
+        Rc::new(move |index| {
+            let cell = cell.clone();
+            gtk::glib::idle_add_local_once(move || {
+                if let Some(render) = cell.borrow().clone() {
+                    render(index)
                 }
-                let references = codec::references(&source.content, &d.name).map_or(0, |v| v.len());
-                panel.append(&super::label(&format!(
-                    "References in this file: {references}."
-                )));
-                let value = value_form(&panel, &d.value);
-                let id = d.id.clone();
-                *getter.borrow_mut() = Some(Box::new(move || {
-                    let d = Definition {
-                        id: id.clone(),
-                        name: name.text().into(),
-                        value: value()?,
-                    };
-                    codec::validate(std::slice::from_ref(&d))?;
-                    Ok(d)
-                }));
-            } else {
-                panel.append(&super::label("Add a definition to begin."));
-            }
-            busy.set(false);
-        }
-    });
-    let weak = Rc::downgrade(&render);
-    let b = busy.clone();
-    let f = flush.clone();
-    let a = active.clone();
-    let fb = feedback.clone();
-    pick.connect_selected_notify(move |p| {
-        if b.get() {
-            return;
-        }
-        let next = p.selected();
-        if let Err(e) = f() {
-            b.set(true);
-            p.set_selected(a.get());
-            b.set(false);
-            fb.set_text(&e);
-            return;
-        }
-        if let Some(r) = weak.upgrade() {
-            r(next as usize);
-        }
-    });
-    for (label, op) in [
-        ("Add", 0),
-        ("Duplicate", 1),
-        ("Remove", 2),
-        ("↑", 3),
-        ("↓", 4),
-    ] {
-        let button = gtk::Button::with_label(label);
-        actions.insert(&button, -1);
-        let f = flush.clone();
-        let draft = draft.clone();
-        let active = active.clone();
-        let weak = Rc::downgrade(&render);
-        let fb = feedback.clone();
-        button.connect_clicked(move |_| {
-            if op != 2 {
-                if let Err(e) = f() {
-                    fb.set_text(&e);
+            });
+        })
+    };
+    // 0 add, 1 duplicate, 2 remove, 3 up, 4 down; on row `i`.
+    let change: Rc<dyn Fn(u8, usize)> = {
+        let (flush, draft, active, feedback, later) = (
+            flush.clone(),
+            draft.clone(),
+            active.clone(),
+            feedback.clone(),
+            later.clone(),
+        );
+        Rc::new(move |op, i| {
+            if !(op == 2 && i == active.get() as usize) {
+                if let Err(e) = flush() {
+                    feedback.set_text(&e);
                     return;
                 }
             }
             let mut all = draft.borrow().clone();
-            let i = active.get() as usize;
             let next = match op {
                 0 => {
                     let name = (0..)
@@ -717,7 +633,12 @@ pub(super) fn show(
                 }
                 2 if i < all.len() => {
                     all.remove(i);
-                    i.min(all.len().saturating_sub(1))
+                    let a = active.get() as usize;
+                    if a > i {
+                        a - 1
+                    } else {
+                        a.min(all.len().saturating_sub(1))
+                    }
                 }
                 3 if i > 0 && i < all.len() => {
                     all.swap(i, i - 1);
@@ -730,13 +651,166 @@ pub(super) fn show(
                 _ => return,
             };
             if let Err(e) = codec::validate(&all) {
-                fb.set_text(&e);
+                feedback.set_text(&e);
                 return;
             }
             *draft.borrow_mut() = all;
-            if let Some(r) = weak.upgrade() {
-                r(next);
+            feedback.set_text("");
+            later(next);
+        })
+    };
+    let render: Rc<dyn Fn(usize)> = Rc::new({
+        let (draft, active, getter, list, host, rows, source, change, later, flush, feedback) = (
+            draft.clone(),
+            active.clone(),
+            getter.clone(),
+            list.clone(),
+            host.clone(),
+            rows.clone(),
+            source.clone(),
+            change.clone(),
+            later.clone(),
+            flush.clone(),
+            feedback.clone(),
+        );
+        move |index| {
+            for row in rows.borrow_mut().drain(..) {
+                list.remove(&row);
             }
+            while let Some(c) = host.first_child() {
+                host.remove(&c);
+            }
+            let defs = draft.borrow();
+            let len = defs.len();
+            let index = index.min(len.saturating_sub(1));
+            active.set(if defs.is_empty() {
+                gtk::INVALID_LIST_POSITION
+            } else {
+                index as u32
+            });
+            *getter.borrow_mut() = None;
+            for (i, d) in defs.iter().enumerate() {
+                let row = adw::ActionRow::builder()
+                    .title(gtk::glib::markup_escape_text(&format!("${}", d.name)))
+                    .subtitle(gtk::glib::markup_escape_text(&short_value(&d.value)))
+                    .activatable(true)
+                    .build();
+                row.set_widget_name(&format!("variable-row-{i}"));
+                let mark = gtk::Image::from_icon_name("object-select-symbolic");
+                mark.set_opacity(if i == index { 1. } else { 0. });
+                row.add_prefix(&mark);
+                if i == index {
+                    row.add_css_class("selected-rule");
+                }
+                for (op, name, tip, enabled) in [
+                    (3u8, "go-up-symbolic", "Move up", i > 0),
+                    (4, "go-down-symbolic", "Move down", i + 1 < len),
+                    (1, "edit-copy-symbolic", "Duplicate", true),
+                    (2, "user-trash-symbolic", "Remove", true),
+                ] {
+                    let b = icon(name, tip, enabled);
+                    let change = change.clone();
+                    b.connect_clicked(move |_| change(op, i));
+                    row.add_suffix(&b);
+                }
+                {
+                    let (active, flush, feedback, later) = (
+                        active.clone(),
+                        flush.clone(),
+                        feedback.clone(),
+                        later.clone(),
+                    );
+                    row.connect_activated(move |_| {
+                        if active.get() as usize == i {
+                            return;
+                        }
+                        match flush() {
+                            Ok(()) => {
+                                feedback.set_text("");
+                                later(i);
+                            }
+                            Err(e) => feedback.set_text(&e),
+                        }
+                    });
+                }
+                list.add(&row);
+                rows.borrow_mut().push(row.upcast());
+            }
+            let add = adw::ActionRow::builder()
+                .title("Add Variable")
+                .activatable(true)
+                .build();
+            add.set_widget_name("variable-add");
+            add.add_prefix(&gtk::Image::from_icon_name("list-add-symbolic"));
+            {
+                let change = change.clone();
+                add.connect_activated(move |_| change(0, 0));
+            }
+            list.add(&add);
+            rows.borrow_mut().push(add.upcast());
+            let Some(d) = defs.get(index) else {
+                let empty = super::label(
+                    "No shared variables yet. Add one to use it as $name in this file.",
+                );
+                empty.add_css_class("dim-label");
+                host.append(&empty);
+                return;
+            };
+            let references = codec::references(&source.content, &d.name).map_or(0, |v| v.len());
+            let group = adw::PreferencesGroup::builder()
+                .title(gtk::glib::markup_escape_text(&format!("${}", d.name)))
+                .description(match references {
+                    0 => "Not used in this file".to_string(),
+                    1 => "Used once in this file".to_string(),
+                    n => format!("Used {n} times in this file"),
+                })
+                .build();
+            group.set_widget_name("variable-details");
+            host.append(&group);
+            let expander = adw::ExpanderRow::builder()
+                .title("Name and Value")
+                .expanded(true)
+                .build();
+            let panel = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            panel.set_margin_top(10);
+            panel.set_margin_bottom(12);
+            panel.set_margin_start(12);
+            panel.set_margin_end(12);
+            expander.add_row(&panel);
+            group.add(&expander);
+            panel.append(&super::label("Name (without $)"));
+            let name = gtk::Entry::builder()
+                .text(&d.name)
+                .max_length(256)
+                .hexpand(true)
+                .build();
+            name.set_widget_name("variable-name");
+            name.update_property(&[gtk::accessible::Property::Label(
+                "Variable name without dollar sign",
+            )]);
+            panel.append(&name);
+            if defs.iter().filter(|other| other.name == d.name).count() > 1 {
+                panel.append(&super::label("This name is assigned more than once. Order matters; removing a definition can expose an earlier value."));
+            }
+            panel.append(&super::label("Value"));
+            let value = value_form(&panel, &d.value);
+            let id = d.id.clone();
+            *getter.borrow_mut() = Some(Box::new(move || {
+                let d = Definition {
+                    id: id.clone(),
+                    name: name.text().into(),
+                    value: value()?,
+                };
+                codec::validate(std::slice::from_ref(&d))?;
+                Ok(d)
+            }));
+        }
+    });
+    *cell.borrow_mut() = Some(render.clone());
+    {
+        let cell = cell.clone();
+        win.connect_destroy(move |_| {
+            cell.borrow_mut().take();
         });
     }
     let weak = win.downgrade();
@@ -815,12 +889,10 @@ pub(super) fn show(
             },
         );
     });
-    let retain_render = render.clone();
     let f = flush.clone();
     let draft_c = draft.clone();
     let weak = win.downgrade();
     win.connect_close_request(move |_| {
-        let _ = &retain_render;
         let valid = f().is_ok();
         if valid && *draft_c.borrow() == initial {
             return gtk::glib::Propagation::Proceed;
@@ -850,12 +922,8 @@ pub(super) fn show(
         gtk::glib::Propagation::Stop
     });
     render(0);
-    // The signal closures retain the real renderer; trigger its first selection.
-    if !draft.borrow().is_empty() {
-        pick.set_selected(0);
-    }
+    drop(render);
     win.present();
-    pick.grab_focus();
     Some(win)
 }
 fn unique(defs: &[Definition]) -> String {
