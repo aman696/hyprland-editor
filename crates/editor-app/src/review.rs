@@ -116,6 +116,24 @@ pub fn tour(dir: PathBuf) {
                     settle(700).await;
                     capture(&win, dir.join(file));
                 }
+                // Custom designs: a bar fitted to the canvas, then at 100 %.
+                stack.set_visible_child_name("custom");
+                settle(700).await;
+                capture(&win, dir.join("01k-custom.png"));
+                if let Some(add) = find(&win, |w| w.widget_name() == "custom-add-bar") {
+                    add.downcast::<adw::ActionRow>()
+                        .unwrap()
+                        .emit_by_name::<()>("activated", &[]);
+                    settle(700).await;
+                    capture(&win, dir.join("01k1-custom-bar.png"));
+                    if let Some(zoom) = find(&win, |w| w.widget_name() == "custom-zoom-100") {
+                        zoom.downcast::<gtk::ToggleButton>()
+                            .unwrap()
+                            .set_active(true);
+                        settle(700).await;
+                        capture(&win, dir.join("01k2-custom-bar-100.png"));
+                    }
+                }
                 stack.set_visible_child_name("overview");
                 settle(300).await;
             }

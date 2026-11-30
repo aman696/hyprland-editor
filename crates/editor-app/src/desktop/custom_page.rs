@@ -15,6 +15,28 @@ const DIR: &str = "quickshell/hyprland-editor-custom";
 struct Editor {
     surface: usize,
     element: Option<usize>,
+    /// Canvas zoom: `None` fits the surface in about 560 px, `Some(k)` draws
+    /// it at `k` canvas pixels per surface pixel (scrolling when wider).
+    zoom: Option<f64>,
+    /// A click or drag on the canvas asked for this rebuild: the new canvas
+    /// takes focus (once), so arrow keys keep nudging.
+    focus: bool,
+}
+
+/// The zoom choices above the canvas: label, widget name, zoom.
+const ZOOMS: [(&str, &str, Option<f64>); 3] = [
+    ("Fit", "custom-zoom-fit", None),
+    ("100 %", "custom-zoom-100", Some(1.)),
+    ("200 %", "custom-zoom-200", Some(2.)),
+];
+
+/// Point the editor at surface `surface` with nothing selected (zoom stays).
+fn select_surface(surface: usize) {
+    EDITOR.with(|ed| {
+        let mut ed = ed.borrow_mut();
+        ed.surface = surface;
+        ed.element = None;
+    });
 }
 
 thread_local! {
@@ -143,20 +165,28 @@ fn rounded(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
     cr.close_path();
 }
 
-/// How much the canvas enlarges or shrinks a surface to fit about 680 px.
-fn scale(s: &Surface) -> f64 {
-    (680. / f64::from(s.width.max(1)))
-        .min(480. / f64::from(s.height.max(1)))
-        .min(2.)
+/// Canvas pixels per surface pixel: the zoom, or (`None`) what fits the
+/// surface in about 560 × 480 px (the page's content is about 570 px wide).
+fn scale(s: &Surface, zoom: Option<f64>) -> f64 {
+    zoom.unwrap_or_else(|| {
+        (560. / f64::from(s.width.max(1)))
+            .min(480. / f64::from(s.height.max(1)))
+            .min(2.)
+    })
+}
+
+/// The scale the canvas currently draws `s` at.
+fn shown_scale(s: &Surface) -> f64 {
+    scale(s, EDITOR.with(|ed| ed.borrow().zoom))
 }
 
 fn set_source(cr: &cairo::Context, (r, g, b, a): (f64, f64, f64, f64)) {
     cr.set_source_rgba(r, g, b, a);
 }
 
-/// Draw `s` with tokens `t`; `selected` gets an outline and a resize handle.
-fn draw(cr: &cairo::Context, s: &Surface, t: &theme::Tokens, selected: Option<usize>) {
-    let k = scale(s);
+/// Draw `s` at scale `k` with tokens `t`; `selected` gets an outline and a
+/// resize handle.
+fn draw(cr: &cairo::Context, s: &Surface, t: &theme::Tokens, selected: Option<usize>, k: f64) {
     cr.scale(k, k);
     let (w, h) = (f64::from(s.width), f64::from(s.height));
     // A dark desktop behind it, like the wallpaper it will sit on.
@@ -279,9 +309,9 @@ fn draw(cr: &cairo::Context, s: &Surface, t: &theme::Tokens, selected: Option<us
 }
 
 /// The element under `(x, y)` (surface units), topmost first, and whether
-/// the point is on its resize handle.
-fn hit(s: &Surface, x: f64, y: f64, selected: Option<usize>) -> Option<(usize, bool)> {
-    let handle = 10. / scale(s);
+/// the point is on its resize handle (10 canvas px at scale `k`).
+fn hit(s: &Surface, x: f64, y: f64, k: f64, selected: Option<usize>) -> Option<(usize, bool)> {
+    let handle = 10. / k;
     if let Some(i) = selected {
         if let Some(e) = s.elements.get(i) {
             let (ex, ey) = (f64::from(e.x + e.w as i32), f64::from(e.y + e.h as i32));
@@ -303,6 +333,53 @@ fn snap(v: f64) -> i32 {
     ((v / 4.).round() * 4.) as i32
 }
 
+/// Lines a dragged element lines up with: the surface's edges and middle,
+/// and the other elements' edges and middles (x lines, or y with `vertical`).
+fn guides(s: &Surface, skip: usize, vertical: bool) -> Vec<f64> {
+    let full = f64::from(if vertical { s.height } else { s.width });
+    let mut lines = vec![0., full / 2., full];
+    for (i, e) in s.elements.iter().enumerate() {
+        if i != skip {
+            let (at, len) = if vertical { (e.y, e.h) } else { (e.x, e.w) };
+            let (at, len) = (f64::from(at), f64::from(len));
+            lines.extend([at, at + len / 2., at + len]);
+        }
+    }
+    lines
+}
+
+/// Where a span of length `len` starting at `start` goes: lined up with the
+/// nearest guide that one of its edges or its middle comes within `reach`
+/// of, else on the 4 px grid. With `len` 0 it places a single edge.
+fn snap_to(start: f64, len: f64, lines: &[f64], reach: f64) -> i32 {
+    let offsets: &[f64] = if len > 0. {
+        &[0., len / 2., len]
+    } else {
+        &[0.]
+    };
+    lines
+        .iter()
+        .flat_map(|line| offsets.iter().map(move |o| line - o))
+        .map(|at| (at, (at - start).abs()))
+        .filter(|(_, d)| *d <= reach)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or_else(|| snap(start), |(at, _)| at.round() as i32)
+}
+
+/// Move the selected element by `(dx, dy)` surface px, kept on the surface.
+fn nudge(dx: i32, dy: i32) -> Option<(i32, i32)> {
+    let mut moved = None;
+    edit(|s, e| {
+        let (sw, sh) = (s.width as i32, s.height as i32);
+        if let Some(e) = e.and_then(|i| s.elements.get_mut(i)) {
+            e.x = (e.x + dx).clamp(0, (sw - e.w as i32).max(0));
+            e.y = (e.y + dy).clamp(0, (sh - e.h as i32).max(0));
+            moved = Some((e.x, e.y));
+        }
+    });
+    moved
+}
+
 /// A drag in progress: the element, whether it resizes, and its starting
 /// x, y, width and height.
 type Drag = (usize, bool, (i32, i32, u32, u32));
@@ -316,7 +393,7 @@ fn canvas_widget(host: &gtk::Box) -> gtk::DrawingArea {
         let list = load();
         let s = EDITOR.with(|ed| ed.borrow().surface);
         if let Some(s) = list.get(s) {
-            let k = scale(s);
+            let k = shown_scale(s);
             area.set_content_width((f64::from(s.width) * k).ceil() as i32);
             area.set_content_height((f64::from(s.height) * k).ceil() as i32);
         }
@@ -329,7 +406,7 @@ fn canvas_widget(host: &gtk::Box) -> gtk::DrawingArea {
             (ed.surface, ed.element)
         });
         if let Some(s) = list.get(s) {
-            draw(cr, s, &theme::resolved("custom"), e);
+            draw(cr, s, &theme::resolved("custom"), e, shown_scale(s));
         }
     });
     // Drag state: (element, resizing, its starting rectangle).
@@ -344,10 +421,17 @@ fn canvas_widget(host: &gtk::Box) -> gtk::DrawingArea {
                 (ed.surface, ed.element)
             });
             let Some(s) = list.get(si) else { return };
-            let k = scale(s);
-            let found = hit(s, x / k, y / k, selected);
+            let k = shown_scale(s);
+            let found = hit(s, x / k, y / k, k, selected);
+            if let Some(w) = g.widget() {
+                w.grab_focus();
+            }
             let changed = found.map(|f| f.0) != selected;
-            EDITOR.with(|ed| ed.borrow_mut().element = found.map(|f| f.0));
+            EDITOR.with(|ed| {
+                let mut ed = ed.borrow_mut();
+                ed.element = found.map(|f| f.0);
+                ed.focus = changed;
+            });
             *start.borrow_mut() = found.map(|(i, resize)| {
                 let e = &s.elements[i];
                 (i, resize, (e.x, e.y, e.w, e.h))
@@ -371,15 +455,22 @@ fn canvas_widget(host: &gtk::Box) -> gtk::DrawingArea {
             let mut list = load();
             let si = EDITOR.with(|ed| ed.borrow().surface);
             let Some(s) = list.get_mut(si) else { return };
-            let k = scale(s);
+            let k = shown_scale(s);
             let (sw, sh) = (s.width as i32, s.height as i32);
+            // Edges line up within 6 canvas px, whatever the zoom.
+            let reach = 6. / k;
+            let (xs, ys) = (guides(s, i, false), guides(s, i, true));
             if let Some(e) = s.elements.get_mut(i) {
                 if resize {
-                    e.w = snap(f64::from(w) + dx / k).clamp(4, sw - e.x.max(0)).max(4) as u32;
-                    e.h = snap(f64::from(h) + dy / k).clamp(4, sh - e.y.max(0)).max(4) as u32;
+                    let right = snap_to(f64::from(x + w as i32) + dx / k, 0., &xs, reach);
+                    let bottom = snap_to(f64::from(y + h as i32) + dy / k, 0., &ys, reach);
+                    e.w = (right - e.x).clamp(4, (sw - e.x.max(0)).max(4)) as u32;
+                    e.h = (bottom - e.y).clamp(4, (sh - e.y.max(0)).max(4)) as u32;
                 } else {
-                    e.x = snap(f64::from(x) + dx / k).clamp(0, (sw - e.w as i32).max(0));
-                    e.y = snap(f64::from(y) + dy / k).clamp(0, (sh - e.h as i32).max(0));
+                    e.x = snap_to(f64::from(x) + dx / k, f64::from(w), &xs, reach)
+                        .clamp(0, (sw - e.w as i32).max(0));
+                    e.y = snap_to(f64::from(y) + dy / k, f64::from(h), &ys, reach)
+                        .clamp(0, (sh - e.h as i32).max(0));
                 }
             }
             // Only the data changes while dragging; saved once at the end.
@@ -394,6 +485,7 @@ fn canvas_widget(host: &gtk::Box) -> gtk::DrawingArea {
         drag.connect_drag_end(move |_, dx, dy| {
             if start.borrow_mut().take().is_some() && (dx != 0. || dy != 0.) {
                 store(&load());
+                EDITOR.with(|ed| ed.borrow_mut().focus = true);
                 if let Some(host) = host.upgrade() {
                     gtk::glib::idle_add_local_once(move || show(&host));
                 }
@@ -401,7 +493,89 @@ fn canvas_widget(host: &gtk::Box) -> gtk::DrawingArea {
         });
     }
     area.add_controller(drag);
+    // Arrow keys move the selected element 4 px (1 px with Shift).
+    area.set_focusable(true);
+    let keys = gtk::EventControllerKey::new();
+    {
+        let host = host.downgrade();
+        keys.connect_key_pressed(move |c, key, _, state| {
+            let step = if state.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
+                1
+            } else {
+                4
+            };
+            let (dx, dy) = match key {
+                gtk::gdk::Key::Left => (-step, 0),
+                gtk::gdk::Key::Right => (step, 0),
+                gtk::gdk::Key::Up => (0, -step),
+                gtk::gdk::Key::Down => (0, step),
+                _ => return gtk::glib::Propagation::Proceed,
+            };
+            let Some((x, y)) = nudge(dx, dy) else {
+                return gtk::glib::Propagation::Proceed;
+            };
+            if let Some(w) = c.widget() {
+                w.queue_draw();
+            }
+            // The position rows follow without a rebuild, so focus stays.
+            if let Some(host) = host.upgrade() {
+                for (name, v) in [("custom-element-x", x), ("custom-element-y", y)] {
+                    if let Some(row) =
+                        find(&host, name).and_then(|w| w.downcast::<adw::SpinRow>().ok())
+                    {
+                        row.set_value(f64::from(v));
+                    }
+                }
+            }
+            gtk::glib::Propagation::Stop
+        });
+    }
+    area.add_controller(keys);
+    if EDITOR.with(|ed| std::mem::take(&mut ed.borrow_mut().focus)) {
+        // The canvas had focus before this rebuild; give it back.
+        let weak = area.downgrade();
+        gtk::glib::idle_add_local_once(move || {
+            if let Some(area) = weak.upgrade() {
+                area.grab_focus();
+            }
+        });
+    }
     area
+}
+
+/// Fit / 100 % / 200 % toggles; choosing one redraws the page at that zoom.
+fn zoom_buttons(host: &gtk::Box) -> gtk::Box {
+    let current = EDITOR.with(|ed| ed.borrow().zoom);
+    let linked = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    linked.add_css_class("linked");
+    linked.set_valign(gtk::Align::Center);
+    let mut first: Option<gtk::ToggleButton> = None;
+    for (label, name, zoom) in ZOOMS {
+        let button = gtk::ToggleButton::with_label(label);
+        button.set_widget_name(name);
+        button.set_tooltip_text(Some(match zoom {
+            None => "Fit the whole surface",
+            Some(_) => "Draw at this size; scroll to see the rest",
+        }));
+        if let Some(first) = &first {
+            button.set_group(Some(first));
+        } else {
+            first = Some(button.clone());
+        }
+        button.set_active(current == zoom);
+        let h = host.downgrade();
+        button.connect_toggled(move |b| {
+            if !b.is_active() || EDITOR.with(|ed| ed.borrow().zoom) == zoom {
+                return;
+            }
+            EDITOR.with(|ed| ed.borrow_mut().zoom = zoom);
+            if let Some(host) = h.upgrade() {
+                again(&host);
+            }
+        });
+        linked.append(&button);
+    }
+    linked
 }
 
 /// Rebuild the page later (from handlers whose widgets the rebuild removes).
@@ -662,7 +836,10 @@ fn element_group(page: &adw::PreferencesPage, host: &gtk::Box, s: &Surface, i: u
     let e = &s.elements[i];
     let group = adw::PreferencesGroup::builder()
         .title("Element")
-        .description("Drag it on the canvas to move it; drag its corner square to resize it.")
+        .description(
+            "Drag it on the canvas to move it (edges line up with the others), drag its \
+             corner square to resize it, or use the arrow keys (Shift: 1 px).",
+        )
         .build();
     group.set_widget_name("custom-element");
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -811,20 +988,17 @@ fn element_group(page: &adw::PreferencesPage, host: &gtk::Box, s: &Surface, i: u
         ("Height", e.h as i32, s.height, 3),
     ] {
         let d = draw_later.clone();
-        group.add(&spin(
-            title,
-            f64::from(value),
-            (0., f64::from(max)),
-            move |v| {
-                edit_element(|e| match which {
-                    0 => e.x = v as i32,
-                    1 => e.y = v as i32,
-                    2 => e.w = (v as u32).max(4),
-                    _ => e.h = (v as u32).max(4),
-                });
-                d();
-            },
-        ));
+        let row = spin(title, f64::from(value), (0., f64::from(max)), move |v| {
+            edit_element(|e| match which {
+                0 => e.x = v as i32,
+                1 => e.y = v as i32,
+                2 => e.w = (v as u32).max(4),
+                _ => e.h = (v as u32).max(4),
+            });
+            d();
+        });
+        row.set_widget_name(&format!("custom-element-{}", title.to_lowercase()));
+        group.add(&row);
     }
     if s.span && s.place.edge() {
         let row = combo(
@@ -1317,12 +1491,7 @@ pub(crate) fn show(host: &gtk::Box) {
                 _ => return,
             };
             store(&list);
-            EDITOR.with(|ed| {
-                *ed.borrow_mut() = Editor {
-                    surface: next,
-                    element: None,
-                }
-            });
+            select_surface(next);
             if let Some(host) = h.upgrade() {
                 again(&host);
             }
@@ -1354,12 +1523,7 @@ pub(crate) fn show(host: &gtk::Box) {
         );
         let h = host.downgrade();
         row.connect_activated(move |_| {
-            EDITOR.with(|ed| {
-                *ed.borrow_mut() = Editor {
-                    surface: i,
-                    element: None,
-                }
-            });
+            select_surface(i);
             if let Some(host) = h.upgrade() {
                 again(&host);
             }
@@ -1377,12 +1541,7 @@ pub(crate) fn show(host: &gtk::Box) {
             let mut list = load();
             list.push(canvas::starter(kind));
             store(&list);
-            EDITOR.with(|ed| {
-                *ed.borrow_mut() = Editor {
-                    surface: list.len() - 1,
-                    element: None,
-                }
-            });
+            select_surface(list.len() - 1);
             if let Some(host) = h.upgrade() {
                 again(&host);
             }
@@ -1395,10 +1554,24 @@ pub(crate) fn show(host: &gtk::Box) {
             .title(gtk::glib::markup_escape_text(&s.name))
             .description("Click an element to edit it. Positions snap to 4 px.")
             .build();
-        let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        frame.set_margin_top(6);
-        frame.set_margin_bottom(6);
-        frame.append(&canvas_widget(host));
+        canvas_group.set_header_suffix(Some(&zoom_buttons(host)));
+        // Zoomed surfaces wider or taller than the page scroll inside it.
+        let frame = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Automatic)
+            // A vertical scrollbar's minimum length would pad short bars.
+            .vscrollbar_policy(if f64::from(s.height) * shown_scale(s) > 520. {
+                gtk::PolicyType::Automatic
+            } else {
+                gtk::PolicyType::Never
+            })
+            .propagate_natural_width(true)
+            .propagate_natural_height(true)
+            .max_content_height(520)
+            .margin_top(6)
+            .margin_bottom(6)
+            .child(&canvas_widget(host))
+            .build();
+        frame.set_widget_name("custom-canvas-scroll");
         canvas_group.add(&frame);
         page.add(&canvas_group);
         let add_group = adw::PreferencesGroup::new();
@@ -1470,11 +1643,47 @@ pub(crate) fn test_page(parent: &adw::ApplicationWindow) {
         .emit_by_name::<()>("activated", &[]);
     settle();
     let _ = named("custom-surface-row-0");
-    let _ = named("custom-canvas");
+    let canvas_width = |host: &gtk::Box| {
+        find(host, "custom-canvas")
+            .unwrap()
+            .downcast::<gtk::DrawingArea>()
+            .unwrap()
+            .content_width()
+    };
+    // The 260 px clock fits at 2×; 100 % draws it at its own size.
+    assert_eq!(canvas_width(&host), 520);
+    named("custom-zoom-100")
+        .downcast::<gtk::ToggleButton>()
+        .unwrap()
+        .set_active(true);
+    settle();
+    assert_eq!(canvas_width(&host), 260);
+    assert!(named("custom-zoom-100")
+        .downcast::<gtk::ToggleButton>()
+        .unwrap()
+        .is_active());
+    named("custom-zoom-fit")
+        .downcast::<gtk::ToggleButton>()
+        .unwrap()
+        .set_active(true);
+    settle();
+    assert_eq!(canvas_width(&host), 520);
     assert_eq!(load().len(), 1);
     EDITOR.with(|ed| ed.borrow_mut().element = Some(0));
     show(&host);
     let _ = named("custom-element");
+    // Arrow keys: 4 px steps, kept on the surface.
+    edit_element(|e| (e.x, e.w) = (8, 100));
+    assert_eq!(nudge(4, 0).map(|p| p.0), Some(12));
+    assert_eq!(nudge(-10_000, 0), Some((0, load()[0].elements[0].y)));
+    show(&host);
+    assert_eq!(
+        named("custom-element-x")
+            .downcast::<adw::SpinRow>()
+            .unwrap()
+            .value(),
+        0.
+    );
     let add = named("custom-add-element")
         .downcast::<adw::ComboRow>()
         .unwrap();
@@ -1652,9 +1861,42 @@ mod tests {
         let mut s = canvas::starter("widget");
         s.elements
             .push(Element::new(Kind::Shape { round: false }, 0, 0, 40, 40));
-        assert_eq!(hit(&s, 10., 10., None), Some((2, false)));
-        assert_eq!(hit(&s, 40., 40., Some(2)), Some((2, true)));
-        assert_eq!(hit(&s, 250., 115., None), None);
+        assert_eq!(hit(&s, 10., 10., 1., None), Some((2, false)));
+        assert_eq!(hit(&s, 40., 40., 1., Some(2)), Some((2, true)));
+        assert_eq!(hit(&s, 250., 115., 1., None), None);
+        // The handle is 10 canvas px: at 200 % that is 5 surface px.
+        assert_ne!(hit(&s, 47., 47., 2., Some(2)), Some((2, true)));
+        assert_eq!(hit(&s, 44., 44., 2., Some(2)), Some((2, true)));
         assert_eq!(snap(13.), 12);
+    }
+    #[test]
+    fn drags_line_up_with_other_edges_or_the_grid() {
+        let lines = [0., 50., 100., 130., 200.];
+        // Left edge 2 px from 100: lines up.
+        assert_eq!(snap_to(102., 20., &lines, 6.), 100);
+        // Right edge (93 + 40 = 133) 3 px from 130: lines up there.
+        assert_eq!(snap_to(93., 40., &lines, 6.), 90);
+        // Middle (41 + 10) 1 px from 50.
+        assert_eq!(snap_to(41., 20., &lines, 6.), 40);
+        // Nothing within reach: the grid.
+        assert_eq!(snap_to(158., 20., &lines, 6.), 160);
+        // A single edge (resizing).
+        assert_eq!(snap_to(127., 0., &lines, 6.), 130);
+        let mut s = canvas::starter("widget");
+        s.elements = vec![
+            Element::new(Kind::Shape { round: false }, 10, 0, 40, 20),
+            Element::new(Kind::Shape { round: false }, 0, 30, 20, 20),
+        ];
+        let xs = guides(&s, 1, false);
+        assert!(xs.contains(&10.) && xs.contains(&30.) && xs.contains(&50.));
+        assert!(xs.contains(&130.) && xs.contains(&260.));
+        assert!(!xs.contains(&20.), "its own edge is no guide");
+    }
+    #[test]
+    fn zoom_draws_wide_bars_at_their_size() {
+        let bar = canvas::starter("bar");
+        assert!(scale(&bar, None) < 1., "a full-width bar is shrunk to fit");
+        assert_eq!(scale(&bar, Some(1.)), 1.);
+        assert_eq!(scale(&bar, Some(2.)), 2.);
     }
 }
