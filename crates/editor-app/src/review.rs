@@ -359,12 +359,29 @@ fn settings_frames(dir: &std::path::Path) {
         float: 1.,
         size: [0.6, 0.6],
         opacity: 0.85,
+        ..Default::default()
     };
     settings_loop(
         &dir.join("settings-window-rule-float"),
         &base,
         &after,
         "window rule float, size 60%, opacity 0.85",
+    );
+    // A window rule giving the fourth window its own decoration.
+    let mut after = base.clone();
+    after.target = crate::settings_preview::Target {
+        border: Some(6.),
+        rounding: Some(0.),
+        color: Some([0.95, 0.35, 0.3, 1.]),
+        no_shadow: true,
+        dim_around: 1.,
+        ..Default::default()
+    };
+    settings_loop(
+        &dir.join("settings-window-rule-decoration"),
+        &base,
+        &after,
+        "window rule border 6, red, square, dim around",
     );
 }
 

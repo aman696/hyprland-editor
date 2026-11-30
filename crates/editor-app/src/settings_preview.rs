@@ -56,12 +56,21 @@ pub(super) struct Look {
 }
 
 /// The fourth window, shaped by a window rule: floating amount, floating size
-/// as a share of the work area, and opacity.
+/// as a share of the work area, opacity, and its own decoration.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Target {
     pub float: f64,
     pub size: [f64; 2],
     pub opacity: f64,
+    /// `border_size`, `rounding` and `border_color` (first colour) overrides.
+    pub border: Option<f64>,
+    pub rounding: Option<f64>,
+    pub color: Option<Rgba>,
+    pub no_shadow: bool,
+    pub no_blur: bool,
+    pub no_dim: bool,
+    /// 1 while `dim_around` dims everything behind the window.
+    pub dim_around: f64,
 }
 impl Default for Target {
     fn default() -> Self {
@@ -69,6 +78,13 @@ impl Default for Target {
             float: 0.,
             size: [0.5, 0.55],
             opacity: 1.,
+            border: None,
+            rounding: None,
+            color: None,
+            no_shadow: false,
+            no_blur: false,
+            no_dim: false,
+            dim_around: 0.,
         }
     }
 }
@@ -88,9 +104,30 @@ impl Target {
         for effect in &rule.effects {
             let text = match &effect.value {
                 EffectValue::Literal(Value::Bool(b)) => {
-                    if effect.key == "float" {
-                        target.float = f64::from(u8::from(*b));
+                    match effect.key.as_str() {
+                        "float" => target.float = f64::from(u8::from(*b)),
+                        "no_shadow" => target.no_shadow = *b,
+                        "no_blur" => target.no_blur = *b,
+                        "no_dim" => target.no_dim = *b,
+                        "dim_around" => target.dim_around = f64::from(u8::from(*b)),
+                        // An undecorated window has no border, rounding or shadow.
+                        "decorate" if !*b => {
+                            target.border = Some(0.);
+                            target.rounding = Some(0.);
+                            target.no_shadow = true;
+                        }
+                        _ => {}
                     }
+                    continue;
+                }
+                EffectValue::Literal(Value::Gradient { colors, .. })
+                    if effect.key == "border_color" =>
+                {
+                    target.color = colors.first().map(|c| argb(*c));
+                    continue;
+                }
+                EffectValue::Literal(Value::Color(c)) if effect.key == "border_color" => {
+                    target.color = Some(argb(*c));
                     continue;
                 }
                 value => value.lua(),
@@ -99,6 +136,16 @@ impl Target {
                 "opacity" => {
                     if let Some(o) = numbers(&text).first() {
                         target.opacity = o.clamp(0., 1.);
+                    }
+                }
+                "border_size" => {
+                    if let Some(b) = numbers(&text).first() {
+                        target.border = Some(*b);
+                    }
+                }
+                "rounding" => {
+                    if let Some(r) = numbers(&text).first() {
+                        target.rounding = Some(*r);
                     }
                 }
                 // Pixels of a 1280×720 monitor's work area, or percentages.
@@ -233,12 +280,39 @@ impl Look {
                     l(a.target.size[1], b.target.size[1]),
                 ],
                 opacity: l(a.target.opacity, b.target.opacity),
+                // Switches and overrides change half way through the morph.
+                ..if p < 0.5 { a.target } else { b.target }
             },
         }
     }
 }
 
 impl Look {
+    /// The look of the window a rule targets: its own border, rounding,
+    /// border colour, and shadow, blur and dim switches.
+    fn for_target(&self) -> Look {
+        let t = &self.target;
+        let mut look = self.clone();
+        if let Some(b) = t.border {
+            look.border = b;
+        }
+        if let Some(r) = t.rounding {
+            look.rounding = r;
+        }
+        if let Some(c) = t.color {
+            look.inactive = (c, c, look.inactive.2);
+        }
+        if t.no_shadow {
+            look.shadow = 0.;
+        }
+        if t.no_blur {
+            look.blur = 0.;
+        }
+        if t.no_dim {
+            look.dim = 0.;
+        }
+        look
+    }
     /// This look on a workspace that `rule` applies to: its gaps, border size,
     /// layout, and the no-border/rounding/shadow and decorate switches.
     /// Other fields (monitor, persistence, names) change nothing drawn here.
@@ -572,12 +646,18 @@ pub(super) fn draw(cr: &cairo::Context, width: f64, height: f64, look: &Look, ca
             1.,
         );
     }
+    // dim_around: Hyprland's default 0.4 dim over everything behind it.
+    if look.target.dim_around > 0.01 {
+        cr.rectangle(m.x, m.y, m.w, m.h);
+        cr.set_source_rgba(0., 0., 0., 0.4 * look.target.dim_around.clamp(0., 1.));
+        let _ = cr.fill();
+    }
     window(
         cr,
         Rect::lerp(four[3], floating, f),
         false,
         3,
-        look,
+        &look.for_target(),
         unit,
         look.target.opacity.clamp(0., 1.),
     );
@@ -851,8 +931,59 @@ mod tests {
             Target {
                 float: 1.,
                 size: [0.6, 0.5],
-                opacity: 0.8
+                opacity: 0.8,
+                ..Target::default()
             }
+        );
+        rule.effects = [
+            ("border_size", Value::Int(5)),
+            ("rounding", Value::Int(0)),
+            ("no_shadow", Value::Bool(true)),
+            ("no_blur", Value::Bool(true)),
+            ("no_dim", Value::Bool(true)),
+            ("dim_around", Value::Bool(true)),
+            (
+                "border_color",
+                Value::Gradient {
+                    colors: vec![0xffff0000, 0xff0000ff],
+                    angle: 45.,
+                },
+            ),
+        ]
+        .into_iter()
+        .map(|(key, value)| Effect {
+            key: key.into(),
+            value: EffectValue::Literal(value),
+        })
+        .collect();
+        let target = Target::of(Some(&rule));
+        assert_eq!(
+            (target.border, target.rounding, target.color),
+            (Some(5.), Some(0.), Some([1., 0., 0., 1.]))
+        );
+        assert!(target.no_shadow && target.no_blur && target.no_dim);
+        assert_eq!(target.dim_around, 1.);
+        let mut look = Look::of(&BTreeMap::new(), &catalogue, BASELINE);
+        look.target = target;
+        let window = look.for_target();
+        assert_eq!(
+            (
+                window.border,
+                window.rounding,
+                window.shadow,
+                window.blur,
+                window.dim
+            ),
+            (5., 0., 0., 0., 0.)
+        );
+        rule.effects = vec![Effect {
+            key: "decorate".into(),
+            value: EffectValue::Literal(Value::Bool(false)),
+        }];
+        let bare = Target::of(Some(&rule));
+        assert_eq!(
+            (bare.border, bare.rounding, bare.no_shadow),
+            (Some(0.), Some(0.), true)
         );
         rule.enabled = Some(false);
         assert_eq!(Target::of(Some(&rule)), Target::default());
