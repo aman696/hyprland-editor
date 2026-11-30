@@ -3023,14 +3023,6 @@ fn main() {
 mod tests {
     use super::test_support::descendants;
     use super::*;
-    fn click(window: &adw::ApplicationWindow, text: &str) {
-        let button = descendants(window.upcast_ref())
-            .into_iter()
-            .filter_map(|w| w.downcast::<gtk::Button>().ok())
-            .find(|b| b.label().as_deref() == Some(text))
-            .unwrap();
-        button.emit_clicked();
-    }
     #[test]
     #[ignore = "requires a graphical display; runs no compositor commands"]
     fn native_forms_and_draft_workflow() {
