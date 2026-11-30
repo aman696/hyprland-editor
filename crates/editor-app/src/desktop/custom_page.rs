@@ -131,6 +131,9 @@ fn sample(kind: &Kind) -> String {
             Source::Cpu => "12%".into(),
             Source::Memory => "38%".into(),
             Source::Command { command, .. } => format!("$ {command}"),
+            Source::Workspace => "2".into(),
+            Source::Submap => "resize".into(),
+            Source::Media => "Artist – Song".into(),
         },
         Kind::Image { .. } => "Image".into(),
         _ => String::new(),
@@ -747,7 +750,7 @@ fn colour_row(
     row
 }
 
-const SOURCES: [&str; 10] = [
+const SOURCES: [&str; 13] = [
     "Fixed text",
     "Clock",
     "Active window title",
@@ -758,6 +761,9 @@ const SOURCES: [&str; 10] = [
     "CPU use",
     "Memory use",
     "Command output",
+    "Workspace name",
+    "Submap (empty outside one)",
+    "Media playing",
 ];
 
 fn source_index(s: &Source) -> usize {
@@ -772,6 +778,9 @@ fn source_index(s: &Source) -> usize {
         Source::Cpu => 7,
         Source::Memory => 8,
         Source::Command { .. } => 9,
+        Source::Workspace => 10,
+        Source::Submap => 11,
+        Source::Media => 12,
     }
 }
 
@@ -791,6 +800,9 @@ fn source_at(i: usize) -> Source {
             command: "echo hello".into(),
             interval: 60,
         },
+        10 => Source::Workspace,
+        11 => Source::Submap,
+        12 => Source::Media,
         _ => Source::Static {
             text: "Text".into(),
         },
@@ -805,13 +817,16 @@ const LEVELS: [(Level, &str); 5] = [
     (Level::Memory, "Memory use"),
 ];
 
-const ACTIONS: [&str; 6] = [
+const ACTIONS: [&str; 9] = [
     "Nothing",
     "Hyprland dispatcher",
     "Run a command",
     "Mute or unmute",
     "Volume up",
     "Volume down",
+    "Media play or pause",
+    "Media next",
+    "Media previous",
 ];
 
 fn action_index(a: &Action) -> usize {
@@ -822,6 +837,9 @@ fn action_index(a: &Action) -> usize {
         Action::ToggleMute => 3,
         Action::VolumeUp => 4,
         Action::VolumeDown => 5,
+        Action::MediaToggle => 6,
+        Action::MediaNext => 7,
+        Action::MediaPrevious => 8,
     }
 }
 
@@ -837,6 +855,9 @@ fn action_at(i: usize) -> Action {
         3 => Action::ToggleMute,
         4 => Action::VolumeUp,
         5 => Action::VolumeDown,
+        6 => Action::MediaToggle,
+        7 => Action::MediaNext,
+        8 => Action::MediaPrevious,
         _ => Action::None,
     }
 }
@@ -2070,6 +2091,15 @@ mod tests {
         assert_eq!(cover((200, 100), (50, 50)), (100, 50));
         assert_eq!(cover((100, 200), (50, 50)), (50, 100));
         assert_eq!(cover((10, 10), (40, 20)), (40, 40));
+    }
+    #[test]
+    fn every_source_and_action_choice_round_trips() {
+        for (i, name) in SOURCES.iter().enumerate() {
+            assert_eq!(source_index(&source_at(i)), i, "{name}");
+        }
+        for (i, name) in ACTIONS.iter().enumerate() {
+            assert_eq!(action_index(&action_at(i)), i, "{name}");
+        }
     }
     #[test]
     fn zoom_draws_wide_bars_at_their_size() {

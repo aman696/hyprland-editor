@@ -111,6 +111,12 @@ pub(crate) enum Source {
     Network,
     Cpu,
     Memory,
+    /// The focused workspace's name.
+    Workspace,
+    /// The active submap's name (empty outside one).
+    Submap,
+    /// The playing (else the first) media player's artist – title (MPRIS).
+    Media,
     /// A shell command's output, run once or every `interval` seconds.
     Command {
         command: String,
@@ -163,6 +169,10 @@ pub(crate) enum Action {
     ToggleMute,
     VolumeUp,
     VolumeDown,
+    /// Play/pause, next or previous on the media player (MPRIS).
+    MediaToggle,
+    MediaNext,
+    MediaPrevious,
 }
 
 /// Per-element overrides of the theme tokens; unset follows the theme.
@@ -282,6 +292,8 @@ struct Needs {
     brightness: bool,
     tray: bool,
     layers: bool,
+    submap: bool,
+    media: bool,
     commands: Vec<(String, u32)>,
 }
 
@@ -314,7 +326,9 @@ fn needs(list: &[Surface]) -> Needs {
                             n.commands.push((command.clone(), *interval));
                         }
                     }
-                    Source::Static { .. } | Source::Window => {}
+                    Source::Submap => n.submap = true,
+                    Source::Media => n.media = true,
+                    Source::Static { .. } | Source::Window | Source::Workspace => {}
                 },
                 Kind::Level { level: l } => level(*l, &mut n),
                 Kind::Tray => n.tray = true,
@@ -324,6 +338,10 @@ fn needs(list: &[Surface]) -> Needs {
                 n.audio |= matches!(
                     a,
                     Action::ToggleMute | Action::VolumeUp | Action::VolumeDown
+                );
+                n.media |= matches!(
+                    a,
+                    Action::MediaToggle | Action::MediaNext | Action::MediaPrevious
                 );
             }
         }
@@ -375,6 +393,11 @@ fn text_expr(source: &Source, commands: &[(String, u32)]) -> String {
         Source::Static { text } => string(text),
         Source::Clock { format } => format!("Qt.formatDateTime(clock.date, {})", string(format)),
         Source::Window => "(Hyprland.activeToplevel ? Hyprland.activeToplevel.title : \"\")".into(),
+        Source::Workspace => {
+            "(Hyprland.focusedWorkspace ? Hyprland.focusedWorkspace.name : \"\")".into()
+        }
+        Source::Submap => "submapState.name".into(),
+        Source::Media => "(!mediaState.player ? \"\" : mediaState.player.trackArtist ? mediaState.player.trackArtist + \" – \" + mediaState.player.trackTitle : mediaState.player.trackTitle)".into(),
         Source::Battery => percent(Level::Battery),
         Source::Volume => format!(
             "(!{AUDIO} ? \"\" : {AUDIO}.muted ? \"Muted\" : Math.round({AUDIO}.volume * 100) + \"%\")"
@@ -482,6 +505,15 @@ fn action_js(action: &Action) -> Option<String> {
         }
         Action::VolumeDown => {
             format!("if ({AUDIO}) {AUDIO}.volume = Math.max(0, {AUDIO}.volume - 0.05)")
+        }
+        Action::MediaToggle => {
+            "if (mediaState.player && mediaState.player.canTogglePlaying) mediaState.player.togglePlaying()".into()
+        }
+        Action::MediaNext => {
+            "if (mediaState.player && mediaState.player.canGoNext) mediaState.player.next()".into()
+        }
+        Action::MediaPrevious => {
+            "if (mediaState.player && mediaState.player.canGoPrevious) mediaState.player.previous()".into()
         }
     })
 }
@@ -611,6 +643,9 @@ pub(crate) fn shell_qml(list: &[Surface], t: &Tokens, title: &str) -> String {
     if n.layers {
         imports.push("Quickshell.Wayland");
     }
+    if n.media {
+        imports.push("Quickshell.Services.Mpris");
+    }
     if n.tray {
         imports.push("Quickshell.Services.SystemTray");
         imports.push("Quickshell.Widgets");
@@ -631,6 +666,14 @@ pub(crate) fn shell_qml(list: &[Surface], t: &Tokens, title: &str) -> String {
     }
     if n.audio {
         out.push_str("PwObjectTracker { objects: [Pipewire.defaultAudioSink] }\n");
+    }
+    if n.submap {
+        // Hyprland sends `submap>>NAME`, with an empty name on reset.
+        out.push_str("QtObject { id: submapState; property string name: \"\" }\nConnections {\ntarget: Hyprland\nfunction onRawEvent(event) { if (event.name === \"submap\") submapState.name = event.data }\n}\n");
+    }
+    if n.media {
+        // The playing player, else the first one.
+        out.push_str("QtObject {\nid: mediaState\nproperty var player: Mpris.players.values.find(p => p.isPlaying) || (Mpris.players.values.length > 0 ? Mpris.players.values[0] : null)\n}\n");
     }
     if reads {
         // File reads every 5 s; no process per tick.
@@ -953,6 +996,27 @@ mod tests {
         assert!(qml.contains("Quickshell.execDetached([\"sh\", \"-c\", \"notify-send hi\"])"));
         assert!(qml.contains("exclusionMode: ExclusionMode.Ignore"));
         assert!(!qml.contains("Pipewire"));
+    }
+    #[test]
+    fn workspace_submap_and_media_sources() {
+        let mut s = starter("widget");
+        let text = |source| Element::new(Kind::Text { source }, 0, 0, 40, 20);
+        s.elements = vec![
+            text(Source::Workspace),
+            text(Source::Submap),
+            text(Source::Media),
+        ];
+        s.elements[2].on_click = Action::MediaToggle;
+        let qml = shell_qml(std::slice::from_ref(&s), &Tokens::default(), "x");
+        assert!(balanced(&qml), "{qml}");
+        assert!(qml.contains("Hyprland.focusedWorkspace.name"));
+        assert_eq!(qml.matches("id: submapState").count(), 1);
+        assert!(qml.contains("function onRawEvent(event)"));
+        assert!(qml.contains("import Quickshell.Services.Mpris"));
+        assert!(qml.contains("mediaState.player.togglePlaying()"));
+        s.elements.truncate(1);
+        let qml = shell_qml(&[s], &Tokens::default(), "x");
+        assert!(!qml.contains("Mpris") && !qml.contains("submapState"));
     }
     #[test]
     fn common_dispatchers_have_lua_forms() {
