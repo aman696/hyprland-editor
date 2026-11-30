@@ -2612,6 +2612,38 @@ pub(super) fn test_legacy_session_editing(parent: &adw::ApplicationWindow) {
         shortcuts.title().as_deref(),
         Some("Legacy Shortcuts and Submaps")
     );
+    let settle = || {
+        for _ in 0..5 {
+            let context = gtk::glib::MainContext::default();
+            while context.pending() {
+                context.iteration(false);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let row_tip = |i: usize, tip: &str| {
+        widgets(
+            named::<gtk::Widget>(shortcuts.upcast_ref(), &format!("legacy-bind-row-{i}"))
+                .upcast_ref(),
+        )
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .find(|b| b.tooltip_text().as_deref() == Some(tip))
+        .unwrap_or_else(|| panic!("{tip}"))
+        .emit_clicked();
+        settle();
+    };
+    let undo = || {
+        named::<gtk::Button>(shortcuts.upcast_ref(), "legacy-bind-undo").emit_clicked();
+        settle();
+    };
+    let expander = |prefix: &str| {
+        widgets(shortcuts.upcast_ref())
+            .into_iter()
+            .filter_map(|w| w.downcast::<adw::ExpanderRow>().ok())
+            .find(|e| e.title().starts_with(prefix))
+            .unwrap_or_else(|| panic!("{prefix}"))
+    };
     let argument: gtk::Entry = named(shortcuts.upcast_ref(), "legacy-bind-argument");
     argument.set_text("$unresolved");
     let generation = state.borrow().generation;
@@ -2619,12 +2651,7 @@ pub(super) fn test_legacy_session_editing(parent: &adw::ApplicationWindow) {
     assert_eq!(state.borrow().generation, generation);
     assert_eq!(argument.text(), "$unresolved");
     argument.set_text("new shortcut application,with,commas");
-    let options = widgets(shortcuts.upcast_ref())
-        .into_iter()
-        .filter_map(|w| w.downcast::<gtk::Expander>().ok())
-        .find(|e| e.label().as_deref() == Some("Behavior and device filters"))
-        .unwrap();
-    options.set_expanded(true);
+    expander("Behavior and device filters").set_expanded(true);
     let description: gtk::Entry = named(shortcuts.upcast_ref(), "legacy-bind-description");
     description.set_text("Launch application");
     let enabled = widgets(shortcuts.upcast_ref())
@@ -2634,11 +2661,11 @@ pub(super) fn test_legacy_session_editing(parent: &adw::ApplicationWindow) {
         .unwrap();
     enabled.set_active(true);
     button(shortcuts.upcast_ref(), "Update Entry").emit_clicked();
+    settle();
     let expected_bindings = state.borrow().bindings[BASELINE].clone();
     assert!(state.borrow().dirty());
-    let management: gtk::Expander = named(shortcuts.upcast_ref(), "legacy-bind-management");
-    management.set_expanded(true);
-    button(shortcuts.upcast_ref(), "Use Literal Values for This Entry").emit_clicked();
+    named::<gtk::Button>(shortcuts.upcast_ref(), "legacy-bind-materialize").emit_clicked();
+    settle();
     assert_eq!(
         state.borrow().bindings[BASELINE]
             .legacy
@@ -2647,9 +2674,9 @@ pub(super) fn test_legacy_session_editing(parent: &adw::ApplicationWindow) {
             .source_links[0],
         None
     );
-    button(shortcuts.upcast_ref(), "Undo").emit_clicked();
+    undo();
     assert_eq!(state.borrow().bindings[BASELINE], expected_bindings);
-    button(shortcuts.upcast_ref(), "Duplicate").emit_clicked();
+    row_tip(0, "Duplicate");
     assert_eq!(
         state.borrow().bindings[BASELINE]
             .legacy
@@ -2659,16 +2686,15 @@ pub(super) fn test_legacy_session_editing(parent: &adw::ApplicationWindow) {
             .len(),
         6
     );
-    button(shortcuts.upcast_ref(), "Undo").emit_clicked();
+    undo();
     assert_eq!(state.borrow().bindings[BASELINE], expected_bindings);
-    let entry_choice: gtk::DropDown = named(shortcuts.upcast_ref(), "legacy-bind-entries");
-    entry_choice.set_selected(2);
-    let shortcut_section = widgets(shortcuts.upcast_ref())
-        .into_iter()
-        .filter_map(|w| w.downcast::<gtk::Expander>().ok())
-        .find(|e| e.label().is_some_and(|l| l.starts_with("Shortcut ·")))
-        .unwrap();
-    shortcut_section.set_expanded(true);
+    let pick = |i: usize| {
+        named::<adw::ActionRow>(shortcuts.upcast_ref(), &format!("legacy-bind-row-{i}"))
+            .emit_by_name::<()>("activated", &[]);
+        settle();
+    };
+    pick(2);
+    expander("Shortcut ·").set_expanded(true);
     let catchall = widgets(shortcuts.upcast_ref())
         .into_iter()
         .filter_map(|w| w.downcast::<gtk::CheckButton>().ok())
@@ -2682,13 +2708,13 @@ pub(super) fn test_legacy_session_editing(parent: &adw::ApplicationWindow) {
         .unwrap();
     alt.set_active(true);
     button(shortcuts.upcast_ref(), "Update Entry").emit_clicked();
+    settle();
     assert!(
         matches!(&state.borrow().bindings[BASELINE].legacy.as_ref().unwrap().entries[2],hyprland_editor_core::legacy_binding::Entry::Bind{chord,..}if chord.modifiers.contains(&"ALT".into())&&chord.modifiers.contains(&"SUPER".into())&&chord.keys==["catchall"])
     );
-    button(shortcuts.upcast_ref(), "Undo").emit_clicked();
+    undo();
     assert_eq!(state.borrow().bindings[BASELINE], expected_bindings);
-    management.set_expanded(false);
-    entry_choice.set_selected(0);
+    pick(0);
     if let Some(path) = std::env::var_os("HYPRLAND_EDITOR_TEST_CAPTURE") {
         shortcuts.set_default_size(360, 800);
         shortcuts.present();
@@ -3600,9 +3626,7 @@ pub(super) fn test_legacy_session_editing(parent: &adw::ApplicationWindow) {
     assert!(imported.saved_json);
     assert!(imported.bindings.legacy.as_ref().unwrap().local_variables);
     assert_eq!(imported.bindings.legacy.as_ref().unwrap().entries.len(), 1);
-    let management: gtk::Expander = named(old_window.upcast_ref(), "legacy-bind-management");
-    management.set_expanded(true);
-    button(old_window.upcast_ref(), "Undo").emit_clicked();
+    named::<gtk::Button>(old_window.upcast_ref(), "legacy-bind-undo").emit_clicked();
     assert!(upgrade.is_visible());
     assert!(
         !old_state.borrow().bindings[BASELINE]
