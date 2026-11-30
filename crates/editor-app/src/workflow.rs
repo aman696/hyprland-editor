@@ -1922,6 +1922,30 @@ pub(super) fn test_stock_configs(window: &adw::ApplicationWindow) {
                 "{name}: opening editor {index} changed the draft"
             );
         }
+        // Native configs also get the shared $variables editor.
+        if !name.ends_with(".lua") {
+            let editor = super::legacy_variables::show(window, &state, &status)
+                .expect("variables editor for a native config");
+            let context = gtk::glib::MainContext::default();
+            for _ in 0..20 {
+                while context.pending() {
+                    context.iteration(false);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                super::test_support::descendants(editor.upcast_ref())
+                    .iter()
+                    .any(|w| w.widget_name() == "variable-row-0"),
+                "{name}: no variables listed"
+            );
+            super::test_support::capture(&editor, &format!("{name}-9-variables.png"));
+            editor.destroy();
+            assert!(
+                snapshot(&state) == imported,
+                "{name}: opening the variables editor changed the draft"
+            );
+        }
         {
             let mut s = state.borrow_mut();
             s.remember("general:border_size").unwrap();
