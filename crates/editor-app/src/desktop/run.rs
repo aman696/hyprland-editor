@@ -15,6 +15,8 @@ struct Trial {
     child: Child,
     /// The command lines of the user's own instances it stopped, started again after.
     restore: Vec<Vec<String>>,
+    /// The last CPU sample: user + system clock ticks, and when.
+    cpu: Option<(u64, std::time::Instant)>,
 }
 
 thread_local! {
@@ -146,7 +148,16 @@ pub(crate) fn start_trial(binary: &'static str, args: &[String]) -> Result<(), S
     };
     match spawn_detached(binary, args) {
         Ok(child) => {
-            TRIALS.with(|t| t.borrow_mut().insert(binary, Trial { child, restore }));
+            TRIALS.with(|t| {
+                t.borrow_mut().insert(
+                    binary,
+                    Trial {
+                        child,
+                        restore,
+                        cpu: None,
+                    },
+                )
+            });
             Ok(())
         }
         Err(e) => {
@@ -175,6 +186,7 @@ pub(crate) fn start_side_trial(
             Trial {
                 child,
                 restore: vec![],
+                cpu: None,
             },
         )
     });
@@ -223,6 +235,36 @@ pub(crate) fn trial_rss_kb(binary: &str) -> Option<u64> {
     }
     let pid = TRIALS.with(|t| t.borrow().get(binary).map(|trial| trial.child.id()))?;
     rss_kb(&std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?)
+}
+
+/// The trial's CPU use since the previous call, in percent of one core
+/// (`None` on the first call, which only takes a sample).
+pub(crate) fn trial_cpu_percent(binary: &str) -> Option<f64> {
+    if !trial_running(binary) {
+        return None;
+    }
+    TRIALS.with(|t| {
+        let mut trials = t.borrow_mut();
+        let trial = trials.get_mut(binary)?;
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", trial.child.id())).ok()?;
+        let now = (cpu_ticks(&stat)?, std::time::Instant::now());
+        let before = trial.cpu.replace(now)?;
+        let seconds = now.1.duration_since(before.1).as_secs_f64();
+        // SAFETY: sysconf only reads a system constant.
+        let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
+        (seconds > 0. && hz > 0.)
+            .then(|| now.0.saturating_sub(before.0) as f64 / hz / seconds * 100.)
+    })
+}
+
+/// User + system clock ticks (fields 14 and 15) from a `/proc/<pid>/stat`
+/// line; the command name in brackets may itself hold spaces or brackets.
+fn cpu_ticks(stat: &str) -> Option<u64> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    let mut fields = rest.split_whitespace().skip(11);
+    let user: u64 = fields.next()?.parse().ok()?;
+    let system: u64 = fields.next()?.parse().ok()?;
+    Some(user + system)
 }
 
 fn rss_kb(status: &str) -> Option<u64> {
@@ -339,6 +381,14 @@ pub(crate) fn config_path(relative: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cpu_ticks_add_user_and_system_time() {
+        let stat = "4242 (qs (wrap) x) S 1 4242 4242 0 -1 4194560 900 0 0 0 150 25 0 0 20 0 9 0";
+        assert_eq!(cpu_ticks(stat), Some(175));
+        assert_eq!(cpu_ticks("garbage"), None);
+        let own = std::fs::read_to_string("/proc/self/stat").unwrap();
+        assert!(cpu_ticks(&own).is_some());
+    }
     #[test]
     fn process_names_match_plain_and_nix_wrapped_binaries() {
         assert!(comm_matches("waybar\n", "waybar"));

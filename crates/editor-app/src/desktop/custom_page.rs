@@ -1401,11 +1401,15 @@ fn run_group(page: &adw::PreferencesPage, host: &gtk::Box) {
     page.add(&group);
 }
 
-/// The running trial's memory, as text; also kept in the design file.
+/// The running trial's memory (also kept in the design file) and CPU, as text.
 fn trial_memory() -> Option<String> {
     let mb = (run::trial_rss_kb(TRIAL)? + 512) / 1024;
     super::theme_page::remember("custom", "quickshell", mb);
-    Some(format!("Trial uses {mb} MB of memory"))
+    // CPU needs two samples, so the first readout shows memory only.
+    Some(match run::trial_cpu_percent(TRIAL) {
+        Some(cpu) => format!("Trial uses {mb} MB of memory and {cpu:.1} % CPU"),
+        None => format!("Trial uses {mb} MB of memory"),
+    })
 }
 
 /// Write the trial copy; return its folder.
