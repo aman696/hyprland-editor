@@ -21,6 +21,9 @@ struct Editor {
     /// Canvas zoom: `None` fits the surface in about 560 px, `Some(k)` draws
     /// it at `k` canvas pixels per surface pixel (scrolling when wider).
     zoom: Option<f64>,
+    /// The child being edited inside a group: (the group's index, the
+    /// child's); only counts while that group is the selected element.
+    child: Option<(usize, usize)>,
     /// A click or drag on the canvas asked for this rebuild: the new canvas
     /// takes focus (once), so arrow keys keep nudging.
     focus: bool,
@@ -33,12 +36,23 @@ const ZOOMS: [(&str, &str, Option<f64>); 3] = [
     ("200 %", "custom-zoom-200", Some(2.)),
 ];
 
+/// The child of group `element` being edited, if any.
+fn selected_child(element: usize) -> Option<usize> {
+    EDITOR.with(|ed| {
+        let ed = ed.borrow();
+        ed.child
+            .filter(|(g, _)| Some(*g) == ed.element && *g == element)
+            .map(|(_, c)| c)
+    })
+}
+
 /// Point the editor at surface `surface` with nothing selected (zoom stays).
 fn select_surface(surface: usize) {
     EDITOR.with(|ed| {
         let mut ed = ed.borrow_mut();
         ed.surface = surface;
         ed.element = None;
+        ed.child = None;
     });
 }
 
@@ -72,12 +86,42 @@ fn edit(f: impl FnOnce(&mut Surface, Option<usize>)) {
     }
 }
 
+/// Change the selected element, or the selected child inside it; a group
+/// is then sized to its children again.
 fn edit_element(f: impl FnOnce(&mut Element)) {
+    let child = EDITOR
+        .with(|ed| ed.borrow().element)
+        .and_then(selected_child);
     edit(|s, e| {
-        if let Some(e) = e.and_then(|i| s.elements.get_mut(i)) {
-            f(e);
+        let Some(e) = e.and_then(|i| s.elements.get_mut(i)) else {
+            return;
+        };
+        match (child, &mut e.kind) {
+            (Some(j), Kind::Group { children, .. }) => {
+                if let Some(c) = children.get_mut(j) {
+                    f(c);
+                }
+            }
+            _ => f(e),
         }
+        canvas::fit_group(e);
     });
+}
+
+/// What an element is, in a word or two.
+fn kind_label(k: &Kind) -> &'static str {
+    match k {
+        Kind::Text { source } => SOURCES[source_index(source)],
+        Kind::Level { .. } => "Level bar",
+        Kind::Workspaces => "Workspaces",
+        Kind::Tray => "Tray icons",
+        Kind::Image { .. } => "Image",
+        Kind::Shape { .. } => "Shape",
+        Kind::Group {
+            vertical: false, ..
+        } => "Row group",
+        Kind::Group { vertical: true, .. } => "Column group",
+    }
 }
 
 /// The custom surfaces as a component for the bar's folder, or `None`
@@ -260,125 +304,177 @@ fn draw(cr: &cairo::Context, s: &Surface, t: &theme::Tokens, selected: Option<us
         let _ = cr.fill();
     }
     for (i, e) in s.elements.iter().enumerate() {
+        draw_element(cr, e, t, k);
+        if selected != Some(i) {
+            continue;
+        }
         let (x, y, ew, eh) = (
             f64::from(e.x),
             f64::from(e.y),
             f64::from(e.w),
             f64::from(e.h),
         );
-        let radius = f64::from(e.style.radius.unwrap_or(t.radius));
-        if let Some(bg) = &e.style.background {
-            if !matches!(e.kind, Kind::Shape { .. }) {
-                rounded(cr, x, y, ew, eh, radius);
-                set_source(cr, rgba(bg, 1.));
-                let _ = cr.fill();
-            }
-        }
-        let fg = rgba(e.style.color.as_deref().unwrap_or(&t.text), 1.);
-        match &e.kind {
-            Kind::Level { .. } => {
-                rounded(cr, x, y, ew, eh, radius);
-                set_source(cr, rgba(&t.muted, 0.35));
-                let _ = cr.fill();
-                rounded(cr, x, y, ew * 0.6, eh, radius);
-                set_source(cr, rgba(e.style.color.as_deref().unwrap_or(&t.accent), 1.));
-                let _ = cr.fill();
-            }
-            Kind::Shape { round } => {
-                let r = if *round { ew.min(eh) / 2. } else { radius };
-                rounded(cr, x, y, ew, eh, r);
-                set_source(
-                    cr,
-                    rgba(e.style.background.as_deref().unwrap_or(&t.accent), 1.),
-                );
-                let _ = cr.fill();
-            }
-            Kind::Workspaces => {
-                let cell = eh.max(8.);
-                for n in 0..4 {
-                    let cx = x + f64::from(n) * (cell + 4.);
-                    if cx + cell > x + ew {
-                        break;
-                    }
-                    rounded(cr, cx, y, cell, cell, radius.min(cell / 2.));
-                    if n == 0 {
-                        set_source(cr, rgba(&t.accent, 1.));
-                        let _ = cr.fill();
-                    } else {
-                        set_source(cr, rgba(&t.muted, 0.25));
-                        let _ = cr.fill();
-                    }
-                }
-            }
-            Kind::Tray => {
-                let d = eh.min(24.);
-                for n in 0..3 {
-                    cr.arc(
-                        x + d / 2. + f64::from(n) * (d + 6.),
-                        y + eh / 2.,
-                        d / 2.5,
-                        0.,
-                        2. * std::f64::consts::PI,
-                    );
-                    set_source(cr, rgba(&t.muted, 0.7));
-                    let _ = cr.fill();
-                }
-            }
-            Kind::Image { path } => match picture(path, (ew * k) as i32, (eh * k) as i32) {
-                // Painted at canvas resolution, so zoom stays sharp.
-                Some(pixbuf) => {
-                    cr.save().ok();
-                    cr.rectangle(x, y, ew, eh);
-                    cr.clip();
-                    cr.translate(x, y);
-                    cr.scale(1. / k, 1. / k);
-                    let (pw, ph) = (f64::from(pixbuf.width()), f64::from(pixbuf.height()));
-                    cr.set_source_pixbuf(&pixbuf, (ew * k - pw) / 2., (eh * k - ph) / 2.);
-                    let _ = cr.paint();
-                    cr.restore().ok();
-                }
-                None => {
-                    cr.rectangle(x, y, ew, eh);
-                    set_source(cr, rgba(&t.muted, 0.3));
-                    let _ = cr.fill();
-                }
-            },
-            Kind::Text { .. } => {}
-        }
-        let text = sample(&e.kind);
-        if !text.is_empty() {
-            let size = f64::from(e.style.font_size.unwrap_or(t.font_size).max(6));
-            cr.select_font_face(
-                &t.font,
-                cairo::FontSlant::Normal,
-                if e.style.bold || t.font_weight >= 600 {
-                    cairo::FontWeight::Bold
-                } else {
-                    cairo::FontWeight::Normal
-                },
+        cr.set_line_width(1.5 / k);
+        cr.set_source_rgba(0.35, 0.6, 1., 1.);
+        cr.rectangle(x, y, ew, eh);
+        let _ = cr.stroke();
+        let hs = 8. / k;
+        cr.rectangle(x + ew - hs, y + eh - hs, hs, hs);
+        let _ = cr.fill();
+        // The child being edited inside a group: a dashed outline.
+        if let Some(c) = selected_child(i).and_then(|j| placed_children(e).into_iter().nth(j)) {
+            cr.set_dash(&[3. / k, 2. / k], 0.);
+            cr.rectangle(
+                f64::from(c.x),
+                f64::from(c.y),
+                f64::from(c.w),
+                f64::from(c.h),
             );
-            cr.set_font_size(size);
-            if let Ok(ext) = cr.text_extents(&text) {
+            let _ = cr.stroke();
+            cr.set_dash(&[], 0.);
+        }
+    }
+}
+
+/// A group's children with their surface positions (others: none).
+fn placed_children(e: &Element) -> Vec<Element> {
+    let Kind::Group { children, .. } = &e.kind else {
+        return vec![];
+    };
+    children
+        .iter()
+        .zip(canvas::group_layout(e))
+        .map(|(c, (cx, cy))| Element {
+            x: e.x + cx,
+            y: e.y + cy,
+            ..c.clone()
+        })
+        .collect()
+}
+
+/// Draw one element at its own position (scale `k` for hairlines).
+fn draw_element(cr: &cairo::Context, e: &Element, t: &theme::Tokens, k: f64) {
+    let (x, y, ew, eh) = (
+        f64::from(e.x),
+        f64::from(e.y),
+        f64::from(e.w),
+        f64::from(e.h),
+    );
+    let radius = f64::from(e.style.radius.unwrap_or(t.radius));
+    if let Some(bg) = &e.style.background {
+        if !matches!(e.kind, Kind::Shape { .. }) {
+            rounded(cr, x, y, ew, eh, radius);
+            set_source(cr, rgba(bg, 1.));
+            let _ = cr.fill();
+        }
+    }
+    let fg = rgba(e.style.color.as_deref().unwrap_or(&t.text), 1.);
+    match &e.kind {
+        Kind::Level { .. } => {
+            rounded(cr, x, y, ew, eh, radius);
+            set_source(cr, rgba(&t.muted, 0.35));
+            let _ = cr.fill();
+            rounded(cr, x, y, ew * 0.6, eh, radius);
+            set_source(cr, rgba(e.style.color.as_deref().unwrap_or(&t.accent), 1.));
+            let _ = cr.fill();
+        }
+        Kind::Shape { round } => {
+            let r = if *round { ew.min(eh) / 2. } else { radius };
+            rounded(cr, x, y, ew, eh, r);
+            set_source(
+                cr,
+                rgba(e.style.background.as_deref().unwrap_or(&t.accent), 1.),
+            );
+            let _ = cr.fill();
+        }
+        Kind::Workspaces => {
+            let cell = eh.max(8.);
+            for n in 0..4 {
+                let cx = x + f64::from(n) * (cell + 4.);
+                if cx + cell > x + ew {
+                    break;
+                }
+                rounded(cr, cx, y, cell, cell, radius.min(cell / 2.));
+                if n == 0 {
+                    set_source(cr, rgba(&t.accent, 1.));
+                    let _ = cr.fill();
+                } else {
+                    set_source(cr, rgba(&t.muted, 0.25));
+                    let _ = cr.fill();
+                }
+            }
+        }
+        Kind::Tray => {
+            let d = eh.min(24.);
+            for n in 0..3 {
+                cr.arc(
+                    x + d / 2. + f64::from(n) * (d + 6.),
+                    y + eh / 2.,
+                    d / 2.5,
+                    0.,
+                    2. * std::f64::consts::PI,
+                );
+                set_source(cr, rgba(&t.muted, 0.7));
+                let _ = cr.fill();
+            }
+        }
+        Kind::Image { path } => match picture(path, (ew * k) as i32, (eh * k) as i32) {
+            // Painted at canvas resolution, so zoom stays sharp.
+            Some(pixbuf) => {
                 cr.save().ok();
                 cr.rectangle(x, y, ew, eh);
                 cr.clip();
-                set_source(cr, fg);
-                cr.move_to(
-                    x + (ew - ext.width()).max(0.) / 2. - ext.x_bearing(),
-                    y + (eh - ext.height()) / 2. - ext.y_bearing(),
-                );
-                let _ = cr.show_text(&text);
+                cr.translate(x, y);
+                cr.scale(1. / k, 1. / k);
+                let (pw, ph) = (f64::from(pixbuf.width()), f64::from(pixbuf.height()));
+                cr.set_source_pixbuf(&pixbuf, (ew * k - pw) / 2., (eh * k - ph) / 2.);
+                let _ = cr.paint();
                 cr.restore().ok();
             }
-        }
-        if selected == Some(i) {
-            cr.set_line_width(1.5 / k);
-            cr.set_source_rgba(0.35, 0.6, 1., 1.);
+            None => {
+                cr.rectangle(x, y, ew, eh);
+                set_source(cr, rgba(&t.muted, 0.3));
+                let _ = cr.fill();
+            }
+        },
+        Kind::Text { .. } => {}
+        Kind::Group { .. } => {
+            // A faint outline; the children draw themselves in place.
+            cr.set_line_width(1. / k);
+            cr.set_dash(&[4. / k, 3. / k], 0.);
             cr.rectangle(x, y, ew, eh);
+            set_source(cr, rgba(&t.muted, 0.6));
             let _ = cr.stroke();
-            let hs = 8. / k;
-            cr.rectangle(x + ew - hs, y + eh - hs, hs, hs);
-            let _ = cr.fill();
+            cr.set_dash(&[], 0.);
+            for c in placed_children(e) {
+                draw_element(cr, &c, t, k);
+            }
+        }
+    }
+    let text = sample(&e.kind);
+    if !text.is_empty() {
+        let size = f64::from(e.style.font_size.unwrap_or(t.font_size).max(6));
+        cr.select_font_face(
+            &t.font,
+            cairo::FontSlant::Normal,
+            if e.style.bold || t.font_weight >= 600 {
+                cairo::FontWeight::Bold
+            } else {
+                cairo::FontWeight::Normal
+            },
+        );
+        cr.set_font_size(size);
+        if let Ok(ext) = cr.text_extents(&text) {
+            cr.save().ok();
+            cr.rectangle(x, y, ew, eh);
+            cr.clip();
+            set_source(cr, fg);
+            cr.move_to(
+                x + (ew - ext.width()).max(0.) / 2. - ext.x_bearing(),
+                y + (eh - ext.height()) / 2. - ext.y_bearing(),
+            );
+            let _ = cr.show_text(&text);
+            cr.restore().ok();
         }
     }
 }
@@ -501,14 +597,35 @@ fn canvas_widget(host: &gtk::Box) -> gtk::DrawingArea {
             if let Some(w) = g.widget() {
                 w.grab_focus();
             }
-            let changed = found.map(|f| f.0) != selected;
+            // A click inside the selected group picks the child under it.
+            let child = found
+                .filter(|f| Some(f.0) == selected && !f.1)
+                .and_then(|(i, _)| {
+                    let (px, py) = (x / k, y / k);
+                    placed_children(&s.elements[i])
+                        .iter()
+                        .position(|c| {
+                            px >= f64::from(c.x)
+                                && py >= f64::from(c.y)
+                                && px <= f64::from(c.x) + f64::from(c.w)
+                                && py <= f64::from(c.y) + f64::from(c.h)
+                        })
+                        .map(|j| (i, j))
+                });
+            let child_changed = child.is_some() && child != EDITOR.with(|ed| ed.borrow().child);
+            let changed = found.map(|f| f.0) != selected || child_changed;
             EDITOR.with(|ed| {
                 let mut ed = ed.borrow_mut();
                 ed.element = found.map(|f| f.0);
+                if found.map(|f| f.0) != selected || child.is_some() {
+                    ed.child = child;
+                }
                 ed.focus = changed;
             });
             *start.borrow_mut() = found.map(|(i, resize)| {
                 let e = &s.elements[i];
+                // A group takes its children's size: no corner resizing.
+                let resize = resize && !matches!(e.kind, Kind::Group { .. });
                 (i, resize, (e.x, e.y, e.w, e.h))
             });
             if changed {
@@ -957,17 +1074,165 @@ fn action_rows(
     }
 }
 
+/// A group's rows: direction and spacing into `group`; its contents
+/// (select, move, remove, add) as the returned group.
+fn group_rows(
+    group: &adw::PreferencesGroup,
+    host: &gtk::Box,
+    s: &Surface,
+    i: usize,
+    vertical: bool,
+    spacing: u32,
+    children: &[Element],
+) -> adw::PreferencesGroup {
+    let h = host.downgrade();
+    let reload = move || {
+        if let Some(host) = h.upgrade() {
+            again(&host);
+        }
+    };
+    let r = reload.clone();
+    group.add(&combo(
+        "Direction",
+        &["Side by side", "Stacked"],
+        usize::from(vertical),
+        move |v| {
+            edit_element(|e| {
+                if let Kind::Group { vertical, .. } = &mut e.kind {
+                    *vertical = v == 1;
+                }
+            });
+            r();
+        },
+    ));
+    let r = reload.clone();
+    let gap = spin("Spacing", f64::from(spacing), (0., 200.), move |v| {
+        edit_element(|e| {
+            if let Kind::Group { spacing, .. } = &mut e.kind {
+                *spacing = v as u32;
+            }
+        });
+        r();
+    });
+    group.add(&gap);
+    let contents = adw::PreferencesGroup::builder()
+        .title("Contents")
+        .description("In order; click one to edit it.")
+        .build();
+    contents.set_widget_name("custom-group-contents");
+    let r = reload.clone();
+    let change: Rc<dyn Fn(u8, usize)> = Rc::new(move |op, j| {
+        edit_element(|e| {
+            if let Kind::Group { children, .. } = &mut e.kind {
+                let n = children.len();
+                match op {
+                    1 if j > 0 && j < n => children.swap(j, j - 1),
+                    2 if j + 1 < n => children.swap(j, j + 1),
+                    3 if j < n => children.insert(j + 1, children[j].clone()),
+                    4 if j < n => {
+                        children.remove(j);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        r();
+    });
+    for (j, c) in children.iter().enumerate() {
+        let row = adw::ActionRow::builder()
+            .title(kind_label(&c.kind))
+            .subtitle(gtk::glib::markup_escape_text(&format!(
+                "{} · {} × {}",
+                sample(&c.kind),
+                c.w,
+                c.h
+            )))
+            .activatable(true)
+            .build();
+        row.set_widget_name(&format!("custom-group-child-{j}"));
+        crate::controls::row_buttons(
+            &row,
+            false,
+            (j, children.len()),
+            "Move up",
+            [1, 2, 3, 4],
+            &change,
+        );
+        let r = reload.clone();
+        row.connect_activated(move |_| {
+            EDITOR.with(|ed| ed.borrow_mut().child = Some((i, j)));
+            r();
+        });
+        contents.add(&row);
+    }
+    // Everything but another group can go in.
+    let kinds: Vec<&str> = ADD
+        .iter()
+        .copied()
+        .filter(|k| !k.contains("group"))
+        .collect();
+    let add = combo("Add to the Group", &kinds, 0, |_| {});
+    add.set_widget_name("custom-group-add");
+    let pick = gtk::Button::with_label("Add");
+    pick.set_valign(gtk::Align::Center);
+    {
+        let (add, s) = (add.downgrade(), s.clone());
+        pick.connect_clicked(move |_| {
+            let Some(add) = add.upgrade() else { return };
+            let child = new_element(add.selected() as usize, &s);
+            edit_element(|e| {
+                if let Kind::Group { children, .. } = &mut e.kind {
+                    children.push(child);
+                }
+            });
+            reload();
+        });
+    }
+    add.add_suffix(&pick);
+    contents.add(&add);
+    contents
+}
+
 /// The rows for the selected element.
 fn element_group(page: &adw::PreferencesPage, host: &gtk::Box, s: &Surface, i: usize) {
-    let e = &s.elements[i];
+    let top = &s.elements[i];
+    let e = match (selected_child(i), &top.kind) {
+        (Some(j), Kind::Group { children, .. }) => children.get(j).unwrap_or(top),
+        _ => top,
+    };
+    let in_group = !std::ptr::eq(e, top);
+    let is_group = matches!(e.kind, Kind::Group { .. });
+    let mut contents = None;
     let group = adw::PreferencesGroup::builder()
-        .title("Element")
-        .description(
+        .title(if in_group {
+            "Element in the Group"
+        } else {
+            "Element"
+        })
+        .description(if in_group {
+            "The group places it; its width and height still count."
+        } else if is_group {
+            "Its elements sit side by side (or stacked); it takes their size. Click one on \
+             the canvas, or in Contents, to edit it."
+        } else {
             "Drag it on the canvas to move it (edges line up with the others), drag its \
-             corner square to resize it, or use the arrow keys (Shift: 1 px).",
-        )
+             corner square to resize it, or use the arrow keys (Shift: 1 px)."
+        })
         .build();
     group.set_widget_name("custom-element");
+    if in_group {
+        let back = gtk::Button::with_label("Back to the Group");
+        back.set_widget_name("custom-group-back");
+        back.set_valign(gtk::Align::Center);
+        let h = host.downgrade();
+        back.connect_clicked(move |_| {
+            EDITOR.with(|ed| ed.borrow_mut().child = None);
+            if let Some(host) = h.upgrade() {
+                again(&host);
+            }
+        });
+        group.set_header_suffix(Some(&back));
+    }
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     for (icon, tip, op) in [
         ("go-up-symbolic", "Bring forward", 0u8),
@@ -1004,14 +1269,20 @@ fn element_group(page: &adw::PreferencesPage, host: &gtk::Box, s: &Surface, i: u
                     _ => {}
                 }
             });
-            EDITOR.with(|ed| ed.borrow_mut().element = next);
+            EDITOR.with(|ed| {
+                let mut ed = ed.borrow_mut();
+                ed.element = next;
+                ed.child = None;
+            });
             if let Some(host) = h.upgrade() {
                 again(&host);
             }
         });
         buttons.append(&b);
     }
-    group.set_header_suffix(Some(&buttons));
+    if !in_group {
+        group.set_header_suffix(Some(&buttons));
+    }
     let h = host.downgrade();
     let reload = move || {
         if let Some(host) = h.upgrade() {
@@ -1130,6 +1401,15 @@ fn element_group(page: &adw::PreferencesPage, host: &gtk::Box, s: &Surface, i: u
             edit_element(|e| e.kind = Kind::Shape { round: v })
         })),
         Kind::Workspaces | Kind::Tray => {}
+        Kind::Group {
+            vertical,
+            spacing,
+            children,
+        } => {
+            contents = Some(group_rows(
+                &group, host, s, i, *vertical, *spacing, children,
+            ))
+        }
     }
     let h = host.downgrade();
     let draw_later = move || {
@@ -1145,6 +1425,10 @@ fn element_group(page: &adw::PreferencesPage, host: &gtk::Box, s: &Surface, i: u
         ("Width", e.w as i32, s.width, 2),
         ("Height", e.h as i32, s.height, 3),
     ] {
+        // The group places its children and takes their size.
+        if (in_group && which < 2) || (is_group && which >= 2) {
+            continue;
+        }
         let d = draw_later.clone();
         let row = spin(title, f64::from(value), (0., f64::from(max)), move |v| {
             edit_element(|e| match which {
@@ -1158,7 +1442,7 @@ fn element_group(page: &adw::PreferencesPage, host: &gtk::Box, s: &Surface, i: u
         row.set_widget_name(&format!("custom-element-{}", title.to_lowercase()));
         group.add(&row);
     }
-    if s.span && s.place.edge() {
+    if s.span && s.place.edge() && !in_group {
         let row = combo(
             "Keeps its distance to",
             if s.place.vertical() {
@@ -1183,6 +1467,9 @@ fn element_group(page: &adw::PreferencesPage, host: &gtk::Box, s: &Surface, i: u
         group.add(&row);
     }
     page.add(&group);
+    if let Some(contents) = &contents {
+        page.add(contents);
+    }
     let look = adw::PreferencesGroup::builder().title("Look").build();
     let t = theme::resolved("custom");
     let d = draw_later.clone();
@@ -1424,6 +1711,32 @@ fn new_element(i: usize, s: &Surface) -> Element {
             64.min(s.height),
         ),
         8 => (Kind::Shape { round: false }, 48, 48.min(s.height)),
+        10 | 11 => {
+            let word = |t: &str| {
+                Element::new(
+                    Kind::Text {
+                        source: Source::Static { text: t.into() },
+                    },
+                    0,
+                    0,
+                    60,
+                    h,
+                )
+            };
+            let mut g = Element::new(
+                Kind::Group {
+                    vertical: i == 11,
+                    spacing: 8,
+                    children: vec![word("One"), word("Two")],
+                },
+                0,
+                0,
+                0,
+                0,
+            );
+            canvas::fit_group(&mut g);
+            (g.kind, g.w, g.h.min(s.height))
+        }
         9 => (
             Kind::Text {
                 source: Source::Command {
@@ -1454,7 +1767,7 @@ fn new_element(i: usize, s: &Surface) -> Element {
     )
 }
 
-const ADD: [&str; 10] = [
+const ADD: [&str; 12] = [
     "Text",
     "Clock",
     "Workspaces",
@@ -1465,6 +1778,8 @@ const ADD: [&str; 10] = [
     "Image",
     "Shape",
     "Command output",
+    "Row group",
+    "Column group",
 ];
 
 /// Try, Apply and start-up for the whole design (one Quickshell process).
@@ -1830,7 +2145,11 @@ pub(crate) fn show(host: &gtk::Box) {
                     s.elements.push(new_element(i, s));
                     index = Some(s.elements.len() - 1);
                 });
-                EDITOR.with(|ed| ed.borrow_mut().element = index);
+                EDITOR.with(|ed| {
+                    let mut ed = ed.borrow_mut();
+                    ed.element = index;
+                    ed.child = None;
+                });
                 if let Some(host) = h.upgrade() {
                     again(&host);
                 }
@@ -2002,6 +2321,52 @@ pub(crate) fn test_page(parent: &adw::ApplicationWindow) {
     settle();
     assert_eq!(load()[1].show, Show::Always);
     assert!(!qml().contains("popup1"));
+    // A row group on the first surface: contents, a child page, refitting.
+    select_surface(0);
+    show(&host);
+    settle();
+    let add = named("custom-add-element")
+        .downcast::<adw::ComboRow>()
+        .unwrap();
+    add.set_selected(10);
+    super::super::test_support::descendants(add.upcast_ref())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .find(|b| b.label().as_deref() == Some("Add"))
+        .unwrap()
+        .emit_clicked();
+    settle();
+    let g = EDITOR.with(|ed| ed.borrow().element).unwrap();
+    let group = |list: &[Surface]| list[0].elements[g].clone();
+    assert_eq!((group(&load()).w, group(&load()).h), (128, 36));
+    let _ = named("custom-group-child-1");
+    assert!(
+        find(&host, "custom-element-width").is_none(),
+        "a group takes its children's size"
+    );
+    named("custom-group-child-1")
+        .downcast::<adw::ActionRow>()
+        .unwrap()
+        .emit_by_name::<()>("activated", &[]);
+    settle();
+    let _ = named("custom-group-back");
+    assert!(
+        find(&host, "custom-element-x").is_none(),
+        "the group places its children"
+    );
+    named("custom-element-width")
+        .downcast::<adw::SpinRow>()
+        .unwrap()
+        .set_value(100.);
+    settle();
+    assert_eq!(group(&load()).w, 168, "the group grew with its child");
+    named("custom-group-back")
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    settle();
+    assert!(find(&host, "custom-group-back").is_none());
+    assert!(qml().contains("clip: true"));
     super::super::test_support::capture(&window, ".desktop-custom.png");
     window.destroy();
     store(&[]);

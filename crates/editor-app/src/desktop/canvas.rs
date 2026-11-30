@@ -139,12 +139,88 @@ pub(crate) enum Level {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub(crate) enum Kind {
-    Text { source: Source },
-    Level { level: Level },
+    Text {
+        source: Source,
+    },
+    Level {
+        level: Level,
+    },
     Workspaces,
     Tray,
-    Image { path: String },
-    Shape { round: bool },
+    Image {
+        path: String,
+    },
+    Shape {
+        round: bool,
+    },
+    /// Elements side by side (or stacked with `vertical`), `spacing` px
+    /// apart; the group is sized to fit them ([`fit_group`]).
+    Group {
+        #[serde(default)]
+        vertical: bool,
+        #[serde(default)]
+        spacing: u32,
+        #[serde(default)]
+        children: Vec<Element>,
+    },
+}
+
+/// Where a group's children sit, relative to the group: one after another
+/// along its direction, centred across it.
+pub(crate) fn group_layout(e: &Element) -> Vec<(i32, i32)> {
+    let Kind::Group {
+        vertical,
+        spacing,
+        children,
+    } = &e.kind
+    else {
+        return vec![];
+    };
+    let mut along = 0i32;
+    children
+        .iter()
+        .map(|c| {
+            let at = if *vertical {
+                ((e.w as i32 - c.w as i32) / 2, along)
+            } else {
+                (along, (e.h as i32 - c.h as i32) / 2)
+            };
+            along += if *vertical { c.h } else { c.w } as i32 + *spacing as i32;
+            at
+        })
+        .collect()
+}
+
+/// Size a group to hold its children (at least 4 × 4).
+pub(crate) fn fit_group(e: &mut Element) {
+    if let Kind::Group {
+        vertical,
+        spacing,
+        children,
+    } = &e.kind
+    {
+        let gaps = spacing * children.len().saturating_sub(1) as u32;
+        let sum = |f: fn(&Element) -> u32| children.iter().map(f).sum::<u32>() + gaps;
+        let max = |f: fn(&Element) -> u32| children.iter().map(f).max().unwrap_or(0);
+        let (w, h) = if *vertical {
+            (max(|c| c.w), sum(|c| c.h))
+        } else {
+            (sum(|c| c.w), max(|c| c.h))
+        };
+        (e.w, e.h) = (w.max(4), h.max(4));
+    }
+}
+
+/// `elements` and, inside groups, their children (depth first).
+fn flat(elements: &[Element]) -> Vec<&Element> {
+    let mut out = vec![];
+    for e in elements {
+        out.push(e);
+        if let Kind::Group { children, .. } = &e.kind {
+            out.extend(flat(children));
+        }
+    }
+    out
 }
 
 /// What a click or scroll does.
@@ -328,7 +404,7 @@ fn needs(list: &[Surface]) -> Needs {
                 n.fast_brightness = true;
             }
         }
-        for e in &s.elements {
+        for e in flat(&s.elements) {
             let level = |l: Level, n: &mut Needs| match l {
                 Level::Battery => n.battery = true,
                 Level::Volume => n.audio = true,
@@ -359,7 +435,8 @@ fn needs(list: &[Surface]) -> Needs {
                 },
                 Kind::Level { level: l } => level(*l, &mut n),
                 Kind::Tray => n.tray = true,
-                Kind::Workspaces | Kind::Image { .. } | Kind::Shape { .. } => {}
+                Kind::Workspaces | Kind::Image { .. } | Kind::Shape { .. } | Kind::Group { .. } => {
+                }
             }
             for a in [&e.on_click, &e.on_scroll_up, &e.on_scroll_down] {
                 n.audio |= matches!(
@@ -567,7 +644,16 @@ fn position(e: &Element, s: &Surface) -> (String, String) {
 }
 
 fn element_qml(e: &Element, s: &Surface, t: &Tokens, commands: &[(String, u32)]) -> String {
-    let (x, y) = position(e, s);
+    element_at(e, position(e, s), t, commands)
+}
+
+/// `e` as an `Item` at `(x, y)` (QML expressions).
+fn element_at(
+    e: &Element,
+    (x, y): (String, String),
+    t: &Tokens,
+    commands: &[(String, u32)],
+) -> String {
     let fg = colour(e.style.color.as_deref().unwrap_or(&t.text), 1.);
     let radius = e.style.radius.unwrap_or(t.radius).min(e.w.min(e.h) / 2);
     let size = e.style.font_size.unwrap_or(t.font_size).max(6);
@@ -623,6 +709,12 @@ fn element_qml(e: &Element, s: &Surface, t: &Tokens, commands: &[(String, u32)])
             colour(e.style.background.as_deref().unwrap_or(&t.accent), 1.),
             if *round { e.w.min(e.h) / 2 } else { radius }
         )),
+        Kind::Group { children, .. } => {
+            out.push_str("clip: true\n");
+            for (c, (cx, cy)) in children.iter().zip(group_layout(e)) {
+                out.push_str(&element_at(c, (cx.to_string(), cy.to_string()), t, commands));
+            }
+        }
     }
     let click = action_js(&e.on_click);
     let up = action_js(&e.on_scroll_up);
@@ -1120,6 +1212,62 @@ mod tests {
         s.elements.truncate(1);
         let qml = shell_qml(&[s], &Tokens::default(), "x");
         assert!(!qml.contains("Mpris") && !qml.contains("submapState"));
+    }
+    #[test]
+    fn groups_lay_out_and_generate_their_children() {
+        let text = |t: &str, w| {
+            Element::new(
+                Kind::Text {
+                    source: Source::Static { text: t.into() },
+                },
+                0,
+                0,
+                w,
+                20,
+            )
+        };
+        let mut g = Element::new(
+            Kind::Group {
+                vertical: false,
+                spacing: 8,
+                children: vec![text("a", 40), text("b", 60)],
+            },
+            10,
+            4,
+            0,
+            0,
+        );
+        if let Kind::Group { children, .. } = &mut g.kind {
+            children[1].h = 30;
+            children[1].kind = Kind::Text {
+                source: Source::Command {
+                    command: "date".into(),
+                    interval: 0,
+                },
+            };
+        }
+        fit_group(&mut g);
+        assert_eq!((g.w, g.h), (108, 30));
+        assert_eq!(group_layout(&g), vec![(0, 5), (48, 0)]);
+        if let Kind::Group { vertical, .. } = &mut g.kind {
+            *vertical = true;
+        }
+        fit_group(&mut g);
+        assert_eq!((g.w, g.h), (60, 58));
+        assert_eq!(group_layout(&g), vec![(10, 0), (0, 28)]);
+        let mut s = starter("widget");
+        s.elements = vec![g];
+        let qml = shell_qml(&[s.clone()], &Tokens::default(), "x");
+        assert!(balanced(&qml), "{qml}");
+        assert!(qml.contains("clip: true") && qml.contains("x: 0; y: 28; width: 60; height: 30"));
+        // Children's sources are read like top-level ones.
+        assert_eq!(qml.matches("Process {").count(), 1);
+        let back: Vec<Surface> = {
+            let mut options = serde_json::Map::new();
+            store(&mut options, &[s.clone()]);
+            surfaces(&options)
+        };
+        assert_eq!(back, vec![s]);
     }
     #[test]
     fn popups_show_after_a_change_and_hide_again() {
