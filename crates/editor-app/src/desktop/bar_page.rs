@@ -227,6 +227,40 @@ fn qml(bar: &Bar) -> String {
     quickshell::shell_qml(bar, &theme::resolved("bar"), &design_id(), &title)
 }
 
+/// The applied bar: its `shell.qml`, plus the design's custom surfaces as
+/// `Custom.qml` loaded from it, so both run in one Quickshell process.
+fn applied_qml(bar: &Bar) -> (String, Option<String>) {
+    let qml = qml(bar);
+    match super::custom_page::component() {
+        Some(custom) => (join_custom(&qml), Some(custom)),
+        None => (qml, None),
+    }
+}
+
+/// `qml` (a `ShellRoot` file) with the custom surfaces' component added
+/// as its last child.
+fn join_custom(qml: &str) -> String {
+    match qml.trim_end().strip_suffix('}') {
+        Some(body) => format!("{body}    {}\n}}\n", super::canvas::COMPONENT_LINE),
+        None => qml.to_string(),
+    }
+}
+
+/// The applied Quickshell bar's folder, when its `shell.qml` loads the
+/// custom surfaces (so applying them restarts only that one process).
+pub(crate) fn joined_dir() -> Option<PathBuf> {
+    let dir = quickshell_dir();
+    std::fs::read_to_string(dir.join("shell.qml"))
+        .ok()?
+        .contains(super::canvas::COMPONENT_LINE)
+        .then_some(dir)
+}
+
+/// Whether a Quickshell bar applied by this app is there (joined or not).
+pub(crate) fn applied_quickshell() -> bool {
+    quickshell_dir().join("shell.qml").exists()
+}
+
 /// Set a preset's layout options on `bar`.
 fn apply_layout(bar: &mut Bar, preset: &theme::Preset) {
     let was_vertical = bar.vertical();
@@ -739,7 +773,19 @@ fn toast_later(anchor: &gtk::Widget, message: String) {
 pub(crate) type Undo = Box<dyn Fn() -> Result<(), String>>;
 fn apply_files(s: &mut Session) -> Result<Undo, String> {
     if s.program == Program::Quickshell {
-        let qml = qml(&s.bar);
+        let (qml, custom) = applied_qml(&s.bar);
+        // The component first: the bar's file must not load a missing one.
+        let custom = match custom {
+            Some(text) => {
+                let path = s.qml.path.with_file_name(super::canvas::COMPONENT_FILE);
+                let origin = hyprland_editor_core::storage::read_source(&path)
+                    .ok()
+                    .map(|c| c.identity);
+                let written = run::write_config(&path, origin.as_ref(), &text)?;
+                Some((path, written.backup, written.identity))
+            }
+            None => None,
+        };
         let written = run::write_config(&s.qml.path, s.qml.origin.as_ref(), &qml)?;
         let (file, backup, identity) = (
             s.qml.clone(),
@@ -747,9 +793,18 @@ fn apply_files(s: &mut Session) -> Result<Undo, String> {
             written.identity.clone(),
         );
         s.qml.origin = Some(written.identity);
-        return Ok(Box::new(move || match &backup {
-            Some(backup) => crate::replace::Target::new(&identity).undo(backup),
-            None => std::fs::remove_file(&file.path).map_err(|e| e.to_string()),
+        return Ok(Box::new(move || {
+            match &backup {
+                Some(backup) => crate::replace::Target::new(&identity).undo(backup)?,
+                None => std::fs::remove_file(&file.path).map_err(|e| e.to_string())?,
+            }
+            if let Some((path, backup, identity)) = &custom {
+                match backup {
+                    Some(backup) => crate::replace::Target::new(identity).undo(backup)?,
+                    None => std::fs::remove_file(path).map_err(|e| e.to_string())?,
+                }
+            }
+            Ok(())
         }));
     }
     let config = run::write_config(&s.config.path, s.config.origin.as_ref(), &s.bar.text())?;
@@ -1274,6 +1329,36 @@ mod tests {
         assert!(qml.contains("PanelWindow"), "{qml}");
         undo().unwrap();
         assert!(!dir.join("shell.qml").exists());
+        assert!(
+            !dir.join("Custom.qml").exists(),
+            "no surfaces, no component"
+        );
+        // With custom surfaces in the design: one process loads them too.
+        let set = |list: &[super::super::canvas::Surface]| {
+            theme::with(|c| super::super::canvas::store(&mut c.design.part("custom").options, list))
+        };
+        set(&[super::super::canvas::starter("widget")]);
+        session.qml.origin = None;
+        let undo = apply_files(&mut session).unwrap();
+        let qml = std::fs::read_to_string(dir.join("shell.qml")).unwrap();
+        let custom = std::fs::read_to_string(dir.join("Custom.qml")).unwrap();
+        assert!(qml
+            .trim_end()
+            .ends_with(&format!("{}\n}}", super::super::canvas::COMPONENT_LINE)));
+        assert!(custom.contains("\nScope {") && custom.contains("// Desktop Clock"));
+        undo().unwrap();
+        assert!(!dir.join("shell.qml").exists() && !dir.join("Custom.qml").exists());
+        set(&[]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn the_component_line_goes_last_inside_shell_root() {
+        assert_eq!(
+            join_custom("ShellRoot {\n    X {}\n}\n"),
+            format!(
+                "ShellRoot {{\n    X {{}}\n    {}\n}}\n",
+                super::super::canvas::COMPONENT_LINE
+            )
+        );
     }
 }

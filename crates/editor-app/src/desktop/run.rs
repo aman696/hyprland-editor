@@ -285,12 +285,17 @@ pub(crate) fn restart_matching(
     args: &[String],
 ) -> Result<(), String> {
     stop_trial(binary);
+    stop_matching(binary, needle);
+    spawn_detached(binary, args).map(drop)
+}
+
+/// Stop the instances of `binary` whose command line contains `needle`.
+pub(crate) fn stop_matching(binary: &str, needle: &str) {
     let pids: Vec<i32> = running(binary, None)
         .into_iter()
         .filter(|p| cmdline(*p).is_some_and(|argv| argv.iter().any(|a| a.contains(needle))))
         .collect();
     terminate(&pids);
-    spawn_detached(binary, args).map(drop)
 }
 
 /// Run a one-off helper command (`notify-send`, `swaync-client -rs`), not waited for.

@@ -619,6 +619,19 @@ fn element_qml(e: &Element, s: &Surface, t: &Tokens, commands: &[(String, u32)])
 }
 
 /// The `shell.qml` for every surface in `list`, drawn with tokens `t`.
+/// The file the surfaces go into beside the bar's `shell.qml` when both run
+/// in one Quickshell process.
+pub(crate) const COMPONENT_FILE: &str = "Custom.qml";
+
+/// The line the bar's `shell.qml` loads [`COMPONENT_FILE`] with.
+pub(crate) const COMPONENT_LINE: &str = "Custom {} // hyprland-editor custom surfaces (Custom.qml)";
+
+/// The surfaces as a component (`Scope` root, Quickshell's reload-aware
+/// container) for [`COMPONENT_FILE`]; ids stay local to the file.
+pub(crate) fn component_qml(list: &[Surface], t: &Tokens, title: &str) -> String {
+    shell_qml(list, t, title).replacen("\nShellRoot {\n", "\nScope {\n", 1)
+}
+
 pub(crate) fn shell_qml(list: &[Surface], t: &Tokens, title: &str) -> String {
     let n = needs(list);
     let brightness = if n.brightness {
@@ -1017,6 +1030,14 @@ mod tests {
         s.elements.truncate(1);
         let qml = shell_qml(&[s], &Tokens::default(), "x");
         assert!(!qml.contains("Mpris") && !qml.contains("submapState"));
+    }
+    #[test]
+    fn surfaces_also_generate_as_a_scope_component() {
+        let list = vec![starter("bar"), starter("widget")];
+        let qml = component_qml(&list, &Tokens::default(), "Test");
+        assert!(balanced(&qml));
+        assert!(!qml.contains("ShellRoot") && qml.contains("\nScope {\n"));
+        assert_eq!(qml.matches("PanelWindow {").count(), 2);
     }
     #[test]
     fn common_dispatchers_have_lua_forms() {

@@ -78,6 +78,16 @@ fn edit_element(f: impl FnOnce(&mut Element)) {
     });
 }
 
+/// The custom surfaces as a component for the bar's folder, or `None`
+/// when the design has none.
+pub(crate) fn component() -> Option<String> {
+    let list = load();
+    (!list.is_empty()).then(|| {
+        let title = theme::with(|c| c.design.name.clone());
+        canvas::component_qml(&list, &theme::resolved("custom"), &title)
+    })
+}
+
 fn qml() -> String {
     let title = theme::with(|c| c.design.name.clone());
     canvas::shell_qml(&load(), &theme::resolved("custom"), &title)
@@ -1488,14 +1498,25 @@ fn run_group(page: &adw::PreferencesPage, host: &gtk::Box) {
         });
     }
     group.add(&try_row);
+    let joined = super::bar_page::joined_dir();
     let apply = adw::ActionRow::builder()
         .title("Apply")
         .name("custom-apply")
-        .subtitle(
-            config_dir()
+        .subtitle(match &joined {
+            Some(bar) => format!(
+                "{} (runs inside your Quickshell bar: one process)",
+                bar.join(canvas::COMPONENT_FILE).display()
+            ),
+            None if super::bar_page::applied_quickshell() => format!(
+                "{} (its own process; apply your Quickshell bar once more to run both as one)",
+                config_dir()
+                    .map(|d| d.join("shell.qml").display().to_string())
+                    .unwrap_or_default()
+            ),
+            None => config_dir()
                 .map(|d| d.join("shell.qml").display().to_string())
                 .unwrap_or_default(),
-        )
+        })
         .build();
     let apply_button = gtk::Button::with_label("Apply");
     apply_button.add_css_class("suggested-action");
@@ -1511,6 +1532,12 @@ fn run_group(page: &adw::PreferencesPage, host: &gtk::Box) {
         }
     });
     group.add(&apply);
+    if joined.is_some() {
+        // Your bar's start line starts these too.
+        page.add(&group);
+        group.add(&qml_row(component().unwrap_or_default()));
+        return;
+    }
     let start = adw::ActionRow::builder()
         .title("Start it with Hyprland")
         .subtitle("Adds the command to the Hyprland draft's startup entries.")
@@ -1527,6 +1554,12 @@ fn run_group(page: &adw::PreferencesPage, host: &gtk::Box) {
     });
     start.add_suffix(&add);
     group.add(&start);
+    group.add(&qml_row(qml()));
+    page.add(&group);
+}
+
+/// The generated QML (`text`), read-only.
+fn qml_row(text: String) -> adw::ExpanderRow {
     let code = adw::ExpanderRow::builder()
         .title("Generated QML")
         .subtitle("What Apply writes")
@@ -1536,15 +1569,14 @@ fn run_group(page: &adw::PreferencesPage, host: &gtk::Box) {
         .monospace(true)
         .wrap_mode(gtk::WrapMode::None)
         .build();
-    view.buffer().set_text(&qml());
+    view.buffer().set_text(&text);
     code.add_row(
         &gtk::ScrolledWindow::builder()
             .child(&view)
             .min_content_height(240)
             .build(),
     );
-    group.add(&code);
-    page.add(&group);
+    code
 }
 
 /// The running trial's memory (also kept in the design file) and CPU, as text.
@@ -1567,6 +1599,36 @@ fn write_trial() -> Result<String, String> {
 
 /// Write the applied config (backup first) and restart only its instance.
 fn apply_now() -> Result<String, String> {
+    if let Some(bar) = super::bar_page::joined_dir() {
+        // The bar's process loads the surfaces: write them there, restart it,
+        // and end a separate instance from before.
+        let path = bar.join(canvas::COMPONENT_FILE);
+        let origin = hyprland_editor_core::storage::read_source(&path)
+            .ok()
+            .map(|c| c.identity);
+        let text = component().ok_or("Add a surface first")?;
+        let written = run::write_config(&path, origin.as_ref(), &text)?;
+        run::stop_trial(TRIAL);
+        // A separate instance applied before: stop it, and say that a start
+        // line for it would now show the surfaces twice.
+        let earlier = config_dir().filter(|own| own.join("shell.qml").exists());
+        if let Some(own) = &earlier {
+            run::stop_matching("quickshell", &own.display().to_string());
+        }
+        let bar = bar.display().to_string();
+        run::restart_matching("quickshell", &bar, &["-p".into(), bar.clone()])?;
+        let mut text = "Applied with your bar (one Quickshell process)".to_string();
+        if let Some(b) = written.backup {
+            text.push_str(&format!("; the old file is kept as {}", b.display()));
+        }
+        if let Some(own) = earlier {
+            text.push_str(&format!(
+                ". Remove any start line for {} from your Hyprland config",
+                own.display()
+            ));
+        }
+        return Ok(text);
+    }
     let dir = config_dir().ok_or("No configuration folder (HOME is unset)")?;
     let path = dir.join("shell.qml");
     let origin = hyprland_editor_core::storage::read_source(&path)
