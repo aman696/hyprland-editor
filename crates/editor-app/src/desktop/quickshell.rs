@@ -10,8 +10,10 @@ use super::theme::{hex, Tokens};
 use super::waybar::{Bar, ZONES};
 
 /// Modules the Quickshell bar can show, by Waybar module name.
-pub(crate) const SUPPORTED: [&str; 11] = [
+pub(crate) const SUPPORTED: [&str; 13] = [
     "backlight",
+    "hyprland/submap",
+    "idle_inhibitor",
     "cpu",
     "memory",
     "temperature",
@@ -218,6 +220,22 @@ fn module(name: &str, look: &Look, bar: &Bar) -> Option<(String, Option<&'static
             }}"
         ),
         "hyprland/window" => return None,
+        // Shown only while a submap is active, like Waybar.
+        "hyprland/submap" => {
+            return Some((
+                format!("Text {{ {text}; text: submapState.name }}"),
+                Some("submapState.name !== \"\""),
+            ))
+        }
+        // Click to keep the session awake while this bar is shown.
+        "idle_inhibitor" => format!(
+            "Text {{
+                {text}
+                text: idleState.on ? \"Awake: on\" : \"Awake: off\"
+                MouseArea {{ anchors.fill: parent; onClicked: idleState.on = !idleState.on }}
+                IdleInhibitor {{ window: panel; enabled: idleState.on }}
+            }}"
+        ),
         "cpu" => format!("Text {{ {text}; text: \"CPU \" + Math.round(cpuState.usage * 100) + \"%\" }}"),
         "memory" => format!(
             "Text {{
@@ -369,6 +387,9 @@ pub(crate) fn shell_qml(bar: &Bar, t: &Tokens, design: &str, title: &str) -> Str
     if reads || !customs.is_empty() {
         imports.push("Quickshell.Io");
     }
+    if uses("idle_inhibitor") {
+        imports.push("Quickshell.Wayland");
+    }
     if uses("tray") {
         imports.push("Quickshell.Services.SystemTray");
         imports.push("Quickshell.Widgets");
@@ -396,6 +417,19 @@ pub(crate) fn shell_qml(bar: &Bar, t: &Tokens, design: &str, title: &str) -> Str
     }
     if uses("pulseaudio") {
         out.push_str("    PwObjectTracker { objects: [Pipewire.defaultAudioSink] }\n");
+    }
+    if uses("hyprland/submap") {
+        // Hyprland sends `submap>>NAME`, with an empty name on reset.
+        out.push_str(
+            "    QtObject { id: submapState; property string name: \"\" }\n\
+             Connections {\n\
+             target: Hyprland\n\
+             function onRawEvent(event) { if (event.name === \"submap\") submapState.name = event.data }\n\
+             }\n",
+        );
+    }
+    if uses("idle_inhibitor") {
+        out.push_str("    QtObject { id: idleState; property bool on: false }\n");
     }
     if reads {
         // System readings from /proc and /sys every 5 s: file reads, no processes.
@@ -497,7 +531,8 @@ pub(crate) fn shell_qml(bar: &Bar, t: &Tokens, design: &str, title: &str) -> Str
         format!("implicitHeight: {thick}")
     };
     out.push_str(&format!(
-        "\n    Variants {{\n        model: Quickshell.screens\n        PanelWindow {{\n            required property var modelData\n            screen: modelData\n            {anchors}\n            {}\n            {size}\n            color: \"transparent\"\n",
+        "\n    Variants {{\n        model: Quickshell.screens\n        PanelWindow {{\n            {}required property var modelData\n            screen: modelData\n            {anchors}\n            {}\n            {size}\n            color: \"transparent\"\n",
+        if uses("idle_inhibitor") { "id: panel\n            " } else { "" },
         margins.join("; ")
     ));
     if !chips {
@@ -696,6 +731,24 @@ mod tests {
         assert!(unsupported(&bar).is_empty());
     }
     #[test]
+    fn submap_and_idle_inhibitor() {
+        let mut bar = Bar::default();
+        bar.set_zone("modules-left", vec!["hyprland/submap".into()]);
+        bar.set_zone("modules-center", vec![]);
+        bar.set_zone("modules-right", vec!["idle_inhibitor".into()]);
+        assert!(unsupported(&bar).is_empty());
+        let qml = shell_qml(&bar, &Tokens::default(), "full", "x");
+        assert!(balanced(&qml), "{qml}");
+        assert!(qml.contains("function onRawEvent(event) { if (event.name === \"submap\") submapState.name = event.data }"));
+        assert!(qml.contains("visible: submapState.name !== \"\""));
+        assert!(qml.contains("import Quickshell.Wayland"));
+        assert!(qml.contains("id: panel"));
+        assert!(qml.contains("IdleInhibitor { window: panel; enabled: idleState.on }"));
+        bar.set_zone("modules-right", vec![]);
+        let qml = shell_qml(&bar, &Tokens::default(), "full", "x");
+        assert!(!qml.contains("Quickshell.Wayland") && !qml.contains("id: panel"));
+    }
+    #[test]
     fn backlight_uses_the_configured_device() {
         let mut bar = Bar::default();
         bar.set_zone("modules-right", vec!["backlight".into()]);
@@ -739,6 +792,8 @@ fn dump_samples_for_qmllint() {
         bar.0["custom/hello"]["interval"] = serde_json::json!(30);
         bar.place("memory", "modules-right", 0);
         bar.place("temperature", "modules-right", 0);
+        bar.place("hyprland/submap", "modules-left", 0);
+        bar.place("idle_inhibitor", "modules-right", 0);
         if design == "vertical" {
             bar.set("position", serde_json::json!("left"));
         }
