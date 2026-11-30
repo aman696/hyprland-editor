@@ -43,10 +43,32 @@ pub(super) fn capture(window: &impl gtk::prelude::IsA<gtk::Native>, suffix: &str
         return;
     };
     let window = window.upcast_ref::<gtk::Native>();
-    let paintable = gtk::WidgetPaintable::new(Some(window));
-    let snapshot = gtk::Snapshot::new();
-    paintable.snapshot(&snapshot, window.width() as f64, window.height() as f64);
-    let node = snapshot.to_node().unwrap();
+    // A window that has not drawn yet gives an empty snapshot: let the main
+    // loop run (up to 2 s) before giving up on this one screenshot.
+    let mut node = None;
+    for _ in 0..100 {
+        let paintable = gtk::WidgetPaintable::new(Some(window));
+        let snapshot = gtk::Snapshot::new();
+        paintable.snapshot(&snapshot, window.width() as f64, window.height() as f64);
+        node = snapshot.to_node();
+        if node.is_some() {
+            break;
+        }
+        let context = gtk::glib::MainContext::default();
+        while context.pending() {
+            context.iteration(false);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let Some(node) = node else {
+        eprintln!(
+            "capture{suffix}: the window drew nothing (mapped: {}, {} × {}); no screenshot",
+            window.is_mapped(),
+            window.width(),
+            window.height()
+        );
+        return;
+    };
     window
         .renderer()
         .unwrap()
