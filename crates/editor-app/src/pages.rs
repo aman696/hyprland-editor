@@ -306,7 +306,7 @@ fn follow(state: &Shared, status: &gtk::Label, setting: &Setting) {
 }
 
 /// Put `value` in the draft (or remove the override for `None`), with undo.
-fn set(
+pub(super) fn set(
     state: &Shared,
     status: &gtk::Label,
     setting: &Setting,

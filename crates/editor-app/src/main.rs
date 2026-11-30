@@ -77,7 +77,6 @@ mod worker;
 mod workflow;
 mod workspaces;
 use adw::prelude::*;
-use controls::form;
 use hyprland_editor_core::{
     catalogue, source::SourceIdentity, Draft, Setting, Value, AUDITED_MAIN, BASELINE,
 };
@@ -1182,20 +1181,70 @@ fn detail(state: &Shared, panel: &gtk::Box, setting: &Setting, status: &gtk::Lab
     help.add_css_class("dim-label");
     panel.append(&help);
     let group = adw::PreferencesGroup::new();
-    group.set_title("Draft Value");
-    let card = gtk::Box::new(gtk::Orientation::Vertical, 16);
-    card.add_css_class("card");
-    let fields = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    fields.set_margin_top(16);
-    fields.set_margin_bottom(16);
-    fields.set_margin_start(16);
-    fields.set_margin_end(16);
+    group.set_title("Value");
     let initial = current
         .clone()
-        .or_else(|| observed.as_ref().and_then(|o| o.current.clone()));
-    let getter: Rc<dyn Fn() -> Result<Value, String>> = form(setting, initial, &fields).into();
-    card.append(&fields);
-    group.add(&card);
+        .or_else(|| observed.as_ref().and_then(|o| o.current.clone()))
+        .or_else(|| setting.known_default());
+    // The live row and the preview follow the draft, else what the row shows.
+    let getter: Rc<dyn Fn() -> Result<Value, String>> = {
+        let (state, id, initial) = (state.clone(), setting.id.clone(), initial.clone());
+        Rc::new(move || {
+            state
+                .borrow()
+                .draft
+                .values
+                .get(&id)
+                .cloned()
+                .or_else(|| initial.clone())
+                .ok_or_else(|| "Choose a value first.".to_string())
+        })
+    };
+    let message = label("");
+    message.add_css_class("error");
+    message.set_visible(false);
+    let is_set: Rc<dyn Fn() -> bool> = {
+        let (state, id) = (state.clone(), setting.id.clone());
+        Rc::new(move || state.borrow().draft.values.contains_key(&id))
+    };
+    let apply: Rc<dyn Fn(Option<Value>)> = {
+        let (state, status, spec) = (state.clone(), status.clone(), setting.clone());
+        let (panel, group, message) = (panel.downgrade(), group.downgrade(), message.downgrade());
+        Rc::new(move |value: Option<Value>| {
+            let removed = value.is_none();
+            let result = pages::set(&state, &status, &spec, value);
+            if let Some(message) = message.upgrade() {
+                message.set_text(result.as_ref().err().map_or("", String::as_str));
+                message.set_visible(result.is_err());
+            }
+            if result.is_err() {
+                return;
+            }
+            if removed {
+                // The row still shows the removed value; rebuild the panel.
+                let (state, status, spec, panel) =
+                    (state.clone(), status.clone(), spec.clone(), panel.clone());
+                gtk::glib::idle_add_local_once(move || {
+                    if let Some(panel) = panel.upgrade() {
+                        detail(&state, &panel, &spec, &status);
+                    }
+                });
+            } else if let Some(group) = group.upgrade() {
+                group.set_description(Some("This value is in the draft"));
+            }
+        })
+    };
+    let control = pages::control_row(
+        setting,
+        &human_name(&setting.id),
+        "",
+        initial,
+        "Remove Override (use your config's value)",
+        is_set,
+        apply,
+    );
+    control.set_widget_name("detail-value");
+    group.add(&control);
     let origin = if current.is_some() {
         "This value is in the draft".into()
     } else if observed.as_ref().is_some_and(|o| o.current.is_some()) {
@@ -1236,23 +1285,7 @@ fn detail(state: &Shared, panel: &gtk::Box, setting: &Setting, status: &gtk::Lab
         });
         panel.append(&trace);
     }
-    let message = label("");
-    message.set_visible(false);
     panel.append(&message);
-    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    actions.set_halign(gtk::Align::End);
-    let unset = gtk::Button::with_label("Remove Override");
-    unset.add_css_class("flat");
-    unset.set_visible(current.is_some());
-    actions.append(&unset);
-    let stage = gtk::Button::with_label(if current.is_some() {
-        "Update Draft"
-    } else {
-        "Add to Draft"
-    });
-    stage.add_css_class("suggested-action");
-    actions.append(&stage);
-    panel.append(&actions);
     let advanced = gtk::Expander::builder()
         .label("Technical Details")
         .margin_top(8)
@@ -1306,68 +1339,6 @@ fn detail(state: &Shared, panel: &gtk::Box, setting: &Setting, status: &gtk::Lab
     details.append(&source);
     advanced.set_child(Some(&details));
     panel.append(&advanced);
-    let s = state.clone();
-    let spec = setting.clone();
-    let st = status.clone();
-    let reset = unset.downgrade();
-    let group = group.downgrade();
-    stage.connect_clicked(move |button| {
-        match getter().and_then(|v| {
-            spec.validate(&v)?;
-            Ok(v)
-        }) {
-            Ok(v) => {
-                let mut state = s.borrow_mut();
-                if state.draft.values.get(&spec.id) != Some(&v) {
-                    if let Err(error) = state.remember(&spec.id) {
-                        message.add_css_class("error");
-                        message.set_text(&error);
-                        message.set_visible(true);
-                        return;
-                    }
-                    state.draft.values.insert(spec.id.clone(), v);
-                }
-                drop(state);
-                message.remove_css_class("error");
-                message.set_text("Draft updated");
-                if let Some(group) = group.upgrade() {
-                    group.set_description(Some("This value is in the draft"));
-                }
-                message.set_visible(true);
-                button.set_label("Update Draft");
-                if let Some(reset) = reset.upgrade() {
-                    reset.set_visible(true);
-                }
-                summary(&s, &st);
-            }
-            Err(e) => {
-                message.add_css_class("error");
-                message.set_text(&e);
-                message.set_visible(true);
-            }
-        }
-    });
-    let s = state.clone();
-    let spec = setting.clone();
-    let p = panel.downgrade();
-    let st = status.clone();
-    unset.connect_clicked(move |_| {
-        let Some(p) = p.upgrade() else {
-            return;
-        };
-        let mut state = s.borrow_mut();
-        if state.draft.values.contains_key(&spec.id) {
-            if let Err(error) = state.remember(&spec.id) {
-                drop(state);
-                st.set_text(&error);
-                return;
-            }
-            state.draft.values.remove(&spec.id);
-        }
-        drop(state);
-        summary(&s, &st);
-        detail(&s, &p, &spec, &st);
-    });
 }
 
 fn refill(
@@ -1955,8 +1926,8 @@ fn test_settings_previews(window: &adw::ApplicationWindow) {
         if ["general:layout", "master:orientation"].contains(&id) {
             let picker = test_support::descendants(panel.upcast_ref())
                 .into_iter()
-                .find_map(|w| w.downcast::<gtk::DropDown>().ok())
-                .unwrap_or_else(|| panic!("{id}: no dropdown"));
+                .find_map(|w| w.downcast::<adw::ComboRow>().ok())
+                .unwrap_or_else(|| panic!("{id}: no choice row"));
             assert!(picker.model().unwrap().n_items() >= 4, "{id}");
         }
     }
@@ -3068,7 +3039,7 @@ mod tests {
         for setting in catalogue() {
             let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
             let value = setting.known_default();
-            let getter = form(&setting, value.clone(), &panel);
+            let getter = controls::form(&setting, value.clone(), &panel);
             let actual = getter().unwrap();
             if let Some(expected) = value {
                 assert_eq!(actual, expected, "{} {}", setting.version, setting.id);
@@ -3112,7 +3083,14 @@ mod tests {
         assert_eq!(selection.n_items(), 353);
         selection.set_selected(0);
         assert!(!window.lookup_action("review").unwrap().is_enabled());
-        click(&window, "Add to Draft");
+        let detail_value = || {
+            descendants(window.upcast_ref())
+                .into_iter()
+                .find(|w| w.widget_name() == "detail-value")
+                .and_downcast::<adw::SpinRow>()
+                .expect("border size row")
+        };
+        detail_value().set_value(3.);
         assert!(window.lookup_action("review").unwrap().is_enabled());
         window
             .lookup_action("compatibility")
@@ -3135,7 +3113,16 @@ mod tests {
         dropdown.set_selected(0);
         dialog.destroy();
         selection.set_selected(0);
-        click(&window, "Remove Override");
+        detail_value().set_value(3.);
+        descendants(detail_value().upcast_ref())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| {
+                b.tooltip_text()
+                    .is_some_and(|t| t.starts_with("Remove Override"))
+            })
+            .unwrap()
+            .emit_clicked();
         window.lookup_action("undo").unwrap().activate(None);
         let labels: Vec<String> = descendants(window.upcast_ref())
             .iter()

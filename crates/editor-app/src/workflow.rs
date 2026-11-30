@@ -4283,7 +4283,6 @@ pub(super) fn test_legacy_variable_editing(parent: &adw::ApplicationWindow) {
         .find_map(|w| w.downcast::<gtk::SpinButton>().ok())
         .unwrap();
     spin.set_value(9.0);
-    button(child.upcast_ref(), "Update Draft").emit_clicked();
     button(child.upcast_ref(), "Review File Changes").emit_clicked();
     wait(|| find_window("Review Linked File Changes").is_some());
     button(
@@ -4482,7 +4481,6 @@ pub(super) fn test_legacy_variable_editing(parent: &adw::ApplicationWindow) {
         .unwrap();
     assert_eq!(spin.value_as_int(), 9);
     spin.set_value(11.0);
-    button(child.upcast_ref(), "Update Draft").emit_clicked();
     button(child.upcast_ref(), "Review File Changes").emit_clicked();
     wait(|| find_window("Review Linked File Changes").is_some());
     button(
