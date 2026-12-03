@@ -209,6 +209,8 @@ pub struct Overview {
     pub changes: usize,
     /// The imported Lua file loads other files with `require` that were not read.
     pub modules: bool,
+    /// The newest backup of old configs (from Make It My Config), if any.
+    pub backup: Option<String>,
 }
 
 fn row(title: &str, subtitle: &str, icon: &str) -> adw::ActionRow {
@@ -257,6 +259,21 @@ pub fn home(panel: &gtk::Box, overview: &Overview) {
             );
             (r, "Use Overrides File…", "win.use-overrides")
         }
+        Some(path) if crate::scratch::is_staging(path) => {
+            let r = row(
+                "Designing from scratch",
+                &format!(
+                    "{}. Hyprland still runs your old config. When this one is ready, Apply, then Make It My Config: your old files move into a backup and this becomes your config.",
+                    match overview.changes {
+                        0 => "Nothing to apply".to_string(),
+                        1 => "1 change to apply".to_string(),
+                        n => format!("{n} changes to apply"),
+                    }
+                ),
+                "document-new-symbolic",
+            );
+            (r, "Make It My Config…", "win.make-mine")
+        }
         Some(path) if path.ends_with("/hyprland-editor.lua") => {
             let r = row(
                 "Editing your overrides (hyprland-editor.lua)",
@@ -294,6 +311,45 @@ pub fn home(panel: &gtk::Box, overview: &Overview) {
     status.add_suffix(&go);
     status.set_activatable_widget(Some(&go));
     start.add(&status);
+    if overview
+        .source
+        .as_deref()
+        .is_none_or(|p| !crate::scratch::is_staging(p))
+    {
+        let r = row(
+            "Design from scratch",
+            "Start from Hyprland's own default config and build your desktop from there. Nothing changes until you make it your config.",
+            "document-new-symbolic",
+        );
+        r.set_widget_name("home-start-scratch");
+        let go = gtk::Button::with_label("Start From Scratch…");
+        go.set_valign(gtk::Align::Center);
+        go.set_action_name(Some("win.start-scratch"));
+        r.add_suffix(&go);
+        r.set_activatable_widget(Some(&go));
+        start.add(&r);
+    }
+    if let Some(backup) = &overview.backup {
+        let r = row(
+            "Your old configs are in a backup",
+            &format!("{backup}. Delete it once your new config works the way you want."),
+            "folder-symbolic",
+        );
+        r.set_widget_name("home-old-backup");
+        for (label, action, destructive) in [
+            ("Restore…", "win.restore-old", false),
+            ("Delete Backup…", "win.delete-old", true),
+        ] {
+            let b = gtk::Button::with_label(label);
+            b.set_valign(gtk::Align::Center);
+            b.set_action_name(Some(action));
+            if destructive {
+                b.add_css_class("destructive-action");
+            }
+            r.add_suffix(&b);
+        }
+        start.add(&r);
+    }
     panel.append(&start);
 
     for (section, editors) in SECTIONS {

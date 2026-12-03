@@ -50,6 +50,7 @@ mod replace;
 mod review;
 mod rule_forms;
 mod rules;
+mod scratch;
 mod selector_forms;
 mod session_editor;
 mod settings_preview;
@@ -1000,6 +1001,9 @@ fn overview(s: &State) -> theme::Overview {
     );
     counts.insert("session", s.session.get(v).map_or(0, |e| e.entries.len()));
     theme::Overview {
+        backup: scratch::backups_root()
+            .and_then(|r| scratch::latest_backup(&r))
+            .map(|b| b.display().to_string()),
         source: s.source_origins.get(v).map(SourceIdentity::display_path),
         counts,
         changes: changes::rows(s).len(),
@@ -1704,6 +1708,39 @@ fn test_lockscreen(window: &adw::ApplicationWindow) {
     assert_eq!(lock_row.subtitle().as_deref(), Some("Off"));
     assert!(named("idle-save").is_sensitive());
     desktop::idle::forget();
+}
+/// The home card offers Start From Scratch, Make It My Config while
+/// designing from scratch, and Restore / Delete Backup once there is one.
+#[cfg(test)]
+fn test_scratch_home() {
+    let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let named = |name: &str| {
+        test_support::descendants(panel.upcast_ref())
+            .into_iter()
+            .find(|w| w.widget_name() == name)
+    };
+    let labels = || -> Vec<String> {
+        test_support::descendants(panel.upcast_ref())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .filter_map(|b| b.label().map(|l| l.to_string()))
+            .collect()
+    };
+    theme::home(&panel, &theme::Overview::default());
+    assert!(named("home-start-scratch").is_some());
+    assert!(named("home-old-backup").is_none());
+    theme::home(
+        &panel,
+        &theme::Overview {
+            source: Some("~/.config/hypr/hyprland-editor-scratch.lua".into()),
+            backup: Some("/b/2026-12-03-1200".into()),
+            ..Default::default()
+        },
+    );
+    assert!(named("home-start-scratch").is_none(), "already designing");
+    assert!(labels().contains(&"Make It My Config…".to_string()));
+    assert!(named("home-old-backup").is_some());
+    assert!(labels().contains(&"Delete Backup…".to_string()));
 }
 /// Grouped pages: rows change the draft at once and reset removes the override.
 #[cfg(test)]
@@ -2664,6 +2701,26 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     let source_copy = gtk::Button::with_label("Review Source Copy");
     let what_changes = gtk::Button::with_label("What Changes");
     let use_overrides = gtk::Button::with_label("Use Overrides File");
+    let scratch_buttons = [
+        gtk::Button::with_label("Start From Scratch"),
+        gtk::Button::with_label("Make It My Config"),
+        gtk::Button::with_label("Restore Old Configs"),
+        gtk::Button::with_label("Delete Backup"),
+    ];
+    workflow::connect_scratch(
+        [
+            &scratch_buttons[0],
+            &scratch_buttons[1],
+            &scratch_buttons[2],
+            &scratch_buttons[3],
+        ],
+        &window,
+        &state,
+        &status,
+        &version,
+        &selection,
+        &panel,
+    );
     let shortcuts = gtk::Button::with_label("Your Shortcuts");
     let diagnostics = gtk::Button::with_label("Import Diagnostics");
     let source_modules = gtk::Button::with_label("Inspect Source Modules");
@@ -2719,6 +2776,10 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
         ("source-copy", &source_copy),
         ("what-changes", &what_changes),
         ("use-overrides", &use_overrides),
+        ("start-scratch", &scratch_buttons[0]),
+        ("make-mine", &scratch_buttons[1]),
+        ("restore-old", &scratch_buttons[2]),
+        ("delete-old", &scratch_buttons[3]),
         ("shortcuts", &shortcuts),
         ("diagnostics", &diagnostics),
         ("source-modules", &source_modules),
@@ -3056,6 +3117,8 @@ mod tests {
             workflow::test_stock_configs(&window);
             test_live_binds(&window);
             test_pages();
+            test_scratch_home();
+            test_scratch_home();
             test_lockscreen(&window);
             test_desktop(&window);
             window.destroy();

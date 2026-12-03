@@ -8,7 +8,7 @@ use hyprland_editor_core::{
     workspace::{self, SourceLanguage, Workspace},
     Draft, Setting, BASELINE,
 };
-use std::{path::PathBuf, sync::mpsc, time::Duration};
+use std::{path::PathBuf, rc::Rc, sync::mpsc, time::Duration};
 pub(super) fn background<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
     finish: impl FnOnce(Result<T, String>) + 'static,
@@ -4585,4 +4585,248 @@ pub(super) fn test_legacy_variable_editing(parent: &adw::ApplicationWindow) {
 
     assert!(!marker.exists());
     assert!(!original.exists());
+}
+
+/// Read `path` and make it the draft (the edited source), then say `done`.
+#[allow(clippy::too_many_arguments)]
+fn import_path(
+    path: PathBuf,
+    win: &adw::ApplicationWindow,
+    state: &Shared,
+    status: &gtk::Label,
+    version: &gtk::DropDown,
+    selection: &gtk::SingleSelection,
+    panel: &gtk::Box,
+    done: &'static str,
+) {
+    let (catalogue, selected) = {
+        let s = state.borrow();
+        (s.catalogue.clone(), s.draft.version.clone())
+    };
+    let win = win.downgrade();
+    let (state, status, selection, panel, version) = (
+        state.clone(),
+        status.clone(),
+        selection.clone(),
+        panel.clone(),
+        version.downgrade(),
+    );
+    status.set_text("Reading the config…");
+    background(
+        move || read_import_for_review(path, catalogue, selected, true),
+        move |result| {
+            let (Some(win), Some(version)) = (win.upgrade(), version.upgrade()) else {
+                return;
+            };
+            match result {
+                Ok(imported) => {
+                    apply_import(imported, &state, &status, &version, &selection, &panel);
+                    status.set_text(done);
+                }
+                Err(e) => notice(&win, "Cannot read the config", &e),
+            }
+        },
+    );
+}
+
+/// A yes/no dialog; `yes` runs on the `action` response.
+fn confirm(
+    win: &adw::ApplicationWindow,
+    title: &str,
+    body: &str,
+    action: &str,
+    destructive: bool,
+    yes: impl Fn() + 'static,
+) {
+    let dialog = adw::MessageDialog::new(Some(win), Some(title), Some(body));
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("yes", action);
+    dialog.set_response_appearance(
+        "yes",
+        if destructive {
+            adw::ResponseAppearance::Destructive
+        } else {
+            adw::ResponseAppearance::Suggested
+        },
+    );
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    dialog.connect_response(Some("yes"), move |_, _| yes());
+    dialog.present();
+}
+
+/// Design from scratch: Start From Scratch, Make It My Config, Restore Old
+/// Configs and Delete Backup (buttons bridged to window actions).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn connect_scratch(
+    [start, mine, restore, delete]: [&gtk::Button; 4],
+    window: &adw::ApplicationWindow,
+    state: &Shared,
+    status: &gtk::Label,
+    version: &gtk::DropDown,
+    selection: &gtk::SingleSelection,
+    panel: &gtk::Box,
+) {
+    use super::scratch;
+    let ctx = Rc::new((
+        window.downgrade(),
+        state.clone(),
+        status.clone(),
+        version.downgrade(),
+        selection.clone(),
+        panel.clone(),
+    ));
+    let stamp = || {
+        gtk::glib::DateTime::now_local()
+            .and_then(|now| now.format("%Y-%m-%d-%H%M"))
+            .map_or_else(|_| "backup".into(), |s| s.to_string())
+    };
+    // Re-read `path` into the draft once the window is still there.
+    let reload = {
+        let ctx = ctx.clone();
+        move |path: PathBuf, done: &'static str| {
+            let (win, state, status, version, selection, panel) = &*ctx;
+            if let (Some(win), Some(version)) = (win.upgrade(), version.upgrade()) {
+                import_path(path, &win, state, status, &version, selection, panel, done);
+            }
+        }
+    };
+    {
+        let (ctx, reload) = (ctx.clone(), reload.clone());
+        start.connect_clicked(move |_| {
+            let Some(win) = ctx.0.upgrade() else { return };
+            let Some(config) = scratch::config_dir() else { return };
+            let path = scratch::staging(&config);
+            let reload = reload.clone();
+            let body = format!(
+                "Your draft becomes Hyprland's own default config, kept in {} (Hyprland does not read it). Design from there; Apply writes into that file. Your current config keeps running until Make It My Config.{}",
+                path.display(),
+                if path.exists() { "\n\nThe scratch design you started before is opened again." } else { "" }
+            );
+            let w = win.downgrade();
+            confirm(&win, "Start from scratch?", &body, "Start From Scratch", false, move || {
+                match scratch::create_staging(&config) {
+                    Ok(path) => reload(path, "Designing from scratch: Hyprland's default config is your starting point."),
+                    Err(e) => {
+                        if let Some(w) = w.upgrade() {
+                            notice(&w, "Cannot start from scratch", &e);
+                        }
+                    }
+                }
+            });
+        });
+    }
+    {
+        let (ctx, reload) = (ctx.clone(), reload.clone());
+        mine.connect_clicked(move |_| {
+            let Some(win) = ctx.0.upgrade() else { return };
+            let (Some(config), Some(root)) = (scratch::config_dir(), scratch::backups_root()) else {
+                return;
+            };
+            let staging = scratch::staging(&config);
+            let changed = {
+                let s = ctx.1.borrow();
+                let editing = s
+                    .source_origins
+                    .get(&s.draft.version)
+                    .map(SourceIdentity::display_path);
+                if !editing.as_deref().is_some_and(scratch::is_staging) {
+                    notice(&win, "Not designing from scratch", "Start From Scratch first.");
+                    return;
+                }
+                super::changes::rows(&s).len()
+            };
+            if changed > 0 {
+                notice(&win, "Apply your changes first", "Apply writes the draft into the scratch file; Make It My Config then turns that file into your config.");
+                return;
+            }
+            let list = scratch::candidates(&config);
+            let shown: Vec<String> = list.iter().take(12).map(|p| format!("• ~/.config/{}", p.display())).collect();
+            let body = format!(
+                "{} becomes your Hyprland config and Hyprland reloads.\n\nThese move into a backup folder in {} (nothing is deleted; Restore puts them back):\n{}{}\n\nhyprlock.conf, hypridle.conf and this app's Quickshell configs stay. Programs started by your old config keep running until you log in again.",
+                staging.display(),
+                root.display(),
+                if shown.is_empty() { "• nothing".to_string() } else { shown.join("\n") },
+                if list.len() > 12 { format!("\n• and {} more", list.len() - 12) } else { String::new() }
+            );
+            let reload = reload.clone();
+            let w = win.downgrade();
+            confirm(&win, "Make this your config?", &body, "Make It My Config", true, move || {
+                match scratch::make_mine(&config, &staging, &root, &stamp()) {
+                    Ok(_) => {
+                        std::thread::spawn(|| {
+                            let _ = hyprland_editor_discovery::live_reload();
+                        });
+                        let ext = staging.extension().and_then(|e| e.to_str()).unwrap_or("conf");
+                        reload(
+                            config.join("hypr").join(format!("hyprland.{ext}")),
+                            "This is your config now; the old files are in the backup (Restore or Delete Backup on the home page).",
+                        );
+                    }
+                    Err(e) => {
+                        if let Some(w) = w.upgrade() {
+                            notice(&w, "Nothing was changed", &e);
+                        }
+                    }
+                }
+            });
+        });
+    }
+    {
+        let (ctx, reload) = (ctx.clone(), reload.clone());
+        restore.connect_clicked(move |_| {
+            let Some(win) = ctx.0.upgrade() else { return };
+            let (Some(config), Some(backup)) = (
+                scratch::config_dir(),
+                scratch::backups_root().and_then(|r| scratch::latest_backup(&r)),
+            ) else {
+                notice(&win, "No backup", "There is no backup of old configs.");
+                return;
+            };
+            let body = format!(
+                "The old configs in {} go back where they were and Hyprland reloads. The config you made from scratch becomes the scratch file again, so you can keep designing.",
+                backup.display()
+            );
+            let reload = reload.clone();
+            let w = win.downgrade();
+            confirm(&win, "Restore your old configs?", &body, "Restore", false, move || {
+                match scratch::restore(&config, &backup) {
+                    Ok(staging) => {
+                        std::thread::spawn(|| {
+                            let _ = hyprland_editor_discovery::live_reload();
+                        });
+                        reload(staging, "Your old configs are back; the scratch design is open again.");
+                    }
+                    Err(e) => {
+                        if let Some(w) = w.upgrade() {
+                            notice(&w, "Nothing was restored", &e);
+                        }
+                    }
+                }
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        delete.connect_clicked(move |_| {
+            let Some(win) = ctx.0.upgrade() else { return };
+            let Some((root, backup)) = scratch::backups_root()
+                .and_then(|r| scratch::latest_backup(&r).map(|b| (r, b)))
+            else {
+                return;
+            };
+            let body = format!(
+                "{} and everything in it is deleted for good. Do this only once your new config works the way you want.",
+                backup.display()
+            );
+            let (state, w) = (ctx.1.clone(), win.downgrade());
+            confirm(&win, "Delete the old configs?", &body, "Delete Backup", true, move || {
+                let Some(w) = w.upgrade() else { return };
+                match scratch::delete_backup(&root, &backup) {
+                    Ok(()) => super::refresh_home(&state),
+                    Err(e) => notice(&w, "Nothing was deleted", &e),
+                }
+            });
+        });
+    }
 }
