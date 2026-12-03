@@ -54,6 +54,7 @@ mod scratch;
 mod selector_forms;
 mod session_editor;
 mod settings_preview;
+mod setup;
 mod source_access;
 mod source_analysis;
 mod source_changes;

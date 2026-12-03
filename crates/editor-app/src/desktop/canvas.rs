@@ -517,7 +517,7 @@ fn text_expr(source: &Source, commands: &[(String, u32)]) -> String {
 }
 
 /// A Lua string literal (double quotes, escaped).
-fn lua_string(s: &str) -> String {
+pub(crate) fn lua_string(s: &str) -> String {
     let mut out = String::from('"');
     for c in s.chars() {
         match c {
