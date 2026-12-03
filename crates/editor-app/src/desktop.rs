@@ -175,6 +175,11 @@ pub(super) fn set_start_hook(hook: StartHook) {
 }
 
 /// Add `command` to run when Hyprland starts, in the Hyprland draft.
+/// Start commands for the applied desktop parts, as (part, command).
+pub(crate) fn startup_commands() -> Vec<(&'static str, String)> {
+    theme_page::startup_commands()
+}
+
 pub(crate) fn add_start_command(command: &str) -> Result<(), String> {
     let hook = START_HOOK.with(|h| h.borrow().clone());
     match hook {

@@ -256,6 +256,14 @@ pub(crate) fn joined_dir() -> Option<PathBuf> {
         .then_some(dir)
 }
 
+/// The command that starts the applied bar with Hyprland, if one is applied.
+pub(crate) fn start_command() -> Option<String> {
+    match Program::current() {
+        Program::Quickshell => applied_quickshell().then(|| autostart_command(&quickshell_dir())),
+        Program::Waybar => tools::installed(&tools::WAYBAR).then(|| "waybar".to_string()),
+    }
+}
+
 /// Whether a Quickshell bar applied by this app is there (joined or not).
 pub(crate) fn applied_quickshell() -> bool {
     quickshell_dir().join("shell.qml").exists()

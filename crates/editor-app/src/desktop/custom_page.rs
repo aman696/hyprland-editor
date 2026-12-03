@@ -143,6 +143,16 @@ fn config_dir() -> Option<std::path::PathBuf> {
     run::config_path(DIR)
 }
 
+/// The command that starts the applied custom surfaces on their own (none
+/// when they run inside the bar's process, or were never applied).
+pub(crate) fn start_command() -> Option<String> {
+    if super::bar_page::joined_dir().is_some() {
+        return None;
+    }
+    let dir = config_dir().filter(|d| d.join("shell.qml").exists())?;
+    Some(super::bar_page::autostart_command(&dir))
+}
+
 /// A sample of a Qt date format, for the canvas.
 fn sample_time(format: &str) -> String {
     let chars: Vec<char> = format.chars().collect();

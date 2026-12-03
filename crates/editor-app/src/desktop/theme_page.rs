@@ -281,6 +281,34 @@ fn memory(part: &str, binary: &str) -> (u64, Source) {
     )
 }
 
+/// What starts the applied desktop parts with Hyprland: (part, command).
+/// A config made from scratch starts none of them until these are added.
+pub(crate) fn startup_commands() -> Vec<(&'static str, String)> {
+    let chosen = |part: &str| theme::with(|c| c.design.parts.get(part).is_some_and(chosen));
+    let mut out = vec![];
+    if chosen("bar") {
+        if let Some(c) = super::bar_page::start_command() {
+            out.push(("bar", c));
+        }
+    }
+    if let Some(c) = super::custom_page::start_command() {
+        out.push(("custom surfaces", c));
+    }
+    if chosen("notifications") && super::tools::installed(&super::tools::SWAYNC) {
+        out.push(("notifications", "swaync".into()));
+    }
+    if applicable().contains(&"Wallpaper") {
+        if let Some(client) = super::wallpaper_page::client() {
+            out.push(("wallpaper", format!("{client}-daemon")));
+        }
+    }
+    let idle = super::run::config_path("hypr/hypridle.conf").is_some_and(|p| p.exists());
+    if idle && super::tools::installed(&super::tools::HYPRIDLE) {
+        out.push(("idle", "hypridle".into()));
+    }
+    out
+}
+
 /// The parts Apply Whole Desktop writes: chosen in this design and installed.
 fn applicable() -> Vec<&'static str> {
     let chosen = theme::with(|c| {

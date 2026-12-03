@@ -4736,6 +4736,24 @@ pub(super) fn connect_scratch(
                 }
                 super::changes::rows(&s).len()
             };
+            // A config made from scratch starts nothing: add the desktop
+            // parts' start lines to the draft first.
+            let added: Vec<&str> = super::desktop::startup_commands()
+                .into_iter()
+                .filter(|(_, command)| super::desktop::add_start_command(command).is_ok())
+                .map(|(part, _)| part)
+                .collect();
+            if !added.is_empty() {
+                notice(
+                    &win,
+                    "Startup lines added",
+                    &format!(
+                        "Your draft now starts your {} with Hyprland. Apply, then Make It My Config.",
+                        added.join(", ")
+                    ),
+                );
+                return;
+            }
             if changed > 0 {
                 notice(&win, "Apply your changes first", "Apply writes the draft into the scratch file; Make It My Config then turns that file into your config.");
                 return;
@@ -4743,7 +4761,7 @@ pub(super) fn connect_scratch(
             let list = scratch::candidates(&config);
             let shown: Vec<String> = list.iter().take(12).map(|p| format!("• ~/.config/{}", p.display())).collect();
             let body = format!(
-                "{} becomes your Hyprland config and Hyprland reloads.\n\nThese move into a backup folder in {} (nothing is deleted; Restore puts them back):\n{}{}\n\nhyprlock.conf, hypridle.conf and this app's Quickshell configs stay. Programs started by your old config keep running until you log in again.",
+                "{} becomes your Hyprland config and Hyprland reloads. Apply Whole Desktop (Desktop → Theme) first if you designed a bar, launcher or other parts; their start lines are in the draft.\n\nThese move into a backup folder in {} (nothing is deleted; Restore puts them back):\n{}{}\n\nhyprlock.conf, hypridle.conf and this app's Quickshell configs stay. Programs started by your old config keep running until you log in again.",
                 staging.display(),
                 root.display(),
                 if shown.is_empty() { "• nothing".to_string() } else { shown.join("\n") },
