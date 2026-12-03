@@ -16,6 +16,15 @@ const STOCK_LUA: &str = include_str!("../../editor-core/tests/fixtures/stock/hyp
 const STOCK_CONF: &str =
     include_str!("../../editor-core/tests/fixtures/stock/hyprland-0.52.2.conf");
 
+/// Hyprland's default config, Lua or `.conf`.
+pub(crate) fn stock(lua: bool) -> &'static str {
+    if lua {
+        STOCK_LUA
+    } else {
+        STOCK_CONF
+    }
+}
+
 /// Files the app manages itself: Make It My Config leaves them in place.
 const KEEP_IN_HYPR: [&str; 2] = ["hyprlock.conf", "hypridle.conf"];
 

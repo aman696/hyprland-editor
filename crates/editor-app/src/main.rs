@@ -1617,6 +1617,7 @@ fn test_desktop(window: &adw::ApplicationWindow) {
     desktop::theme::save_now();
     desktop::test_custom(window);
     desktop::theme::forget();
+    setup::window::test_window(window);
 }
 /// Lock Screen: a switch edits hyprlock.conf in memory; Save writes it with a backup.
 #[cfg(test)]
@@ -2702,6 +2703,15 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     let source_copy = gtk::Button::with_label("Review Source Copy");
     let what_changes = gtk::Button::with_label("What Changes");
     let use_overrides = gtk::Button::with_label("Use Overrides File");
+    let setup_button = gtk::Button::with_label("Set Up Your Desktop");
+    {
+        let win = window.downgrade();
+        setup_button.connect_clicked(move |_| {
+            if let Some(win) = win.upgrade() {
+                setup::window::open(&win);
+            }
+        });
+    }
     let scratch_buttons = [
         gtk::Button::with_label("Start From Scratch"),
         gtk::Button::with_label("Make It My Config"),
@@ -2777,6 +2787,7 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
         ("source-copy", &source_copy),
         ("what-changes", &what_changes),
         ("use-overrides", &use_overrides),
+        ("setup", &setup_button),
         ("start-scratch", &scratch_buttons[0]),
         ("make-mine", &scratch_buttons[1]),
         ("restore-old", &scratch_buttons[2]),

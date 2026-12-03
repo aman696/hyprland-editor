@@ -240,8 +240,23 @@ pub fn home(panel: &gtk::Box, overview: &Overview) {
     title.add_css_class("page-title");
     panel.append(&title);
 
-    // Start: import first, or where the draft stands.
+    // Start: the guided setup, import, or where the draft stands.
     let start = adw::PreferencesGroup::new();
+    let setup = row(
+        "Set Up Your Desktop",
+        "Pick a look, your apps, a bar, a wallpaper and a lock screen in a few steps. Your current files are backed up first.",
+        "applications-system-symbolic",
+    );
+    setup.set_widget_name("home-setup");
+    let go = gtk::Button::with_label("Start");
+    go.set_valign(gtk::Align::Center);
+    go.set_action_name(Some("win.setup"));
+    if overview.source.is_none() {
+        go.add_css_class("suggested-action");
+    }
+    setup.add_suffix(&go);
+    setup.set_activatable_widget(Some(&go));
+    start.add(&setup);
     let (status, button, action) = match &overview.source {
         None => {
             let r = row(
@@ -305,7 +320,7 @@ pub fn home(panel: &gtk::Box, overview: &Overview) {
     let go = gtk::Button::with_label(button);
     go.set_valign(gtk::Align::Center);
     go.set_action_name(Some(action));
-    if overview.source.is_none() || overview.modules {
+    if overview.modules {
         go.add_css_class("suggested-action");
     }
     status.add_suffix(&go);

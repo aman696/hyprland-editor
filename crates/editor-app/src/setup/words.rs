@@ -47,7 +47,42 @@ pub(crate) const KEEP: &str = "Keep It";
 pub(crate) const UNDO: &str = "Undo";
 pub(crate) const FAILED: &str = "Nothing was changed";
 
+pub(crate) const LOOK_SHORT: &str = "Look";
+pub(crate) const BAR_SHORT: &str = "Bar";
+pub(crate) const WALLPAPER_SHORT: &str = "Wallpaper";
+pub(crate) const ALL_INSTALLED: &str = "Everything is installed";
+pub(crate) const THEME_COLOUR: &str = "A plain colour from your theme";
+pub(crate) const LOCK_AFTER_SHORT: &str = "locks after";
+pub(crate) const SOME_PARTS: &str = "Some parts could not be set up";
+pub(crate) const CANCEL: &str = "Cancel";
+pub(crate) const UNDONE: &str = "Your old desktop is back";
+pub(crate) const CLOSE: &str = "Close";
+
+/// The shortcuts the setup's desktop has: (keys, what they do). They match
+/// the generated file (Hyprland's own defaults plus browser, lock, power).
+pub(crate) const SHORTCUT_LIST: &[(&str, &str)] = &[
+    ("Super + Q", "Open your terminal"),
+    ("Super + B", "Open your web browser"),
+    ("Super + E", "Open your file manager"),
+    ("Super + R", "Open the app launcher"),
+    ("Super + C", "Close the window"),
+    ("Super + V", "Let the window float freely"),
+    ("Super + 1 … 0", "Go to workspace 1 … 10"),
+    ("Super + Shift + 1 … 0", "Move the window to that workspace"),
+    (
+        "Super + left or right mouse button",
+        "Drag to move or resize a window",
+    ),
+    ("Super + L", "Lock the screen"),
+    (
+        "Super + Escape",
+        "Power menu: lock, log out, restart, shut down",
+    ),
+    ("Super + M", "Log out"),
+];
+
 /// Every string above, for the plain-language test.
+#[cfg(test)]
 pub(crate) const ALL: &[&str] = &[
     WINDOW,
     STEP,
@@ -87,9 +122,20 @@ pub(crate) const ALL: &[&str] = &[
     KEEP,
     UNDO,
     FAILED,
+    ALL_INSTALLED,
+    THEME_COLOUR,
+    LOCK_AFTER_SHORT,
+    SOME_PARTS,
+    CANCEL,
+    UNDONE,
+    CLOSE,
+    LOOK_SHORT,
+    BAR_SHORT,
+    WALLPAPER_SHORT,
 ];
 
 /// Config terms a newcomer should never meet on the guided path.
+#[cfg(test)]
 pub(crate) const JARGON: &[&str] = &[
     "exec",
     "dispatcher",
@@ -109,6 +155,7 @@ pub(crate) const JARGON: &[&str] = &[
 
 /// The jargon terms in `text`, if any (whole words, ignoring case; terms
 /// with punctuation match anywhere).
+#[cfg(test)]
 pub(crate) fn jargon_in(text: &str) -> Vec<&'static str> {
     let lower = text.to_lowercase();
     let words: Vec<&str> = lower
@@ -133,7 +180,8 @@ mod tests {
     use super::*;
     #[test]
     fn no_config_words() {
-        for s in ALL {
+        let pairs = SHORTCUT_LIST.iter().flat_map(|(k, d)| [*k, *d]);
+        for s in ALL.iter().copied().chain(pairs) {
             assert!(jargon_in(s).is_empty(), "{s:?} has {:?}", jargon_in(s));
         }
         assert_eq!(jargon_in("Edit the Lua source"), ["lua", "source"]);

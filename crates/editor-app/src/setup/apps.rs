@@ -62,6 +62,15 @@ pub(crate) fn installed(kind: Kind, path: &OsStr) -> Vec<&'static App> {
         .collect()
 }
 
+/// The name people know `command` by (the command itself when unknown).
+pub(crate) fn name_of(command: &str) -> String {
+    [Kind::Terminal, Kind::Browser, Kind::Files]
+        .iter()
+        .flat_map(|k| known(*k))
+        .find(|a| a.command == command)
+        .map_or_else(|| command.to_string(), |a| a.name.to_string())
+}
+
 /// What the shortcuts open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Choices {

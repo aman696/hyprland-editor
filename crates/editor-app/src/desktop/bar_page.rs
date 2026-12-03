@@ -298,6 +298,24 @@ fn apply_layout(bar: &mut Bar, preset: &theme::Preset) {
     }
 }
 
+/// Make the Quickshell bar design `id` the chosen bar (as clicking its card
+/// does), for the guided setup.
+pub(crate) fn choose(id: &str) {
+    let Some(p) = theme::preset("bar", id) else {
+        return;
+    };
+    theme::with(|c| {
+        let part = c.design.part("bar");
+        part.program = Some("quickshell".into());
+        part.design = Some(id.into());
+    });
+    SESSION.with(|s| *s.borrow_mut() = Some(load()));
+    with(|s| {
+        apply_layout(&mut s.bar, p);
+        store(s);
+    });
+}
+
 /// Keep the Quickshell layout in the design file.
 fn store(s: &Session) {
     if s.program == Program::Quickshell {

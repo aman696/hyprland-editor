@@ -310,7 +310,7 @@ pub(crate) fn startup_commands() -> Vec<(&'static str, String)> {
 }
 
 /// The parts Apply Whole Desktop writes: chosen in this design and installed.
-fn applicable() -> Vec<&'static str> {
+pub(crate) fn applicable() -> Vec<&'static str> {
     let chosen = theme::with(|c| {
         c.design
             .parts
@@ -342,10 +342,10 @@ fn applicable() -> Vec<&'static str> {
     parts
 }
 
-type Undo = Box<dyn Fn() -> Result<(), String>>;
+pub(crate) type Undo = Box<dyn Fn() -> Result<(), String>>;
 
 /// Apply `parts`; returns what was applied, the errors, and one Undo for all.
-fn apply_parts(parts: &[&str]) -> (Vec<&'static str>, Vec<String>, Vec<Undo>) {
+pub(crate) fn apply_parts(parts: &[&str]) -> (Vec<&'static str>, Vec<String>, Vec<Undo>) {
     let (mut done, mut errors, mut undos) = (Vec::new(), Vec::new(), Vec::new());
     for part in parts {
         let result: Result<Option<Undo>, String> = match *part {

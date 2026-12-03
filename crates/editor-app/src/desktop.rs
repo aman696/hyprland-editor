@@ -2,7 +2,7 @@
 //! notifications, wallpaper, lock and idle, power menu). Each section lists the
 //! major tools for its part, says which are installed and how to install the
 //! rest, and hosts that part's designer.
-mod bar_page;
+pub(crate) mod bar_page;
 pub(crate) mod canvas;
 mod custom_page;
 pub(crate) mod idle;
@@ -15,10 +15,10 @@ pub(crate) mod rofi;
 pub(crate) mod run;
 pub(crate) mod swaync;
 pub(crate) mod theme;
-mod theme_page;
+pub(crate) mod theme_page;
 mod token_rows;
 pub(crate) mod tools;
-mod wallpaper_page;
+pub(crate) mod wallpaper_page;
 pub(crate) mod waybar;
 pub(crate) mod wleave;
 

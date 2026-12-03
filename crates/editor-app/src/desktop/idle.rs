@@ -121,6 +121,18 @@ pub(crate) fn set(doc: &mut Doc, step: &Step, secs: Option<u64>, lua: bool) {
     }
 }
 
+/// A new hypridle.conf that locks after `lock_min` and turns the screen off
+/// after `off_min` minutes (0 = never); the other steps at their defaults.
+pub(crate) fn conf_with(lua: bool, lock_min: u64, off_min: u64) -> String {
+    let mut doc = Doc::parse(&new_conf(lua)).expect("own config parses");
+    for (id, minutes) in [("lock", lock_min), ("screen", off_min)] {
+        if let Some(step) = STEPS.iter().find(|s| s.id == id) {
+            set(&mut doc, step, (minutes > 0).then_some(minutes * 60), lua);
+        }
+    }
+    doc.text()
+}
+
 /// Whether Hyprland reads a Lua config (then dpms goes through `hyprctl eval`).
 pub(crate) fn lua_config() -> bool {
     run::config_path("hypr/hyprland.lua").is_some_and(|p| p.exists())
