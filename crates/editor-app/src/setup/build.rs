@@ -196,7 +196,10 @@ mod tests {
     #[test]
     #[ignore = "writes sample configs for checking with a real Hyprland"]
     fn dump_setup_configs() {
-        let dir = std::path::PathBuf::from(std::env::var("HYE_SETUP_OUT").expect("HYE_SETUP_OUT"));
+        // CI runs every ignored test: without a folder there is nothing to do.
+        let Some(dir) = std::env::var_os("HYE_SETUP_OUT").map(std::path::PathBuf::from) else {
+            return;
+        };
         std::fs::create_dir_all(&dir).unwrap();
         let start = ["waybar".to_string(), "swaync".into()];
         for (lua, name) in [(true, "hyprland.lua"), (false, "hyprland.conf")] {

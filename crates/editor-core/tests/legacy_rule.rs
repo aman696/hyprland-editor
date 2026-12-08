@@ -207,7 +207,10 @@ fn native_rule_source_markers_preserve_empty_targets_and_refuse_missing_provenan
 #[test]
 #[ignore = "writes sample rules for checking with a real Hyprland"]
 fn dump_rules_for_hyprland() {
-    let dir = std::path::PathBuf::from(std::env::var("HYE_RULE_OUT").expect("HYE_RULE_OUT"));
+    // CI runs every ignored test: without a folder there is nothing to do.
+    let Some(dir) = std::env::var_os("HYE_RULE_OUT").map(std::path::PathBuf::from) else {
+        return;
+    };
     std::fs::create_dir_all(&dir).unwrap();
     let source = "windowrule = match:class ^(pavucontrol)$, float on, size 800 600, center on\n\
 windowrule = match:class ^(firefox)$, workspace 2\n\
