@@ -67,22 +67,9 @@ pub(crate) fn command(missing: &[Tool], distro: Distro) -> (Option<String>, Vec<
             Distro::Debian => format!("sudo apt install {names}"),
             Distro::Fedora => format!("sudo dnf install {names}"),
             Distro::Suse => format!("sudo zypper install {names}"),
-            // NixOS names its default channel `nixos`; Nix elsewhere, `nixpkgs`.
-            Distro::NixOs | Distro::Unknown => format!(
-                "nix-env -iA {}",
-                names
-                    .split(' ')
-                    .map(|n| {
-                        let channel = if distro == Distro::NixOs {
-                            "nixos"
-                        } else {
-                            "nixpkgs"
-                        };
-                        format!("{channel}.{n}")
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            ),
+            // `<nixpkgs>` comes from NIX_PATH, which channel and flake setups
+            // both provide; `nix-env -iA nixos.x` needs a channel named `nixos`.
+            Distro::NixOs | Distro::Unknown => format!("nix-env -f '<nixpkgs>' -iA {names}"),
         }
     });
     (line, unpackaged)
@@ -160,7 +147,7 @@ mod tests {
         };
         assert_eq!(
             command(&[thunar], Distro::NixOs).0.as_deref(),
-            Some("nix-env -iA nixos.xfce.thunar")
+            Some("nix-env -f '<nixpkgs>' -iA xfce.thunar")
         );
     }
     #[test]
