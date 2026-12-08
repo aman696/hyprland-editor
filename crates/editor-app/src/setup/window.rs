@@ -716,6 +716,13 @@ pub(crate) fn open(parent: &impl IsA<gtk::Window>) -> adw::Window {
                 match outcome {
                     Ok(result) => {
                         crate::studio::reload_after_write(&win);
+                        // hypridle reads its config only when it starts, and
+                        // Hyprland starts it only at login: start it now.
+                        if tools::installed(&tools::HYPRIDLE) {
+                            if let Err(e) = run::restart("hypridle") {
+                                desktop::toast(&stack, &e);
+                            }
+                        }
                         // The main window shows the new config (its home
                         // page offers it as the config found in ~/.config).
                         if let Some(owner) = owner.upgrade() {

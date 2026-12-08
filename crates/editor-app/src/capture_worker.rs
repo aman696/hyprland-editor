@@ -362,7 +362,7 @@ fn run(request: Request, budget: Duration) -> Result<Response, String> {
             }
             break;
         }
-        if start.elapsed() >= budget {
+        if crate::worker_budget::exceeded(start, child.id(), budget) {
             quarantine(child, reader, writer, lease);
             return Err(
                 "Reading the config took too long and was stopped. Try again; if it keeps \

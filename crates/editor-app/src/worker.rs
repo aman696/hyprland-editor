@@ -692,7 +692,13 @@ fn execute(
         }
         match child.poll() {
             Ok(Some(s)) => break Ok(s),
-            Ok(None) if start.elapsed() < Duration::from_secs(3) => {
+            Ok(None)
+                if !crate::worker_budget::exceeded(
+                    start,
+                    child.child.id(),
+                    Duration::from_secs(3),
+                ) =>
+            {
                 std::thread::sleep(Duration::from_millis(10))
             }
             Ok(None) => {

@@ -295,8 +295,12 @@ fn module(name: &str, look: &Look, bar: &Bar) -> Option<(String, Option<&'static
                 }}
             }}"
         ),
-        "network" => format!(
-            "Text {{
+        // Hidden when no network service (such as NetworkManager) reports
+        // devices: "Offline" would then be a guess, often wrong.
+        "network" => {
+            return Some((
+                format!(
+                    "Text {{
                 {text}
                 text: {{
                     let wifi = false, wired = false;
@@ -307,7 +311,10 @@ fn module(name: &str, look: &Look, bar: &Bar) -> Option<(String, Option<&'static
                     return wifi ? \"Wi-Fi\" : wired ? \"Wired\" : \"Offline\";
                 }}
             }}"
-        ),
+                ),
+                Some("Networking.devices.values.length > 0"),
+            ))
+        }
         "tray" => {
             let layout = if look.vertical { "Column" } else { "Row" };
             format!(
@@ -750,7 +757,10 @@ mod tests {
             vec!["hyprland/workspaces".into(), "hyprland/window".into()],
         );
         bar.set_zone("modules-center", vec![]);
-        bar.set_zone("modules-right", vec!["pulseaudio".into(), "tray".into()]);
+        bar.set_zone(
+            "modules-right",
+            vec!["pulseaudio".into(), "network".into(), "tray".into()],
+        );
         let qml = shell_qml(&bar, &Tokens::default(), "pills", "x");
         assert!(balanced(&qml), "{qml}");
         for shown in [
@@ -758,6 +768,7 @@ mod tests {
             "visible: Hyprland.activeToplevel !== null",
             "visible: Pipewire.defaultAudioSink !== null",
             "visible: SystemTray.items.values.length > 0",
+            "visible: Networking.devices.values.length > 0",
         ] {
             assert!(qml.contains(shown), "{shown}");
         }

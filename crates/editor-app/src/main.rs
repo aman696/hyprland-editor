@@ -76,6 +76,7 @@ mod test_support;
 mod text_export;
 mod theme;
 mod worker;
+mod worker_budget;
 mod workflow;
 mod workspaces;
 use adw::prelude::*;

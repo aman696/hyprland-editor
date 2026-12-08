@@ -248,7 +248,7 @@ fn exchange(
     let mut status = None;
     loop {
         cancellation.check()?;
-        if start.elapsed() >= deadline {
+        if crate::worker_budget::exceeded(start, child.0.id(), deadline) {
             return Err("Preparing the editors took too long and was stopped. Try again.".into());
         }
         if let Some(pipe) = input.as_mut() {
