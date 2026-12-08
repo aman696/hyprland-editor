@@ -443,9 +443,24 @@ pub(crate) fn draw(cr: &gtk::cairo::Context, width: f64, height: f64, bar: &Bar,
     };
     let set =
         |cr: &gtk::cairo::Context, c: (f64, f64, f64, f64)| cr.set_source_rgba(c.0, c.1, c.2, c.3);
+    let background = rgba(&style.background, (0.1, 0.1, 0.15, 0.85));
+    let accent = rgba(&style.accent, (0.54, 0.7, 0.98, 1.));
+    // The scene takes the look's colours: a dark wash of the bar background
+    // that leans toward the accent, so every look's preview matches it.
+    let mix = |a: f64, b: f64, t: f64| a + (b - a) * t;
     let wall = gtk::cairo::LinearGradient::new(0., 0., width, height);
-    wall.add_color_stop_rgb(0., 0.20, 0.24, 0.38);
-    wall.add_color_stop_rgb(1., 0.42, 0.28, 0.40);
+    wall.add_color_stop_rgb(
+        0.,
+        mix(background.0, accent.0, 0.15) * 0.8,
+        mix(background.1, accent.1, 0.15) * 0.8,
+        mix(background.2, accent.2, 0.15) * 0.8,
+    );
+    wall.add_color_stop_rgb(
+        1.,
+        mix(background.0, accent.0, 0.4),
+        mix(background.1, accent.1, 0.4),
+        mix(background.2, accent.2, 0.4),
+    );
     let _ = cr.set_source(&wall);
     cr.rectangle(0., 0., width, height);
     let _ = cr.fill();
@@ -476,13 +491,17 @@ pub(crate) fn draw(cr: &gtk::cairo::Context, width: f64, height: f64, bar: &Bar,
         let x = ax + aw * fx + gap;
         let w = aw * fw - gap * if i == 0 { 1.5 } else { 2. };
         rounded(cr, x, ay + gap, w, ah - 2. * gap, 8. * scale);
-        cr.set_source_rgba(0.12, 0.12, 0.16, 0.92);
+        cr.set_source_rgba(
+            background.0 * 0.8,
+            background.1 * 0.8,
+            background.2 * 0.8,
+            0.92,
+        );
         let _ = cr.fill_preserve();
-        cr.set_source_rgba(0.55, 0.70, 0.98, if i == 0 { 1. } else { 0.35 });
+        cr.set_source_rgba(accent.0, accent.1, accent.2, if i == 0 { 1. } else { 0.35 });
         cr.set_line_width(2.);
         let _ = cr.stroke();
     }
-    let background = rgba(&style.background, (0.1, 0.1, 0.15, 0.85));
     let chips = style.design == "pills";
     let island = style.design == "island";
     if !chips && !island {
@@ -491,7 +510,6 @@ pub(crate) fn draw(cr: &gtk::cairo::Context, width: f64, height: f64, bar: &Bar,
         let _ = cr.fill();
     }
     let fg = rgba(&style.foreground, (0.9, 0.9, 0.95, 1.));
-    let accent = rgba(&style.accent, (0.54, 0.7, 0.98, 1.));
     let font = (style.font_size.clamp(6, 40) as f64) * scale;
     cr.select_font_face(
         &style.font,

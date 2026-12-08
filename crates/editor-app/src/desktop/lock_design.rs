@@ -183,11 +183,12 @@ pub(crate) fn draw(cr: &gtk::cairo::Context, w: f64, h: f64, id: &str, t: &Token
     cr.rectangle(0., 0., w, h);
     let _ = cr.fill();
     let l = layout(id);
-    // The layout is for a 16:9 screen: fit one into the box, centred.
-    let s = (w / 640.).min(h / 360.);
+    // Positions and sizes are hyprlock's screen pixels: draw a 1280 × 720
+    // screen scaled into the box, centred, so the card matches the real thing.
+    let s = (w / 1280.).min(h / 720.);
     let _ = cr.save();
-    cr.translate((w - 640. * s) / 2., (h - 360. * s) / 2.);
-    let (w, h) = (640. * s, 360. * s);
+    cr.translate((w - 1280. * s) / 2., (h - 720. * s) / 2.);
+    let (w, h) = (1280. * s, 720. * s);
     let place = |align: &str, valign: &str, (x, y): (i64, i64), bw: f64, bh: f64| {
         let px = match align {
             "left" => x as f64 * s,
@@ -200,14 +201,15 @@ pub(crate) fn draw(cr: &gtk::cairo::Context, w: f64, h: f64, id: &str, t: &Token
         };
         (px, py)
     };
-    let clock = l.clock_size as f64 * s * 0.6;
-    let (cw, ch) = (clock * 2.6, clock);
+    // "12:34" at a font size of n points is about 1.3n tall and 2.4n wide.
+    let clock = l.clock_size as f64 * s;
+    let (cw, ch) = (clock * 2.4, clock * 1.3);
     let (x, y) = place(l.text_align, l.clock_valign, l.clock, cw, ch);
     set(&t.text);
     super::theme_page::rounded(cr, x, y + ch * 0.15, cw, ch * 0.7, ch * 0.2);
     let _ = cr.fill();
     if let Some(date) = l.date {
-        let (dw, dh) = (cw * 0.8, 8. * s * 1.6);
+        let (dw, dh) = (22. * s * 9., 22. * s * 1.3);
         let (x, y) = place(l.text_align, "center", date, dw, dh);
         set(&t.muted);
         super::theme_page::rounded(cr, x, y, dw, dh, dh / 2.);

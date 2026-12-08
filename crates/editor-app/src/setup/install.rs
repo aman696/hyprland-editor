@@ -1,5 +1,6 @@
 //! What the choices need that is not installed, the one command that
 //! installs it, and how to run that command in a terminal the user watches.
+use super::apps::{self, Choices};
 use crate::desktop::tools::{self, Distro, Tool};
 
 /// The programs the setup's desktop uses: bar, launcher, notifications,
@@ -21,10 +22,20 @@ fn used() -> Vec<Tool> {
     ]
 }
 
-/// The programs the desktop needs that are not installed.
-pub(crate) fn needed() -> Vec<Tool> {
-    used()
+/// The programs the desktop needs, and the chosen apps, that are not
+/// installed. An app typed in by hand is not listed: its package is unknown.
+pub(crate) fn needed(choices: &Choices) -> Vec<Tool> {
+    let apps = [&choices.terminal, &choices.browser, &choices.files]
         .into_iter()
+        .filter_map(|command| apps::find(command))
+        .map(|a| Tool {
+            id: a.command,
+            name: a.name,
+            binary: a.command,
+            summary: "",
+            packages: a.packages,
+        });
+    apps.chain(used())
         .filter(|t| !tools::installed(t))
         .collect()
 }
@@ -105,6 +116,44 @@ mod tests {
         assert_eq!(none.len(), 1);
         assert_eq!(none[0].id, "quickshell");
         assert_eq!(command(&[], Distro::Arch).0, None);
+    }
+    #[test]
+    fn a_chosen_app_that_is_missing_is_installed_too() {
+        let choices = Choices {
+            terminal: "hye-no-such-terminal".into(),
+            browser: "firefox".into(),
+            files: "thunar".into(),
+            launcher: "rofi".into(),
+        };
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let firefox_present = tools::installed_in("firefox", &path);
+        let missing = needed(&choices);
+        assert_eq!(
+            missing.iter().any(|t| t.id == "firefox"),
+            !firefox_present,
+            "a missing chosen browser is listed"
+        );
+        // A command typed by hand has no known package and is not listed.
+        assert!(!missing.iter().any(|t| t.id == "hye-no-such-terminal"));
+        let firefox = Tool {
+            id: "firefox",
+            name: "Firefox",
+            binary: "firefox",
+            summary: "",
+            packages: apps::find("firefox").unwrap().packages,
+        };
+        assert_eq!(
+            command(&[firefox], Distro::Suse).0.as_deref(),
+            Some("sudo zypper install MozillaFirefox")
+        );
+        let thunar = Tool {
+            packages: apps::find("thunar").unwrap().packages,
+            ..firefox
+        };
+        assert_eq!(
+            command(&[thunar], Distro::NixOs).0.as_deref(),
+            Some("nix-env -iA nixpkgs.xfce.thunar")
+        );
     }
     #[test]
     fn terminal_argv_per_terminal() {

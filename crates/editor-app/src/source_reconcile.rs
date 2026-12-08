@@ -199,7 +199,7 @@ fn add_page(stack: &adw::ViewStack, body: &gtk::Box, id: &str, title: &str) {
         match id {
             "matches" => "folder-symbolic",
             "text" => "document-edit-symbolic",
-            _ => "emblem-ok-symbolic",
+            _ => "object-select-symbolic",
         },
     );
 }

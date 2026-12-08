@@ -13,12 +13,19 @@ pub(crate) struct Packages {
 }
 
 const fn everywhere(name: &'static str) -> Packages {
-    Packages {
-        pacman: Some(name),
-        apt: Some(name),
-        dnf: Some(name),
-        zypper: Some(name),
-        nix: Some(name),
+    Packages::same(name)
+}
+
+impl Packages {
+    /// The same package name on every distribution.
+    pub(crate) const fn same(name: &'static str) -> Packages {
+        Packages {
+            pacman: Some(name),
+            apt: Some(name),
+            dnf: Some(name),
+            zypper: Some(name),
+            nix: Some(name),
+        }
     }
 }
 

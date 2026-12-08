@@ -120,6 +120,8 @@ cargo build --locked --release
 
 The repository pins Rust through `rust-toolchain.toml` for rustup users. Existing system Rust installations must meet the stated compiler requirement. GTK development packages are needed at build time; GTK and libadwaita runtime libraries are needed to run the resulting binary. It can open as a draft workspace on any graphical Linux desktop; Hyprland itself is not required for this slice.
 
+The app draws its icons from your icon theme. A minimal Hyprland install may have none, and then icons show as empty boxes: install `adwaita-icon-theme` (Ubuntu and Arch name it the same; on NixOS add `pkgs.adwaita-icon-theme` to `environment.systemPackages`).
+
 The development branch links Lua 5.4 for compilation-only validation in the restricted worker, with 64-bit integers and IEEE double precision. It never invokes the compiled source. Install the [Lua 5.4 package](https://archlinux.org/packages/extra/x86_64/lua54/) alongside newer Lua versions; the build explicitly probes `lua5.4`.
 
 Both audited Hyprland source snapshots request C++26 and search Lua 5.5 aliases followed by generic alternatives. That search does not enforce a combined Lua version range. The application’s Lua 5.4 model is not verified compatible with the selected compositor. Source analysis displays this limitation; [the compatibility plan and workspace reference matrix](docs/native-runtime-compatibility.md) describe the separate profiles and required worker integration.

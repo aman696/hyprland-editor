@@ -475,7 +475,7 @@ fn lock_page(setup: &Rc<RefCell<Setup>>) -> adw::PreferencesPage {
 
 fn install_page(setup: &Rc<RefCell<Setup>>, refresh: Rc<dyn Fn()>) -> adw::PreferencesPage {
     let page = page(w::INSTALL, w::INSTALL_HELP);
-    let missing = install::needed();
+    let missing = install::needed(&setup.borrow().choices);
     let list = adw::PreferencesGroup::new();
     list.set_widget_name("setup-missing");
     let (line, unpackaged) = install::command(&missing, tools::distro());
@@ -841,11 +841,11 @@ pub(crate) fn open(parent: &impl IsA<gtk::Window>) -> adw::Window {
         *show.borrow_mut() = Some(f);
     }
     let go = |delta: isize| {
-        let (show, at) = (show.clone(), at.clone());
+        let (show, at, setup) = (show.clone(), at.clone(), setup.clone());
         move |_: &gtk::Button| {
             let mut n = (at.get() as isize + delta).clamp(0, STEPS as isize - 1) as usize;
             // Nothing to install: the install step is passed over.
-            if n == INSTALL_STEP && install::needed().is_empty() {
+            if n == INSTALL_STEP && install::needed(&setup.borrow().choices).is_empty() {
                 n = (n as isize + delta).clamp(0, STEPS as isize - 1) as usize;
             }
             let f = show.borrow().clone();
@@ -930,7 +930,7 @@ pub(crate) fn test_window(parent: &adw::ApplicationWindow) {
         .downcast::<gtk::Button>()
         .unwrap();
     // The install step shows only when something is missing.
-    let skip_install = install::needed().is_empty();
+    let skip_install = install::needed(&Setup::new().choices).is_empty();
     for n in (1..7).filter(|n| !(skip_install && *n == 5)) {
         next.emit_clicked();
         settle();

@@ -8,37 +8,122 @@ pub(crate) enum Kind {
     Files,
 }
 
-/// A known app: its name as people know it and the command that opens it.
-#[derive(Debug, PartialEq, Eq)]
+use crate::desktop::tools::Packages;
+
+/// A known app: its name as people know it, the command that opens it and
+/// its package on each distribution (`None` where it has none).
+#[derive(Debug)]
 pub(crate) struct App {
     pub name: &'static str,
     pub command: &'static str,
+    pub packages: Packages,
 }
 
+impl PartialEq for App {
+    fn eq(&self, other: &Self) -> bool {
+        self.command == other.command
+    }
+}
+impl Eq for App {}
+
+/// An app packaged under the same name everywhere.
 const fn app(name: &'static str, command: &'static str) -> App {
-    App { name, command }
+    App {
+        name,
+        command,
+        packages: Packages::same(command),
+    }
+}
+
+/// An app with per-distribution package names: pacman, apt, dnf, zypper, nix.
+const fn app_in(name: &'static str, command: &'static str, p: [Option<&'static str>; 5]) -> App {
+    App {
+        name,
+        command,
+        packages: Packages {
+            pacman: p[0],
+            apt: p[1],
+            dnf: p[2],
+            zypper: p[3],
+            nix: p[4],
+        },
+    }
 }
 
 const TERMINALS: &[App] = &[
     app("Kitty", "kitty"),
     app("Foot", "foot"),
     app("Alacritty", "alacritty"),
-    app("WezTerm", "wezterm"),
-    app("Ghostty", "ghostty"),
+    app_in(
+        "WezTerm",
+        "wezterm",
+        [
+            Some("wezterm"),
+            None,
+            None,
+            Some("wezterm"),
+            Some("wezterm"),
+        ],
+    ),
+    app_in(
+        "Ghostty",
+        "ghostty",
+        [Some("ghostty"), None, None, None, Some("ghostty")],
+    ),
     app("GNOME Terminal", "gnome-terminal"),
-    app("Konsole", "konsole"),
+    app_in(
+        "Konsole",
+        "konsole",
+        [
+            Some("konsole"),
+            Some("konsole"),
+            Some("konsole"),
+            Some("konsole"),
+            Some("kdePackages.konsole"),
+        ],
+    ),
 ];
 const BROWSERS: &[App] = &[
-    app("Firefox", "firefox"),
+    app_in(
+        "Firefox",
+        "firefox",
+        [
+            Some("firefox"),
+            Some("firefox"),
+            Some("firefox"),
+            Some("MozillaFirefox"),
+            Some("firefox"),
+        ],
+    ),
     app("Chromium", "chromium"),
-    app("Google Chrome", "google-chrome-stable"),
-    app("Brave", "brave"),
-    app("Zen", "zen-browser"),
+    app_in("Google Chrome", "google-chrome-stable", [None; 5]),
+    app_in("Brave", "brave", [None; 5]),
+    app_in("Zen", "zen-browser", [None; 5]),
 ];
 const FILES: &[App] = &[
-    app("Dolphin", "dolphin"),
+    app_in(
+        "Dolphin",
+        "dolphin",
+        [
+            Some("dolphin"),
+            Some("dolphin"),
+            Some("dolphin"),
+            Some("dolphin"),
+            Some("kdePackages.dolphin"),
+        ],
+    ),
     app("Files (Nautilus)", "nautilus"),
-    app("Thunar", "thunar"),
+    app_in(
+        "Thunar",
+        "thunar",
+        [
+            Some("thunar"),
+            Some("thunar"),
+            Some("Thunar"),
+            Some("thunar"),
+            Some("xfce.thunar"),
+        ],
+    ),
     app("Nemo", "nemo"),
     app("PCManFM", "pcmanfm"),
 ];
@@ -60,6 +145,14 @@ pub(crate) fn installed(kind: Kind, path: &OsStr) -> Vec<&'static App> {
             crate::desktop::tools::installed_in(binary, path)
         })
         .collect()
+}
+
+/// The known app that `command` opens, if it is one.
+pub(crate) fn find(command: &str) -> Option<&'static App> {
+    [Kind::Terminal, Kind::Browser, Kind::Files]
+        .iter()
+        .flat_map(|k| known(*k))
+        .find(|a| a.command == command)
 }
 
 /// The name people know `command` by (the command itself when unknown).
