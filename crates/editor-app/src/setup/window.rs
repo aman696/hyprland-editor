@@ -121,9 +121,6 @@ pub(crate) fn finish(setup: &Setup) -> Result<Finished, String> {
         .and_then(|now| now.format("%Y-%m-%d-%H%M"))
         .map_or_else(|_| "setup".into(), |s| s.to_string());
     let backup = scratch::make_mine(&config, &staging, &root, &stamp)?;
-    std::thread::spawn(|| {
-        let _ = hyprland_editor_discovery::live_reload();
-    });
     Ok(Finished { backup, problems })
 }
 
@@ -391,7 +388,18 @@ fn wallpaper_page() -> adw::PreferencesPage {
         });
         flow.append(&button);
     }
-    page.add(&group_with(&flow));
+    if flow.first_child().is_some() {
+        page.add(&group_with(&flow));
+    } else {
+        let empty = gtk::Label::builder()
+            .label(w::NO_PICTURES)
+            .wrap(true)
+            .xalign(0.0)
+            .build();
+        empty.add_css_class("dim-label");
+        empty.set_widget_name("setup-no-pictures");
+        page.add(&group_with(&empty));
+    }
     let choose = adw::ActionRow::builder()
         .title(w::CHOOSE_IMAGE)
         .activatable(true)
@@ -704,6 +712,7 @@ pub(crate) fn open(parent: &impl IsA<gtk::Window>) -> adw::Window {
                 };
                 match outcome {
                     Ok(result) => {
+                        crate::studio::reload_after_write(&win);
                         // The main window shows the new config (its home
                         // page offers it as the config found in ~/.config).
                         if let Some(owner) = owner.upgrade() {
@@ -718,9 +727,9 @@ pub(crate) fn open(parent: &impl IsA<gtk::Window>) -> adw::Window {
                                 };
                                 let text = match scratch::restore(&config, &backup) {
                                     Ok(_) => {
-                                        std::thread::spawn(|| {
-                                            let _ = hyprland_editor_discovery::live_reload();
-                                        });
+                                        if let Some(win) = win.upgrade() {
+                                            crate::studio::reload_after_write(&win);
+                                        }
                                         w::UNDONE.to_string()
                                     }
                                     Err(e) => format!("{}: {e}", w::FAILED),

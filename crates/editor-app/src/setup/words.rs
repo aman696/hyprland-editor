@@ -22,6 +22,8 @@ pub(crate) const BAR_HELP: &str = "The strip with your workspaces, clock and sta
 pub(crate) const WALLPAPER: &str = "Pick a wallpaper";
 pub(crate) const WALLPAPER_HELP: &str =
     "Pictures from your Pictures folder, or any image you choose.";
+pub(crate) const NO_PICTURES: &str =
+    "No pictures in your Pictures folder yet. Choose an image below, or go on: your background will be a plain colour from your look.";
 pub(crate) const CHOOSE_IMAGE: &str = "Choose an Image…";
 pub(crate) const LOCK: &str = "Lock screen";
 pub(crate) const LOCK_HELP: &str =
@@ -103,6 +105,7 @@ pub(crate) const ALL: &[&str] = &[
     BAR_HELP,
     WALLPAPER,
     WALLPAPER_HELP,
+    NO_PICTURES,
     CHOOSE_IMAGE,
     LOCK,
     LOCK_HELP,

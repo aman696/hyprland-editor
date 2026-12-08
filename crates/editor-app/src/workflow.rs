@@ -988,9 +988,7 @@ pub(super) fn connect_apply(
                             return;
                         }
                     };
-                    std::thread::spawn(|| {
-                        let _ = hyprland_editor_discovery::live_reload();
-                    });
+                    super::studio::reload_after_write(&win);
                     super::studio::LIVE_TRIAL.store(false, Ordering::Relaxed);
                     if let Some(toasts) = win.content().and_downcast::<adw::ToastOverlay>() {
                         toasts.add_toast(super::text_export::replaced_toast(&target, backup, &toasts, &status));
@@ -4781,9 +4779,9 @@ pub(super) fn connect_scratch(
             confirm(&win, "Make this your config?", &body, "Make It My Config", true, move || {
                 match scratch::make_mine(&config, &staging, &root, &stamp()) {
                     Ok(_) => {
-                        std::thread::spawn(|| {
-                            let _ = hyprland_editor_discovery::live_reload();
-                        });
+                        if let Some(w) = w.upgrade() {
+                            super::studio::reload_after_write(&w);
+                        }
                         let ext = staging.extension().and_then(|e| e.to_str()).unwrap_or("conf");
                         reload(
                             config.join("hypr").join(format!("hyprland.{ext}")),
@@ -4819,9 +4817,9 @@ pub(super) fn connect_scratch(
             confirm(&win, "Restore your old configs?", &body, "Restore", false, move || {
                 match scratch::restore(&config, &backup) {
                     Ok(staging) => {
-                        std::thread::spawn(|| {
-                            let _ = hyprland_editor_discovery::live_reload();
-                        });
+                        if let Some(w) = w.upgrade() {
+                            super::studio::reload_after_write(&w);
+                        }
                         reload(staging, "Your old configs are back; the scratch design is open again.");
                     }
                     Err(e) => {

@@ -1455,6 +1455,36 @@ pub(super) fn revert_on_close() {
     }
 }
 
+/// Ask Hyprland to reread its config after a file was written. Hyprland
+/// normally notices the change itself, so only a failure is reported, and only
+/// when the app runs inside Hyprland (otherwise it applies at next login).
+pub(crate) fn reload_after_write(anchor: &impl IsA<gtk::Widget>) {
+    let anchor = anchor.upcast_ref::<gtk::Widget>().downgrade();
+    gtk::glib::spawn_future_local(async move {
+        let result = gtk::gio::spawn_blocking(hyprland_editor_discovery::live_reload)
+            .await
+            .unwrap_or_else(|_| Err("Live worker failed".into()));
+        let Err(error) = result else { return };
+        eprintln!("hyprland-editor: reload failed: {error}");
+        if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+            return;
+        }
+        let toasts = anchor
+            .upgrade()
+            .and_then(|w| w.root())
+            .and_then(|r| r.downcast::<gtk::Window>().ok())
+            .and_then(|w| w.child())
+            .and_then(|c| c.downcast::<adw::ToastOverlay>().ok());
+        if let Some(toasts) = toasts {
+            let toast = adw::Toast::new(
+                "Saved, but Hyprland did not reload it. Log out and back in to see the change.",
+            );
+            toast.set_timeout(8);
+            toasts.add_toast(toast);
+        }
+    });
+}
+
 /// Reload Hyprland's on-disk configuration, discarding live trials, and report it.
 pub(super) fn revert_live(toasts: &adw::ToastOverlay) {
     let toasts = toasts.clone();
