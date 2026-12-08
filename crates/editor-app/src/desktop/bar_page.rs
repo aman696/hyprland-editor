@@ -166,7 +166,7 @@ fn load() -> Session {
         Program::Quickshell => {
             notes.push(format!(
                 "Apply writes {} and runs it with Quickshell; your other Quickshell configs are left alone.",
-                qml_path.display()
+                crate::presentation::tilde(&qml_path.display().to_string())
             ));
             stored_layout().or(waybar_bar).unwrap_or_else(default_bar)
         }
@@ -295,6 +295,15 @@ fn apply_layout(bar: &mut Bar, preset: &theme::Preset) {
             bar.set_zone(zone, Vec::new());
         }
         bar.set_zone("modules-center", all);
+    }
+}
+
+/// A Try toggle's label: Stop while the trial runs.
+pub(crate) fn try_label(running: bool) -> &'static str {
+    if running {
+        "Stop"
+    } else {
+        "Try"
     }
 }
 
@@ -572,7 +581,7 @@ pub(crate) fn show(host: &gtk::Box) {
         .build();
     row.set_widget_name("bar-actions");
     let try_button = gtk::ToggleButton::builder()
-        .label("Try")
+        .label(try_label(run::trial_running(tool.binary)))
         .tooltip_text(format!(
             "Run a temporary {} with this design (yours is paused until you stop)",
             tool.name
@@ -633,6 +642,7 @@ pub(crate) fn show(host: &gtk::Box) {
         page.add(&autostart_group());
     }
     try_button.connect_toggled(move |b| {
+        b.set_label(try_label(b.is_active()));
         if !b.is_active() {
             run::stop_trial(tool.binary);
             return;

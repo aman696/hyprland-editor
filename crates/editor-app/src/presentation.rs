@@ -133,6 +133,16 @@ pub fn bridge(window: &adw::ApplicationWindow, name: &str, button: &gtk::Button)
     });
     window.add_action(&action);
 }
+/// `path` with the home folder written as `~`, for titles and help text.
+pub fn tilde(path: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(home) if !home.is_empty() && path.starts_with(&format!("{home}/")) => {
+            format!("~{}", &path[home.len()..])
+        }
+        _ => path.to_string(),
+    }
+}
+
 pub fn menu_model() -> gtk::gio::Menu {
     let menu = gtk::gio::Menu::new();
     let start = gtk::gio::Menu::new();

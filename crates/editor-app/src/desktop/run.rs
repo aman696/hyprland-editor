@@ -91,11 +91,12 @@ pub(crate) fn running_rss_kb(binary: &str) -> Option<u64> {
     if pids.is_empty() {
         return None;
     }
-    Some(
-        pids.iter()
-            .filter_map(|p| rss_kb(&std::fs::read_to_string(format!("/proc/{p}/status")).ok()?))
-            .sum(),
-    )
+    // An exited process not yet reaped has no VmRSS: 0 means no reading.
+    let kb: u64 = pids
+        .iter()
+        .filter_map(|p| rss_kb(&std::fs::read_to_string(format!("/proc/{p}/status")).ok()?))
+        .sum();
+    (kb > 0).then_some(kb)
 }
 
 pub(crate) fn is_running(binary: &str) -> bool {
@@ -122,6 +123,10 @@ fn terminate(pids: &[i32]) {
 fn spawn_detached(binary: &str, args: &[String]) -> Result<Child, String> {
     Command::new(binary)
         .args(args)
+        // Desktop programs pick their own display backend: a GDK_BACKEND
+        // set for this app (x11, say) would stop GTK layer-shell programs
+        // like swaync and wleave from starting.
+        .env_remove("GDK_BACKEND")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -299,11 +304,32 @@ pub(crate) fn stop_matching(binary: &str, needle: &str) {
 }
 
 /// Run a one-off helper command (`notify-send`, `swaync-client -rs`), not waited for.
+/// Start a program that keeps running (a daemon, a terminal the user
+/// watches), detached and reaped when it exits; it is never stopped.
+pub(crate) fn spawn_program(program: &str, args: &[&str]) -> Result<(), String> {
+    let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+    let mut child = spawn_detached(program, &args)?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+/// Run a one-off helper command (it should finish within seconds).
 pub(crate) fn spawn_once(program: &str, args: &[&str]) -> Result<(), String> {
     let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
     let mut child = spawn_detached(program, &args)?;
-    // Reap it in the background so it doesn't linger as a zombie.
+    // Reap it in the background so it doesn't linger as a zombie; a helper
+    // that waits on something that never comes (swaync-client with no
+    // swaync running) is stopped after a few seconds.
     std::thread::spawn(move || {
+        for _ in 0..50 {
+            if !matches!(child.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let _ = child.kill();
         let _ = child.wait();
     });
     Ok(())
@@ -386,6 +412,39 @@ pub(crate) fn config_path(relative: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn programs_that_keep_running_are_not_stopped() {
+        spawn_program("sleep", &["601"]).unwrap();
+        let running = || {
+            running("sleep", None)
+                .into_iter()
+                .filter(|p| {
+                    cmdline(*p).is_some_and(|a| a.get(1).map(String::as_str) == Some("601"))
+                })
+                .collect::<Vec<_>>()
+        };
+        std::thread::sleep(std::time::Duration::from_millis(5600));
+        let left = running();
+        assert_eq!(left.len(), 1, "still running after 5 s");
+        terminate(&left);
+    }
+    #[test]
+    fn one_off_helpers_that_hang_are_stopped() {
+        spawn_once("sleep", &["600"]).unwrap();
+        let running = || {
+            running("sleep", None)
+                .into_iter()
+                .filter(|p| {
+                    cmdline(*p).is_some_and(|a| a.get(1).map(String::as_str) == Some("600"))
+                })
+                .count()
+        };
+        // Give the child a moment to exec before looking for it.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(running(), 1);
+        std::thread::sleep(std::time::Duration::from_millis(5300));
+        assert_eq!(running(), 0, "stopped after about 5 s");
+    }
     #[test]
     fn cpu_ticks_add_user_and_system_time() {
         let stat = "4242 (qs (wrap) x) S 1 4242 4242 0 -1 4194560 900 0 0 0 150 25 0 0 20 0 9 0";

@@ -227,7 +227,7 @@ pub(crate) fn show(host: &gtk::Box) {
         })
         .subtitle(format!(
             "Apply writes layout.json and style.css in {} (backed up first). Open it with a key, e.g. bind = SUPER, Escape, exec, wleave",
-            dir().display()
+            crate::presentation::tilde(&dir().display().to_string())
         ))
         .build();
     let try_button = gtk::Button::builder()

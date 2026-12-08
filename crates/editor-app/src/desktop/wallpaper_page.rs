@@ -146,7 +146,7 @@ pub(crate) fn set_now(o: &Options) -> Result<(), String> {
     }
     let daemon = format!("{client}-daemon");
     if !run::is_running(&daemon) {
-        run::spawn_once(&daemon, &[])?;
+        run::spawn_program(&daemon, &[])?;
         // The daemon needs a moment to create its socket.
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
@@ -587,6 +587,55 @@ pub(crate) fn show(host: &gtk::Box) {
         };
         toast(b, &text);
     });
+}
+
+/// `path` scaled to cover `w` × `h` and cropped to it (centred), or `None`
+/// when it cannot be read. The last few results are kept, so previews that
+/// redraw often decode each picture once per size.
+pub(crate) fn cover_pixbuf(
+    path: &std::path::Path,
+    w: i32,
+    h: i32,
+) -> Option<gtk::gdk_pixbuf::Pixbuf> {
+    type Cached = (
+        std::path::PathBuf,
+        i32,
+        i32,
+        Option<gtk::gdk_pixbuf::Pixbuf>,
+    );
+    thread_local! {
+        static CACHE: std::cell::RefCell<Vec<Cached>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    if w < 1 || h < 1 {
+        return None;
+    }
+    if let Some(hit) = CACHE.with(|c| {
+        c.borrow()
+            .iter()
+            .find(|(p, cw, ch, _)| p == path && *cw == w && *ch == h)
+            .map(|e| e.3.clone())
+    }) {
+        return hit;
+    }
+    let made = (|| {
+        let full = gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(path, w * 2, h * 2, true).ok()?;
+        let f =
+            (f64::from(w) / f64::from(full.width())).max(f64::from(h) / f64::from(full.height()));
+        let (sw, sh) = (
+            ((f64::from(full.width()) * f).ceil() as i32).max(w),
+            ((f64::from(full.height()) * f).ceil() as i32).max(h),
+        );
+        let scaled = full.scale_simple(sw, sh, gtk::gdk_pixbuf::InterpType::Bilinear)?;
+        Some(scaled.new_subpixbuf((sw - w) / 2, (sh - h) / 2, w, h))
+    })();
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        c.push((path.to_path_buf(), w, h, made.clone()));
+        if c.len() > 16 {
+            c.remove(0);
+        }
+    });
+    made
 }
 
 /// `text` centred in a `w` × `h` area, as an empty preview's caption.

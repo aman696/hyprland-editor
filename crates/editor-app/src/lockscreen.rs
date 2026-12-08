@@ -322,7 +322,7 @@ pub(super) fn show(host: &gtk::Box, session: &Shared, window: &adw::ApplicationW
             let description = gtk::Label::builder()
                 .label(format!(
                     "Hyprland's lock screen is hyprlock, configured in {}. Start from hyprlock's own example and adjust it here.",
-                    path.display()
+                    crate::presentation::tilde(&path.display().to_string())
                 ))
                 .wrap(true)
                 .justify(gtk::Justification::Center)

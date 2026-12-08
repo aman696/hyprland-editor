@@ -225,11 +225,11 @@ pub(crate) fn show(host: &gtk::Box) {
         })
         .subtitle(format!(
             "Apply writes style.css and the popup position in {}/config.json (other settings stay; both backed up first).",
-            dir().display()
+            crate::presentation::tilde(&dir().display().to_string())
         ))
         .build();
     let try_button = gtk::ToggleButton::builder()
-        .label("Try")
+        .label(super::bar_page::try_label(run::trial_running("swaync")))
         .tooltip_text("Run a temporary swaync with this design and show a test notification (yours is paused until you stop)")
         .valign(gtk::Align::Center)
         .active(run::trial_running("swaync"))
@@ -256,6 +256,7 @@ pub(crate) fn show(host: &gtk::Box) {
     page.add(&actions);
     test.connect_clicked(|_| test_notification());
     try_button.connect_toggled(|b| {
+        b.set_label(super::bar_page::try_label(b.is_active()));
         if !b.is_active() {
             run::stop_trial("swaync");
             return;

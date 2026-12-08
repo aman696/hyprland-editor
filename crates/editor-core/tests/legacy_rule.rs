@@ -201,3 +201,43 @@ fn native_rule_source_markers_preserve_empty_targets_and_refuse_missing_provenan
     w.legacy_rule_schema_sha256 = Some("0".repeat(64));
     assert!(w.to_json(&c).is_err());
 }
+
+/// Write common rules in both languages to `$HYE_RULE_OUT` (`rules.conf`,
+/// `rules.lua`), for checking with `Hyprland --verify-config`.
+#[test]
+#[ignore = "writes sample rules for checking with a real Hyprland"]
+fn dump_rules_for_hyprland() {
+    let dir = std::path::PathBuf::from(std::env::var("HYE_RULE_OUT").expect("HYE_RULE_OUT"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = "windowrule = match:class ^(pavucontrol)$, float on, size 800 600, center on\n\
+windowrule = match:class ^(firefox)$, workspace 2\n\
+windowrule = match:title ^(Picture-in-Picture)$, float on, pin on, move 20 20, opacity 0.9\n\
+windowrule {\n name = dim-dialogs\n match:class = ^(org\\.gnome\\..*)$\n dim_around = on\n}\n\
+layerrule = match:namespace ^(rofi)$, blur on\n";
+    let doc = legacy::Document::new(source.into(), &catalogue()).unwrap();
+    assert!(
+        doc.rules.unresolved.is_empty(),
+        "{:?}",
+        doc.rules.unresolved
+    );
+    assert_eq!(doc.rules.rules.len(), 5);
+    std::fs::write(
+        dir.join("rules.conf"),
+        codec::export(&doc.rules.rules).unwrap(),
+    )
+    .unwrap();
+    // Lua rules as an import reads them and the rules editor writes them.
+    let lua_source = r#"hl.window_rule({ name = "mixer", match = { class = "^(pavucontrol)$" }, float = true, size = { 800, 600 }, center = true })
+hl.window_rule({ match = { class = "^(firefox)$" }, workspace = "2" })
+hl.window_rule({ match = { title = "^(Picture-in-Picture)$" }, float = true, pin = true, opacity = "0.9" })
+hl.layer_rule({ match = { namespace = "^(rofi)$" }, blur = true })
+"#;
+    let report = hyprland_editor_core::lua::parse(lua_source, BASELINE, &catalogue()).unwrap();
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    assert_eq!(report.rules.len(), 4);
+    std::fs::write(
+        dir.join("rules.lua"),
+        rule::export_lua(&report.rules, BASELINE).unwrap(),
+    )
+    .unwrap();
+}

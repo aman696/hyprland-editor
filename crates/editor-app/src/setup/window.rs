@@ -344,19 +344,6 @@ fn pictures() -> Vec<PathBuf> {
     out
 }
 
-/// `path` scaled to cover `w` × `h` and cropped to it, or `None` when it
-/// cannot be read.
-fn thumbnail(path: &std::path::Path, w: i32, h: i32) -> Option<gtk::gdk_pixbuf::Pixbuf> {
-    let full = gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(path, w * 4, h * 4, true).ok()?;
-    let f = (f64::from(w) / f64::from(full.width())).max(f64::from(h) / f64::from(full.height()));
-    let (sw, sh) = (
-        ((f64::from(full.width()) * f).ceil() as i32).max(w),
-        ((f64::from(full.height()) * f).ceil() as i32).max(h),
-    );
-    let scaled = full.scale_simple(sw, sh, gtk::gdk_pixbuf::InterpType::Bilinear)?;
-    Some(scaled.new_subpixbuf((sw - w) / 2, (sh - h) / 2, w, h))
-}
-
 fn set_wallpaper(path: &str) {
     theme::with(|c| {
         c.design
@@ -379,7 +366,7 @@ fn wallpaper_page() -> adw::PreferencesPage {
     let current = crate::desktop::wallpaper_page::Options::read().image;
     for p in pictures() {
         // A thumbnail decoded at 160 × 90 (cropped to fill), not the full picture.
-        let Some(thumb) = thumbnail(&p, 160, 90) else {
+        let Some(thumb) = crate::desktop::wallpaper_page::cover_pixbuf(&p, 160, 90) else {
             continue;
         };
         let picture = gtk::Picture::for_paintable(&gtk::gdk::Texture::for_pixbuf(&thumb));
@@ -519,7 +506,7 @@ fn install_page(setup: &Rc<RefCell<Setup>>, refresh: Rc<dyn Fn()>) -> adw::Prefe
                 go.connect_clicked(move |b| {
                     let argv = install::in_terminal(&runner, &line);
                     let args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
-                    if let Err(e) = run::spawn_once(&argv[0], &args) {
+                    if let Err(e) = run::spawn_program(&argv[0], &args) {
                         desktop::toast(b, &e);
                     }
                 });
@@ -565,6 +552,17 @@ fn review_page(setup: &Rc<RefCell<Setup>>) -> adw::PreferencesPage {
         theme_page::draw(cr, f64::from(wd), f64::from(ht), &design)
     });
     page.add(&group_with(&area));
+    // The chosen bar style, drawn as its card is.
+    let bar_id = theme::with(|c| c.design.parts.get("bar").and_then(|p| p.design.clone()))
+        .unwrap_or_else(|| DEFAULT_BAR.into());
+    let bar_area = gtk::DrawingArea::builder()
+        .content_width(560)
+        .content_height(120)
+        .build();
+    bar_area.set_draw_func(move |_, cr, wd, ht| {
+        bar_page::draw_preset(cr, f64::from(wd), f64::from(ht), &bar_id)
+    });
+    page.add(&group_with(&bar_area));
     let s = setup.borrow();
     let palette = theme::with(|c| {
         theme::PALETTES
@@ -646,6 +644,7 @@ fn done_page(result: &Finished, undo: Rc<dyn Fn()>, keep: Rc<dyn Fn()>) -> adw::
 /// Open the setup window.
 pub(crate) fn open(parent: &impl IsA<gtk::Window>) -> adw::Window {
     let setup = Rc::new(RefCell::new(Setup::new()));
+    let owner = parent.upcast_ref::<gtk::Window>().downgrade();
     let stack = gtk::Stack::builder()
         .transition_type(gtk::StackTransitionType::SlideLeftRight)
         .vexpand(true)
@@ -697,6 +696,7 @@ pub(crate) fn open(parent: &impl IsA<gtk::Window>) -> adw::Window {
                 step.clone(),
                 button.downgrade(),
             );
+            let owner = owner.clone();
             dialog.connect_response(Some("yes"), move |_, _| {
                 let outcome = finish(&setup.borrow());
                 let (Some(stack), Some(win)) = (stack.upgrade(), window.upgrade()) else {
@@ -704,6 +704,11 @@ pub(crate) fn open(parent: &impl IsA<gtk::Window>) -> adw::Window {
                 };
                 match outcome {
                     Ok(result) => {
+                        // The main window shows the new config (its home
+                        // page offers it as the config found in ~/.config).
+                        if let Some(owner) = owner.upgrade() {
+                            let _ = WidgetExt::activate_action(&owner, "win.import-found", None);
+                        }
                         let backup = result.backup.clone();
                         let undo: Rc<dyn Fn()> = {
                             let win = win.downgrade();

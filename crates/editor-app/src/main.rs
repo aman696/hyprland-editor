@@ -1013,19 +1013,14 @@ fn overview(s: &State) -> theme::Overview {
     );
     counts.insert("session", s.session.get(v).map_or(0, |e| e.entries.len()));
     theme::Overview {
-        found: found_config().map(|p| {
-            let text = p.display().to_string();
-            match std::env::var("HOME") {
-                Ok(home) if !home.is_empty() && text.starts_with(&home) => {
-                    format!("~{}", &text[home.len()..])
-                }
-                _ => text,
-            }
-        }),
+        found: found_config().map(|p| presentation::tilde(&p.display().to_string())),
         backup: scratch::backups_root()
             .and_then(|r| scratch::latest_backup(&r))
-            .map(|b| b.display().to_string()),
-        source: s.source_origins.get(v).map(SourceIdentity::display_path),
+            .map(|b| presentation::tilde(&b.display().to_string())),
+        source: s
+            .source_origins
+            .get(v)
+            .map(|o| presentation::tilde(&o.display_path())),
         counts,
         changes: changes::rows(s).len(),
         // Unresolved `require` calls and no module graph kept yet.

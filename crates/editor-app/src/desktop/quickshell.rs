@@ -333,7 +333,19 @@ fn module(name: &str, look: &Look, bar: &Bar) -> Option<(String, Option<&'static
         }
         _ => return None,
     };
-    Some((body, None))
+    // Hidden while there is nothing to show (no Hyprland workspaces yet, no
+    // focused window, no audio device, an empty tray): in the Pills design
+    // an empty module would still draw its chip.
+    let shown = match name {
+        "hyprland/workspaces" => Some("Hyprland.workspaces.values.length > 0"),
+        "hyprland/window" => Some("Hyprland.activeToplevel !== null"),
+        "pulseaudio" => Some("Pipewire.defaultAudioSink !== null"),
+        "tray" => Some("SystemTray.items.values.length > 0"),
+        "backlight" => Some("backlightMax.text() !== \"\""),
+        "temperature" => Some("thermal.text() !== \"\""),
+        _ => None,
+    };
+    Some((body, shown))
 }
 
 /// The `shell.qml` for `bar` drawn with tokens `t` in `design`.
@@ -729,6 +741,26 @@ mod tests {
         assert!(qml.contains("interval: 600000"));
         assert!(qml.contains("text: custom_my_weatherOut.text.trim()"));
         assert!(unsupported(&bar).is_empty());
+    }
+    #[test]
+    fn modules_with_nothing_to_show_are_hidden() {
+        let mut bar = Bar::default();
+        bar.set_zone(
+            "modules-left",
+            vec!["hyprland/workspaces".into(), "hyprland/window".into()],
+        );
+        bar.set_zone("modules-center", vec![]);
+        bar.set_zone("modules-right", vec!["pulseaudio".into(), "tray".into()]);
+        let qml = shell_qml(&bar, &Tokens::default(), "pills", "x");
+        assert!(balanced(&qml), "{qml}");
+        for shown in [
+            "visible: Hyprland.workspaces.values.length > 0",
+            "visible: Hyprland.activeToplevel !== null",
+            "visible: Pipewire.defaultAudioSink !== null",
+            "visible: SystemTray.items.values.length > 0",
+        ] {
+            assert!(qml.contains(shown), "{shown}");
+        }
     }
     #[test]
     fn submap_and_idle_inhibitor() {

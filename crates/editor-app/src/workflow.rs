@@ -1031,7 +1031,7 @@ pub(super) fn connect_apply(
             Some("Apply to your config?"),
             Some(&format!(
                 "Your draft is written into {}. The current file is backed up beside it first, and Hyprland reloads. You can undo from the notification.",
-                target_path.display()
+                super::presentation::tilde(&target_path.display().to_string())
             )),
         );
         confirm.add_response("cancel", "Cancel");
@@ -2096,6 +2096,11 @@ pub(super) fn test_stock_configs(window: &adw::ApplicationWindow) {
             text.as_str(),
             "{name}: Apply writes the reviewed copy"
         );
+        // Kept for checking with a real Hyprland (`Hyprland --verify-config`).
+        if let Some(dir) = std::env::var_os("HYE_KEEP_APPLIED") {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(std::path::Path::new(&dir).join(name), &written);
+        }
         assert_eq!(
             std::fs::read_dir(root.path())
                 .unwrap()
@@ -2149,6 +2154,10 @@ pub(super) fn test_stock_configs(window: &adw::ApplicationWindow) {
     let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
     review.destroy();
     assert!(text.contains("\"SUPER + T\"") && !text.contains("for i = 1, 10"));
+    if let Some(dir) = std::env::var_os("HYE_KEEP_APPLIED") {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(std::path::Path::new(&dir).join("binds-edited.lua"), &text);
+    }
     // Imports that stop at another file point to where that file can be read.
     for (name, source, hint) in [
         (

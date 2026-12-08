@@ -208,8 +208,8 @@ pub(crate) fn show(host: &gtk::Box) {
         })
         .subtitle(format!(
             "Apply writes {} and selects it in {} (both backed up first).",
-            theme_path().display(),
-            rofi_dir().join("config.rasi").display()
+            crate::presentation::tilde(&theme_path().display().to_string()),
+            crate::presentation::tilde(&rofi_dir().join("config.rasi").display().to_string())
         ))
         .build();
     let try_button = gtk::Button::builder()
@@ -237,6 +237,9 @@ pub(crate) fn show(host: &gtk::Box) {
             let args = [
                 "-show".into(),
                 "drun".into(),
+                // As the written config.rasi names it (rofi shows "drun").
+                "-display-drun".into(),
+                "Apps".into(),
                 "-theme".into(),
                 path.display().to_string(),
             ];

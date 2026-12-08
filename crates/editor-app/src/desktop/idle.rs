@@ -166,7 +166,7 @@ fn load() -> Session {
                 doc: Doc::parse(&new_conf(lua_config())).expect("own config parses"),
                 note: Some(format!(
                     "{} could not be read ({e}); saving replaces it after a backup.",
-                    path.display()
+                    crate::presentation::tilde(&path.display().to_string())
                 )),
                 path,
                 origin: Some(captured.identity),
@@ -176,7 +176,7 @@ fn load() -> Session {
         Err(_) => Session {
             note: Some(format!(
                 "No hypridle config yet; saving creates {}.",
-                path.display()
+                crate::presentation::tilde(&path.display().to_string())
             )),
             doc: Doc::parse(&new_conf(lua_config())).expect("own config parses"),
             path,

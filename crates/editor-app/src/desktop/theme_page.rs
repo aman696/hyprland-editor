@@ -81,7 +81,10 @@ fn file_group(host: &gtk::Box) -> adw::PreferencesGroup {
     group.add(&name_row);
     let saved = adw::ActionRow::builder()
         .title(match &path {
-            Some(p) => format!("Saved in {}", p.display()),
+            Some(p) => format!(
+                "Saved in {}",
+                crate::presentation::tilde(&p.display().to_string())
+            ),
             None => "Not saved to a file".to_owned(),
         })
         .subtitle(
@@ -736,6 +739,20 @@ pub(crate) fn draw(cr: &Context, width: f64, height: f64, design: &Design) {
     let _ = cr.set_source(&wall);
     cr.rectangle(0., 0., width, height);
     let _ = cr.fill();
+    // The chosen wallpaper, when there is one.
+    let image = design
+        .parts
+        .get("wallpaper")
+        .and_then(|p| p.options.get("image"))
+        .and_then(|v| v.as_str())
+        .filter(|p| !p.is_empty());
+    if let Some(pic) = image.and_then(|p| {
+        super::wallpaper_page::cover_pixbuf(std::path::Path::new(p), width as i32, height as i32)
+    }) {
+        use gtk::prelude::GdkCairoContextExt;
+        cr.set_source_pixbuf(&pic, 0., 0.);
+        let _ = cr.paint();
+    }
 
     // Bar along the top.
     let bar = design.resolve("bar");
