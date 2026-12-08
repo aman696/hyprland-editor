@@ -42,7 +42,8 @@ pub(crate) const BUTTONS: [(&str, &str, &str); 6] = [
 /// The command a button runs; logging out ends Hyprland (`hyprctl eval` for Lua configs).
 fn action(label: &str, lua: bool) -> String {
     match label {
-        "lock" => "loginctl lock-session".into(),
+        // As Super+L does: works whether or not hypridle is running.
+        "lock" => "pidof hyprlock || hyprlock".into(),
         "logout" if lua => "hyprctl eval 'hl.dispatch(hl.dsp.exit())'".into(),
         "logout" => "hyprctl dispatch exit".into(),
         "suspend" => "systemctl suspend".into(),

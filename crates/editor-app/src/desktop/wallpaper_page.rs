@@ -147,13 +147,32 @@ pub(crate) fn set_now(o: &Options) -> Result<(), String> {
     let daemon = format!("{client}-daemon");
     if !run::is_running(&daemon) {
         run::spawn_program(&daemon, &[])?;
-        // The daemon needs a moment to create its socket.
-        std::thread::sleep(std::time::Duration::from_millis(500));
     }
-    for args in calls {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        run::spawn_once(client, &args)?;
-    }
+    // A daemon that has just started may take seconds to open its socket
+    // (longer on a busy computer): wait until `query` answers, in the
+    // background, then send the images.
+    std::thread::spawn(move || {
+        let quiet = |args: &[String]| {
+            std::process::Command::new(client)
+                .args(args)
+                .env_remove("GDK_BACKEND")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !quiet(&["query".into()]) {
+            if std::time::Instant::now() > until {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        for args in calls {
+            quiet(&args);
+        }
+    });
     Ok(())
 }
 

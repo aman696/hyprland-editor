@@ -94,8 +94,16 @@ pub(crate) fn apply_pair(dir: &std::path::Path, files: [(&str, &str); 2]) -> Res
 pub(crate) fn apply_now() -> Result<Undo, String> {
     run::stop_trial("swaync");
     let (config, css) = files();
+    let had_config = dir().join("config.json").exists();
     let undo = apply_pair(&dir(), [("config.json", &config), ("style.css", &css)])?;
-    reload();
+    if had_config || !run::is_running("swaync") {
+        reload();
+    } else {
+        // swaync chooses its config file when it starts and reloads that same
+        // file, so one started before this config.json existed keeps the
+        // system default: start it again to pick up the new file.
+        run::restart("swaync")?;
+    }
     Ok(Box::new(move || {
         undo()?;
         reload();

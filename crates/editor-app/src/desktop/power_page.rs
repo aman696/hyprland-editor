@@ -47,18 +47,24 @@ fn buttons() -> Vec<String> {
     }
 }
 
-/// wleave's installed icons: next to its binary (`../share/wleave/icons`), else /usr/share.
+/// wleave's installed icons: next to its binary as found in `PATH`
+/// (`../share/wleave/icons`), then next to the resolved binary, then
+/// /usr/share. The unresolved path comes first: on NixOS it is a profile
+/// (`/run/current-system/sw`) that still works after wleave is updated,
+/// while the resolved one names a store path that is removed later.
 fn icon_dir() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     let binary = std::env::split_paths(&path)
         .map(|d| d.join("wleave"))
         .find(|p| p.is_file())?;
-    let real = std::fs::canonicalize(binary).ok()?;
+    let near = |b: &std::path::Path| Some(b.parent()?.parent()?.join("share/wleave/icons"));
     [
-        real.parent()?.parent()?.join("share/wleave/icons"),
-        PathBuf::from("/usr/share/wleave/icons"),
+        near(&binary),
+        std::fs::canonicalize(&binary).ok().and_then(|r| near(&r)),
+        Some(PathBuf::from("/usr/share/wleave/icons")),
     ]
     .into_iter()
+    .flatten()
     .find(|d| d.is_dir())
 }
 
