@@ -669,7 +669,7 @@ fn editor(
     modifiers_row.set_widget_name("gesture-modifiers");
     let modifiers = gtk::FlowBox::builder()
         .selection_mode(gtk::SelectionMode::None)
-        .min_children_per_line(2)
+        .min_children_per_line(1)
         .max_children_per_line(4)
         .homogeneous(true)
         .margin_top(8)

@@ -312,19 +312,33 @@ pub(super) fn show(host: &gtk::Box, session: &Shared, window: &adw::ApplicationW
                 }
             }
         } else {
-            let page = adw::StatusPage::builder()
-                .icon_name("system-lock-screen-symbolic")
-                .title("No Lock Screen Config Yet")
-                .description(format!(
+            // One scrolling page: the "no config yet" notice, then the idle
+            // settings (their own file, editable without a lock screen).
+            let icon = gtk::Image::from_icon_name("system-lock-screen-symbolic");
+            icon.set_pixel_size(64);
+            icon.add_css_class("dim-label");
+            let title = gtk::Label::new(Some("No Lock Screen Config Yet"));
+            title.add_css_class("title-2");
+            let description = gtk::Label::builder()
+                .label(format!(
                     "Hyprland's lock screen is hyprlock, configured in {}. Start from hyprlock's own example and adjust it here.",
                     path.display()
                 ))
+                .wrap(true)
+                .justify(gtk::Justification::Center)
                 .build();
             let start = gtk::Button::with_label("Start From the Example");
             start.set_halign(gtk::Align::Center);
             start.add_css_class("suggested-action");
             start.add_css_class("pill");
-            page.set_child(Some(&start));
+            start.set_widget_name("lock-start-example");
+            let notice = gtk::Box::new(gtk::Orientation::Vertical, 12);
+            notice.set_margin_top(24);
+            notice.set_margin_bottom(12);
+            notice.append(&icon);
+            notice.append(&title);
+            notice.append(&description);
+            notice.append(&start);
             let (h, s, w) = (host.downgrade(), session.clone(), window.downgrade());
             start.connect_clicked(move |_| {
                 *s.borrow_mut() = Some(Session {
@@ -337,11 +351,13 @@ pub(super) fn show(host: &gtk::Box, session: &Shared, window: &adw::ApplicationW
                     show(&h, &s, &w);
                 }
             });
+            let page = adw::PreferencesPage::new();
+            page.set_vexpand(true);
+            let top = adw::PreferencesGroup::new();
+            top.add(&notice);
+            page.add(&top);
+            page.add(&super::desktop::idle::group());
             host.append(&page);
-            // Idle settings are their own file: editable without a lock screen config.
-            let idle = adw::PreferencesPage::new();
-            idle.add(&super::desktop::idle::group());
-            host.append(&idle);
             return;
         }
     }
@@ -625,7 +641,7 @@ fn design_group(
     let flow = gtk::FlowBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .homogeneous(true)
-        .min_children_per_line(2)
+        .min_children_per_line(1)
         .max_children_per_line(3)
         .row_spacing(8)
         .column_spacing(8)

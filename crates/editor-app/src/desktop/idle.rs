@@ -218,7 +218,7 @@ pub(crate) fn group() -> adw::PreferencesGroup {
     for step in &STEPS {
         let secs = with(|s| timeout(&s.doc, step));
         let row = adw::SpinRow::with_range(0., 600., 0.5);
-        row.set_title(step.title);
+        row.set_title(&format!("{} (minutes)", step.title));
         row.set_digits(1);
         row.set_update_policy(gtk::SpinButtonUpdatePolicy::Always);
         row.set_value(secs.map_or(0., |s| s as f64 / 60.));

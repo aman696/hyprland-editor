@@ -1499,9 +1499,12 @@ fn draw_map(
 ) {
     geometry.borrow_mut().clear();
     if rules.is_empty() {
-        context.set_source_rgb(0.6, 0.6, 0.6);
-        context.move_to(16., 30.);
-        let _ = context.show_text("Add a monitor rule to see its layout.");
+        super::desktop::wallpaper_page::centred_text(
+            context,
+            f64::from(width),
+            f64::from(height),
+            "Add a monitor below to see where it sits",
+        );
         return;
     }
     let mut boxes = vec![];

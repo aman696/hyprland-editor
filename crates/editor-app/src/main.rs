@@ -718,6 +718,9 @@ fn label(text: &str) -> gtk::Label {
         .wrap_mode(gtk::pango::WrapMode::WordChar)
         .xalign(0.)
         .selectable(true)
+        // Not a focus stop: a window's first label would otherwise open with
+        // a text cursor in it.
+        .focusable(false)
         .build()
 }
 
@@ -978,6 +981,14 @@ fn refresh_home(state: &Shared) {
         theme::home(&home, &overview(&state.borrow()));
     }
 }
+/// The Hyprland config in the usual place (`hyprland.lua` first, as
+/// Hyprland itself prefers it), if there is one.
+fn found_config() -> Option<std::path::PathBuf> {
+    ["hypr/hyprland.lua", "hypr/hyprland.conf"]
+        .into_iter()
+        .filter_map(desktop::run::config_path)
+        .find(|p| p.is_file())
+}
 /// What the home page shows: the imported file, entries per editor, changes.
 fn overview(s: &State) -> theme::Overview {
     let v = &s.draft.version;
@@ -1002,6 +1013,15 @@ fn overview(s: &State) -> theme::Overview {
     );
     counts.insert("session", s.session.get(v).map_or(0, |e| e.entries.len()));
     theme::Overview {
+        found: found_config().map(|p| {
+            let text = p.display().to_string();
+            match std::env::var("HOME") {
+                Ok(home) if !home.is_empty() && text.starts_with(&home) => {
+                    format!("~{}", &text[home.len()..])
+                }
+                _ => text,
+            }
+        }),
         backup: scratch::backups_root()
             .and_then(|r| scratch::latest_backup(&r))
             .map(|b| b.display().to_string()),
@@ -1151,7 +1171,7 @@ fn preview_group(
     let group = adw::PreferencesGroup::new();
     group.set_title("Preview");
     group.set_description(Some(
-        "A simulation of the imported (or saved) values against the draft. Use Try Live for the real result.",
+        "A simulation of the imported (or saved) values against the draft. Use Try on Hyprland above, or Live in the header, to see it on your desktop.",
     ));
     let frame = gtk::Frame::new(None);
     frame.set_child(Some(&settings_preview::widget(before, after)));
@@ -1729,8 +1749,27 @@ fn test_scratch_home() {
             .collect()
     };
     theme::home(&panel, &theme::Overview::default());
-    assert!(named("home-start-scratch").is_some());
+    assert!(
+        named("home-setup").is_some(),
+        "the guided setup comes first"
+    );
+    assert!(
+        named("home-start-scratch").is_none(),
+        "Design From Scratch is in the menu"
+    );
     assert!(named("home-old-backup").is_none());
+    assert!(labels().contains(&"Import…".to_string()));
+    theme::home(
+        &panel,
+        &theme::Overview {
+            found: Some("~/.config/hypr/hyprland.lua".into()),
+            ..Default::default()
+        },
+    );
+    assert!(
+        labels().contains(&"Open".to_string()),
+        "a found config opens in one click"
+    );
     theme::home(
         &panel,
         &theme::Overview {
@@ -1739,7 +1778,7 @@ fn test_scratch_home() {
             ..Default::default()
         },
     );
-    assert!(named("home-start-scratch").is_none(), "already designing");
+    assert!(named("home-start-scratch").is_none());
     assert!(labels().contains(&"Make It My Config…".to_string()));
     assert!(named("home-old-backup").is_some());
     assert!(labels().contains(&"Delete Backup…".to_string()));
@@ -2703,6 +2742,34 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
     let source_copy = gtk::Button::with_label("Review Source Copy");
     let what_changes = gtk::Button::with_label("What Changes");
     let use_overrides = gtk::Button::with_label("Use Overrides File");
+    let import_found = gtk::Button::with_label("Open Your Config");
+    {
+        let (win, state, status, version, selection, panel) = (
+            window.downgrade(),
+            state.clone(),
+            status.clone(),
+            version.downgrade(),
+            selection.clone(),
+            panel.clone(),
+        );
+        import_found.connect_clicked(move |_| {
+            let (Some(win), Some(version), Some(path)) =
+                (win.upgrade(), version.upgrade(), found_config())
+            else {
+                return;
+            };
+            workflow::import_path(
+                path,
+                &win,
+                &state,
+                &status,
+                &version,
+                &selection,
+                &panel,
+                "Your config is open: the editors show what it sets.",
+            );
+        });
+    }
     let setup_button = gtk::Button::with_label("Set Up Your Desktop");
     {
         let win = window.downgrade();
@@ -2788,6 +2855,7 @@ fn build(app: &adw::Application) -> adw::ApplicationWindow {
         ("what-changes", &what_changes),
         ("use-overrides", &use_overrides),
         ("setup", &setup_button),
+        ("import-found", &import_found),
         ("start-scratch", &scratch_buttons[0]),
         ("make-mine", &scratch_buttons[1]),
         ("restore-old", &scratch_buttons[2]),

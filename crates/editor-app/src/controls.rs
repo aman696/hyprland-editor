@@ -47,13 +47,9 @@ fn choice_form(
         .as_ref()
         .filter(|v| !choices.iter().any(|c| &c.value == *v))
     {
-        let label = match value {
-            Value::String(t) => t.clone(),
-            other => super::presentation::value_text(other),
-        };
         choices.push(super::choices::Choice {
             value: value.clone(),
-            label: format!("Current: {label}"),
+            label: super::pages::current_label(value),
         });
     }
     let mut labels: Vec<&str> = choices.iter().map(|c| c.label.as_str()).collect();

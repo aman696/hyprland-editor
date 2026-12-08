@@ -217,10 +217,7 @@ fn draw(
     cr.rectangle(0., 0., w, h);
     let _ = cr.fill();
     let Some(img) = image else {
-        cr.set_source_rgba(1., 1., 1., 0.6);
-        cr.set_font_size(13.);
-        cr.move_to(12., h / 2.);
-        let _ = cr.show_text("Choose an image");
+        centred_text(cr, w, h, "Choose an image below to see it here");
         return;
     };
     let (iw, ih) = (img.width() as f64, img.height() as f64);
@@ -590,6 +587,19 @@ pub(crate) fn show(host: &gtk::Box) {
         };
         toast(b, &text);
     });
+}
+
+/// `text` centred in a `w` × `h` area, as an empty preview's caption.
+pub(crate) fn centred_text(cr: &gtk::cairo::Context, w: f64, h: f64, text: &str) {
+    cr.set_source_rgba(1., 1., 1., 0.6);
+    cr.set_font_size(15.);
+    if let Ok(ext) = cr.text_extents(text) {
+        cr.move_to(
+            (w - ext.width()) / 2. - ext.x_bearing(),
+            (h - ext.height()) / 2. - ext.y_bearing(),
+        );
+        let _ = cr.show_text(text);
+    }
 }
 
 #[cfg(test)]

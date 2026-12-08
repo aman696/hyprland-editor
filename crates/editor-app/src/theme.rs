@@ -211,6 +211,9 @@ pub struct Overview {
     pub modules: bool,
     /// The newest backup of old configs (from Make It My Config), if any.
     pub backup: Option<String>,
+    /// A Hyprland config found in the usual place, shown when nothing is
+    /// imported yet.
+    pub found: Option<String>,
 }
 
 fn row(title: &str, subtitle: &str, icon: &str) -> adw::ActionRow {
@@ -257,8 +260,16 @@ pub fn home(panel: &gtk::Box, overview: &Overview) {
     setup.add_suffix(&go);
     setup.set_activatable_widget(Some(&go));
     start.add(&setup);
-    let (status, button, action) = match &overview.source {
-        None => {
+    let (status, button, action) = match (&overview.source, &overview.found) {
+        (None, Some(found)) => {
+            let r = row(
+                "Edit your current config",
+                &format!("Found {found}. Open it so the editors show what you already have."),
+                "document-open-symbolic",
+            );
+            (r, "Open", "win.import-found")
+        }
+        (None, None) => {
             let r = row(
                 "Start with your config",
                 "Import your hyprland.lua or hyprland.conf so the editors show what you already have.",
@@ -266,7 +277,7 @@ pub fn home(panel: &gtk::Box, overview: &Overview) {
             );
             (r, "Import…", "win.import")
         }
-        Some(path) if overview.modules => {
+        (Some(path), _) if overview.modules => {
             let r = row(
                 &format!("{path} is built by code"),
                 "It loads other files the editor cannot read safely. Keep your edits in hyprland-editor.lua, loaded last, and start from the values Hyprland runs now.",
@@ -274,7 +285,7 @@ pub fn home(panel: &gtk::Box, overview: &Overview) {
             );
             (r, "Use Overrides File…", "win.use-overrides")
         }
-        Some(path) if crate::scratch::is_staging(path) => {
+        (Some(path), _) if crate::scratch::is_staging(path) => {
             let r = row(
                 "Designing from scratch",
                 &format!(
@@ -289,7 +300,7 @@ pub fn home(panel: &gtk::Box, overview: &Overview) {
             );
             (r, "Make It My Config…", "win.make-mine")
         }
-        Some(path) if path.ends_with("/hyprland-editor.lua") => {
+        (Some(path), _) if path.ends_with("/hyprland-editor.lua") => {
             let r = row(
                 "Editing your overrides (hyprland-editor.lua)",
                 &format!(
@@ -304,7 +315,7 @@ pub fn home(panel: &gtk::Box, overview: &Overview) {
             );
             (r, "What Changes…", "win.what-changes")
         }
-        Some(path) => {
+        (Some(path), _) => {
             let r = row(
                 &format!("Editing {path}"),
                 &match overview.changes {
@@ -326,24 +337,8 @@ pub fn home(panel: &gtk::Box, overview: &Overview) {
     status.add_suffix(&go);
     status.set_activatable_widget(Some(&go));
     start.add(&status);
-    if overview
-        .source
-        .as_deref()
-        .is_none_or(|p| !crate::scratch::is_staging(p))
-    {
-        let r = row(
-            "Design from scratch",
-            "Start from Hyprland's own default config and build your desktop from there. Nothing changes until you make it your config.",
-            "document-new-symbolic",
-        );
-        r.set_widget_name("home-start-scratch");
-        let go = gtk::Button::with_label("Start From Scratch…");
-        go.set_valign(gtk::Align::Center);
-        go.set_action_name(Some("win.start-scratch"));
-        r.add_suffix(&go);
-        r.set_activatable_widget(Some(&go));
-        start.add(&r);
-    }
+    // Design From Scratch lives in the main menu; Set Up Your Desktop is
+    // the guided way to start fresh.
     if let Some(backup) = &overview.backup {
         let r = row(
             "Your old configs are in a backup",

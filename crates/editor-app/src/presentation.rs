@@ -135,6 +135,10 @@ pub fn bridge(window: &adw::ApplicationWindow, name: &str, button: &gtk::Button)
 }
 pub fn menu_model() -> gtk::gio::Menu {
     let menu = gtk::gio::Menu::new();
+    let start = gtk::gio::Menu::new();
+    start.append(Some("Set Up Your Desktop…"), Some("win.setup"));
+    start.append(Some("Design From Scratch…"), Some("win.start-scratch"));
+    menu.append_section(None, &start);
     let files = gtk::gio::Menu::new();
     files.append(Some("Animation Studio"), Some("win.animation-studio"));
     files.append(Some("Try Draft on Hyprland"), Some("win.try-live"));

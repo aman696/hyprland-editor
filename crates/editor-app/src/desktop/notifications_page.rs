@@ -165,7 +165,7 @@ pub(crate) fn show(host: &gtk::Box) {
     let flow = gtk::FlowBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .homogeneous(true)
-        .min_children_per_line(2)
+        .min_children_per_line(1)
         .max_children_per_line(3)
         .row_spacing(8)
         .column_spacing(8)

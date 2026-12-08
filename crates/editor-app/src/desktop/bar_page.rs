@@ -378,7 +378,7 @@ fn design_group(host: &gtk::Box, changed: &Rc<dyn Fn()>) -> adw::PreferencesGrou
     let flow = gtk::FlowBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .homogeneous(true)
-        .min_children_per_line(2)
+        .min_children_per_line(1)
         .max_children_per_line(5)
         .row_spacing(8)
         .column_spacing(8)
@@ -447,7 +447,7 @@ fn program_row(host: &gtk::Box, program: Program) -> adw::ComboRow {
     let names = ["Quickshell", "Waybar"];
     let row = adw::ComboRow::builder()
         .title("Draw the Bar With")
-        .subtitle("Quickshell draws any design; Waybar is the common choice for simple bars")
+        .subtitle("Quickshell draws any design; Waybar is simpler")
         .model(&gtk::StringList::new(&names))
         .selected(match program {
             Program::Quickshell => 0,

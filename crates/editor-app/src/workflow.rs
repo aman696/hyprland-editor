@@ -4589,7 +4589,7 @@ pub(super) fn test_legacy_variable_editing(parent: &adw::ApplicationWindow) {
 
 /// Read `path` and make it the draft (the edited source), then say `done`.
 #[allow(clippy::too_many_arguments)]
-fn import_path(
+pub(super) fn import_path(
     path: PathBuf,
     win: &adw::ApplicationWindow,
     state: &Shared,

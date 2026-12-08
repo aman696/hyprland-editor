@@ -585,7 +585,7 @@ fn palette_group(host: &gtk::Box) -> adw::PreferencesGroup {
     let flow = gtk::FlowBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .homogeneous(true)
-        .min_children_per_line(2)
+        .min_children_per_line(1)
         .max_children_per_line(6)
         .row_spacing(8)
         .column_spacing(8)

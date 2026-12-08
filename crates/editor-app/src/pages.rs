@@ -418,7 +418,7 @@ pub(super) fn control_row(
         {
             choices.push(super::choices::Choice {
                 value: v.clone(),
-                label: format!("Current: {}", presentation::value_text(v)),
+                label: current_label(v),
             });
         }
         let labels: Vec<&str> = choices.iter().map(|c| c.label.as_str()).collect();
@@ -829,12 +829,22 @@ fn preview_group(state: &Shared) -> adw::PreferencesGroup {
     };
     let group = adw::PreferencesGroup::builder()
         .title("Preview")
-        .description("A simulation of your config against the draft. Use Try on Hyprland in the header for the real thing.")
+        .description("A simulation of your config against the draft. Turn on Live in the header to see it on your desktop.")
         .build();
     let frame = gtk::Frame::new(None);
     frame.set_child(Some(&settings_preview::widget(before_look, after)));
     group.add(&frame);
     group
+}
+
+/// How a value that is none of a setting's choices is shown in its list:
+/// an empty one is Hyprland's default, not "Empty".
+pub(super) fn current_label(v: &Value) -> String {
+    match v {
+        Value::String(t) if t.is_empty() => "Default".into(),
+        Value::String(t) => format!("Current: {t}"),
+        other => format!("Current: {}", presentation::value_text(other)),
+    }
 }
 
 #[cfg(test)]
@@ -887,5 +897,18 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod current_label_tests {
+    use super::*;
+    #[test]
+    fn an_empty_value_reads_as_the_default() {
+        assert_eq!(current_label(&Value::String(String::new())), "Default");
+        assert_eq!(
+            current_label(&Value::String("flat".into())),
+            "Current: flat"
+        );
     }
 }
