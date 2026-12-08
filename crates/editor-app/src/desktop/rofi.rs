@@ -112,6 +112,9 @@ pub(crate) fn rasi(id: &str, t: &Tokens) -> String {
     out
 }
 
+/// A new `config.rasi`: the app list is called "Apps", not rofi's mode name.
+pub(crate) const NEW_CONFIG: &str = "configuration {\n  display-drun: \"Apps\";\n}\n";
+
 /// `config.rasi` with its `@theme` line pointing at `theme` (added when missing).
 pub(crate) fn select_theme(config: &str, theme: &str) -> String {
     let line = format!("@theme \"{theme}\"");
@@ -285,6 +288,12 @@ pub(crate) fn draw(cr: &gtk::cairo::Context, w: f64, h: f64, id: &str, t: &Token
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_new_config_names_the_app_list_plainly() {
+        let text = select_theme(NEW_CONFIG, "t.rasi");
+        assert!(text.starts_with("configuration {\n  display-drun: \"Apps\";\n}\n"));
+        assert!(text.ends_with("@theme \"t.rasi\"\n"));
+    }
     #[test]
     fn every_design_is_a_balanced_theme_using_the_tokens() {
         for d in &DESIGNS {

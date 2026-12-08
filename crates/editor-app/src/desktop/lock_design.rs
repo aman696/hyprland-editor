@@ -183,7 +183,11 @@ pub(crate) fn draw(cr: &gtk::cairo::Context, w: f64, h: f64, id: &str, t: &Token
     cr.rectangle(0., 0., w, h);
     let _ = cr.fill();
     let l = layout(id);
-    let s = w / 640.;
+    // The layout is for a 16:9 screen: fit one into the box, centred.
+    let s = (w / 640.).min(h / 360.);
+    let _ = cr.save();
+    cr.translate((w - 640. * s) / 2., (h - 360. * s) / 2.);
+    let (w, h) = (640. * s, 360. * s);
     let place = |align: &str, valign: &str, (x, y): (i64, i64), bw: f64, bh: f64| {
         let px = match align {
             "left" => x as f64 * s,
@@ -222,6 +226,7 @@ pub(crate) fn draw(cr: &gtk::cairo::Context, w: f64, h: f64, id: &str, t: &Token
     set(&t.border);
     cr.set_line_width((t.border_width as f64 * s).max(1.));
     let _ = cr.stroke();
+    let _ = cr.restore();
 }
 
 #[cfg(test)]

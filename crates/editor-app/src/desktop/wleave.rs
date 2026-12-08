@@ -90,6 +90,8 @@ pub(crate) fn layout(
         "column-spacing": "12px",
         "row-spacing": "12px",
         "close-on-lost-focus": true,
+        // wleave 0.7 otherwise shows "Wleave 0.7.0. Missing or broken icons?".
+        "no-version-info": true,
         "buttons": list,
     });
     if id == "row" {
@@ -189,6 +191,7 @@ mod tests {
                 .map(|b| b["label"].as_str().unwrap())
                 .collect();
             assert_eq!(labels, ["lock", "shutdown"]);
+            assert_eq!(v["no-version-info"], true, "no version footer");
             assert!(
                 v["buttons"][0].get("icon").is_none(),
                 "no icon folder, no icon"

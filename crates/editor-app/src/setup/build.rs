@@ -14,6 +14,9 @@ pub(crate) struct Look {
     pub gaps_out: u32,
     pub border: u32,
     pub rounding: u32,
+    /// The desktop colour behind windows (shown where no wallpaper is set,
+    /// instead of Hyprland's own default wallpaper and logo).
+    pub background: String,
 }
 
 impl Look {
@@ -31,6 +34,10 @@ impl Look {
             gaps_out: t.gap,
             border: t.border_width,
             rounding: t.radius,
+            background: crate::desktop::theme::hex(&t.background).map_or_else(
+                || "rgb(111111)".into(),
+                |(h, _)| format!("rgb({})", &h[1..]),
+            ),
         }
     }
 }
@@ -87,13 +94,14 @@ pub(crate) fn config_text(
             ));
         }
         add.push_str(&format!(
-            "hl.config({{\n    general = {{\n        gaps_in = {},\n        gaps_out = {},\n        border_size = {},\n        col = {{\n            active_border = {},\n            inactive_border = {},\n        }},\n    }},\n    decoration = {{\n        rounding = {},\n    }},\n}})\n",
+            "hl.config({{\n    general = {{\n        gaps_in = {},\n        gaps_out = {},\n        border_size = {},\n        col = {{\n            active_border = {},\n            inactive_border = {},\n        }},\n    }},\n    decoration = {{\n        rounding = {},\n    }},\n    misc = {{\n        background_color = {},\n        force_default_wallpaper = 0,\n        disable_hyprland_logo = true,\n        disable_splash_rendering = true,\n    }},\n}})\n",
             look.gaps_in,
             look.gaps_out,
             look.border,
             lua_string(&look.active),
             lua_string(&look.inactive),
-            look.rounding
+            look.rounding,
+            lua_string(&look.background)
         ));
         for command in start {
             add.push_str(&format!(
@@ -118,8 +126,8 @@ pub(crate) fn config_text(
             add.push_str(&format!("bind = $mainMod, {key}, exec, {command}\n"));
         }
         add.push_str(&format!(
-            "general {{\n    gaps_in = {}\n    gaps_out = {}\n    border_size = {}\n    col.active_border = {}\n    col.inactive_border = {}\n}}\ndecoration {{\n    rounding = {}\n}}\n",
-            look.gaps_in, look.gaps_out, look.border, look.active, look.inactive, look.rounding
+            "general {{\n    gaps_in = {}\n    gaps_out = {}\n    border_size = {}\n    col.active_border = {}\n    col.inactive_border = {}\n}}\ndecoration {{\n    rounding = {}\n}}\nmisc {{\n    background_color = {}\n    force_default_wallpaper = 0\n    disable_hyprland_logo = true\n    disable_splash_rendering = true\n}}\n",
+            look.gaps_in, look.gaps_out, look.border, look.active, look.inactive, look.rounding, look.background
         ));
         for command in start {
             add.push_str(&format!("exec-once = {command}\n"));
@@ -182,6 +190,25 @@ mod tests {
             made.session.draft.entries.len(),
             base.session.draft.entries.len() + 1
         );
+    }
+    /// Write the setup's config in both languages to `$HYE_SETUP_OUT` (for
+    /// `Hyprland --verify-config`; run with `--ignored`).
+    #[test]
+    #[ignore = "writes sample configs for checking with a real Hyprland"]
+    fn dump_setup_configs() {
+        let dir = std::path::PathBuf::from(std::env::var("HYE_SETUP_OUT").expect("HYE_SETUP_OUT"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let start = ["waybar".to_string(), "swaync".into()];
+        for (lua, name) in [(true, "hyprland.lua"), (false, "hyprland.conf")] {
+            let text = config_text(
+                &crate::scratch::stock(lua),
+                lua,
+                &choices(),
+                &look(),
+                &start,
+            );
+            std::fs::write(dir.join(name), text).unwrap();
+        }
     }
     #[test]
     fn quotes_survive() {

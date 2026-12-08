@@ -6,6 +6,9 @@ use crate::scratch;
 use adw::prelude::*;
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
+/// The bar the setup uses unless one is picked.
+const DEFAULT_BAR: &str = "floating";
+
 /// Draws a card's picture at the given width and height.
 type Paint = Box<dyn Fn(&gtk::cairo::Context, f64, f64)>;
 /// The step builder, kept so pages can rebuild themselves.
@@ -39,13 +42,23 @@ pub(crate) struct Finished {
     pub problems: Vec<String>,
 }
 
-/// The first design of `part` unless one is chosen already.
+/// The first design of `part` (and its program) unless one is chosen
+/// already, as picking its first card on that part's page does.
 fn ensure_design(part: &str) {
-    let first = theme::presets(part).next().map(|p| p.id);
+    use crate::desktop::{rofi, swaync, wleave};
+    let (first, program) = match part {
+        "launcher" => (rofi::DESIGNS[0].id, "rofi"),
+        "notifications" => (swaync::DESIGNS[0].id, "swaync"),
+        "power" => (wleave::DESIGNS[0].id, "wleave"),
+        _ => return,
+    };
     theme::with(|c| {
         let p = c.design.part(part);
         if p.design.is_none() {
-            p.design = first.map(Into::into);
+            p.design = Some(first.into());
+        }
+        if p.program.is_none() {
+            p.program = Some(program.into());
         }
     });
 }
@@ -65,6 +78,9 @@ fn write(relative: &str, text: &str) -> Result<(), String> {
 pub(crate) fn finish(setup: &Setup) -> Result<Finished, String> {
     for part in ["launcher", "notifications", "power"] {
         ensure_design(part);
+    }
+    if theme::with(|c| c.design.parts.get("bar").and_then(|p| p.design.clone())).is_none() {
+        bar_page::choose(DEFAULT_BAR);
     }
     theme::save_now();
     let (_, mut problems, _) = theme_page::apply_parts(&theme_page::applicable());
@@ -93,7 +109,7 @@ pub(crate) fn finish(setup: &Setup) -> Result<Finished, String> {
         .map(|(_, command)| command)
         .collect();
     let text = build::config_text(
-        scratch::stock(lua),
+        &scratch::stock(lua),
         lua,
         &setup.choices,
         &build::Look::from_tokens(&theme::resolved("hyprland")),
@@ -220,29 +236,59 @@ fn apps_page(setup: &Rc<RefCell<Setup>>) -> adw::PreferencesPage {
         };
         let row = adw::ComboRow::builder().title(title).build();
         row.set_widget_name(&format!("setup-app-{kind:?}").to_lowercase());
+        // Installed apps, the current choice if it is not one of them, and
+        // "Other…" to type any app's command.
         let mut commands: Vec<String> = found.iter().map(|a| a.command.to_string()).collect();
         let mut names: Vec<String> = found.iter().map(|a| a.name.to_string()).collect();
-        if found.is_empty() {
-            // Nothing installed: keep the default and say so.
+        if !commands.contains(&current) {
             commands.push(current.clone());
-            names.push(format!("{current} — {}", w::NOT_INSTALLED));
+            names.push(format!(
+                "{} — {}",
+                apps::name_of(&current),
+                w::NOT_INSTALLED
+            ));
         }
+        names.push(w::OTHER_APP.into());
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         row.set_model(Some(&gtk::StringList::new(&names)));
         row.set_selected(commands.iter().position(|c| *c == current).unwrap_or(0) as u32);
-        let setup = setup.clone();
-        row.connect_selected_notify(move |r| {
-            let Some(command) = commands.get(r.selected() as usize).cloned() else {
-                return;
-            };
-            let mut s = setup.borrow_mut();
-            match kind {
-                apps::Kind::Terminal => s.choices.terminal = command,
-                apps::Kind::Browser => s.choices.browser = command,
-                apps::Kind::Files => s.choices.files = command,
+        let other = adw::EntryRow::builder()
+            .title(w::OTHER_COMMAND)
+            .show_apply_button(true)
+            .visible(false)
+            .build();
+        other.set_widget_name(&format!("setup-app-{kind:?}-other").to_lowercase());
+        let choose = {
+            let setup = setup.clone();
+            move |command: String| {
+                let mut s = setup.borrow_mut();
+                match kind {
+                    apps::Kind::Terminal => s.choices.terminal = command,
+                    apps::Kind::Browser => s.choices.browser = command,
+                    apps::Kind::Files => s.choices.files = command,
+                }
+            }
+        };
+        {
+            let (choose, other) = (choose.clone(), other.downgrade());
+            row.connect_selected_notify(move |r| {
+                let picked = commands.get(r.selected() as usize).cloned();
+                if let Some(other) = other.upgrade() {
+                    other.set_visible(picked.is_none());
+                }
+                if let Some(command) = picked {
+                    choose(command);
+                }
+            });
+        }
+        other.connect_apply(move |e| {
+            let text = e.text().trim().to_string();
+            if !text.is_empty() {
+                choose(text);
             }
         });
         group.add(&row);
+        group.add(&other);
     }
     page.add(&group);
     let keys = adw::PreferencesGroup::builder().title(w::SHORTCUTS).build();
@@ -261,12 +307,11 @@ fn apps_page(setup: &Rc<RefCell<Setup>>) -> adw::PreferencesPage {
 fn bar_page_widget() -> adw::PreferencesPage {
     let page = page(w::BAR, w::BAR_HELP);
     let current = theme::with(|c| c.design.parts.get("bar").and_then(|p| p.design.clone()))
-        .unwrap_or_default();
+        .unwrap_or_else(|| DEFAULT_BAR.into());
     let items = theme::presets("bar")
         .map(|p| {
-            let mut design = theme::with(|c| c.design.clone());
-            design.part("bar").design = Some(p.id.into());
-            let paint: Paint = Box::new(move |cr, wd, ht| theme_page::draw(cr, wd, ht, &design));
+            let id = p.id;
+            let paint: Paint = Box::new(move |cr, wd, ht| bar_page::draw_preset(cr, wd, ht, id));
             (p.id.to_string(), p.title.to_string(), paint)
         })
         .collect();
@@ -299,6 +344,19 @@ fn pictures() -> Vec<PathBuf> {
     out
 }
 
+/// `path` scaled to cover `w` × `h` and cropped to it, or `None` when it
+/// cannot be read.
+fn thumbnail(path: &std::path::Path, w: i32, h: i32) -> Option<gtk::gdk_pixbuf::Pixbuf> {
+    let full = gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(path, w * 4, h * 4, true).ok()?;
+    let f = (f64::from(w) / f64::from(full.width())).max(f64::from(h) / f64::from(full.height()));
+    let (sw, sh) = (
+        ((f64::from(full.width()) * f).ceil() as i32).max(w),
+        ((f64::from(full.height()) * f).ceil() as i32).max(h),
+    );
+    let scaled = full.scale_simple(sw, sh, gtk::gdk_pixbuf::InterpType::Bilinear)?;
+    Some(scaled.new_subpixbuf((sw - w) / 2, (sh - h) / 2, w, h))
+}
+
 fn set_wallpaper(path: &str) {
     theme::with(|c| {
         c.design
@@ -320,8 +378,11 @@ fn wallpaper_page() -> adw::PreferencesPage {
     let mut lead: Option<gtk::ToggleButton> = None;
     let current = crate::desktop::wallpaper_page::Options::read().image;
     for p in pictures() {
-        let picture = gtk::Picture::for_filename(&p);
-        picture.set_content_fit(gtk::ContentFit::Cover);
+        // A thumbnail decoded at 160 × 90 (cropped to fill), not the full picture.
+        let Some(thumb) = thumbnail(&p, 160, 90) else {
+            continue;
+        };
+        let picture = gtk::Picture::for_paintable(&gtk::gdk::Texture::for_pixbuf(&thumb));
         picture.set_size_request(160, 90);
         let text = p.display().to_string();
         let button = gtk::ToggleButton::builder()
@@ -482,7 +543,18 @@ fn install_page(setup: &Rc<RefCell<Setup>>, refresh: Rc<dyn Fn()>) -> adw::Prefe
     page
 }
 
-fn review_page(setup: &Rc<RefCell<Setup>>, make: Rc<dyn Fn(&gtk::Button)>) -> adw::PreferencesPage {
+/// An app's name, and that it is not installed when it is not.
+fn app_line(command: &str) -> String {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let binary = command.split_whitespace().next().unwrap_or(command);
+    if tools::installed_in(binary, &path) {
+        apps::name_of(command)
+    } else {
+        format!("{} — {}", apps::name_of(command), w::NOT_INSTALLED)
+    }
+}
+
+fn review_page(setup: &Rc<RefCell<Setup>>) -> adw::PreferencesPage {
     let page = page(w::REVIEW, w::REVIEW_HELP);
     let design = theme::with(|c| c.design.clone());
     let area = gtk::DrawingArea::builder()
@@ -502,7 +574,8 @@ fn review_page(setup: &Rc<RefCell<Setup>>, make: Rc<dyn Fn(&gtk::Button)>) -> ad
     });
     let bar = theme::with(|c| c.design.parts.get("bar").and_then(|p| p.design.clone()))
         .and_then(|id| theme::preset("bar", &id).map(|p| p.title))
-        .unwrap_or("Floating");
+        .or_else(|| theme::preset("bar", DEFAULT_BAR).map(|p| p.title))
+        .unwrap_or_default();
     let wallpaper = crate::desktop::wallpaper_page::Options::read().image;
     let lock = lock_design::DESIGNS
         .iter()
@@ -512,9 +585,9 @@ fn review_page(setup: &Rc<RefCell<Setup>>, make: Rc<dyn Fn(&gtk::Button)>) -> ad
     summary.set_widget_name("setup-summary");
     for (title, value) in [
         (w::LOOK_SHORT, palette.to_string()),
-        (w::TERMINAL, apps::name_of(&s.choices.terminal)),
-        (w::BROWSER, apps::name_of(&s.choices.browser)),
-        (w::FILES, apps::name_of(&s.choices.files)),
+        (w::TERMINAL, app_line(&s.choices.terminal)),
+        (w::BROWSER, app_line(&s.choices.browser)),
+        (w::FILES, app_line(&s.choices.files)),
         (w::BAR_SHORT, bar.to_string()),
         (
             w::WALLPAPER_SHORT,
@@ -536,13 +609,6 @@ fn review_page(setup: &Rc<RefCell<Setup>>, make: Rc<dyn Fn(&gtk::Button)>) -> ad
         );
     }
     page.add(&summary);
-    let go = gtk::Button::with_label(w::MAKE_MINE);
-    go.set_widget_name("setup-make-mine");
-    go.add_css_class("suggested-action");
-    go.add_css_class("pill");
-    go.set_halign(gtk::Align::Center);
-    go.connect_clicked(move |b| make(b));
-    page.add(&group_with(&go));
     page
 }
 
@@ -593,11 +659,16 @@ pub(crate) fn open(parent: &impl IsA<gtk::Window>) -> adw::Window {
     let step = gtk::Label::new(None);
     let back = gtk::Button::with_label(w::BACK);
     let next = gtk::Button::with_label(w::NEXT);
+    let make_button = gtk::Button::with_label(w::MAKE_MINE);
+    make_button.set_widget_name("setup-make-mine");
+    make_button.add_css_class("suggested-action");
+    make_button.set_visible(false);
     back.set_widget_name("setup-back");
     next.set_widget_name("setup-next");
     next.add_css_class("suggested-action");
     let at = Rc::new(std::cell::Cell::new(0usize));
     const STEPS: usize = 7;
+    const INSTALL_STEP: usize = 5;
     // Pages are built when shown, so each one reflects the earlier choices.
     let show: ShowCell = Rc::default();
     let make: Rc<dyn Fn(&gtk::Button)> = {
@@ -606,7 +677,7 @@ pub(crate) fn open(parent: &impl IsA<gtk::Window>) -> adw::Window {
             stack.downgrade(),
             window.downgrade(),
             back.downgrade(),
-            next.downgrade(),
+            make_button.downgrade(),
             step.downgrade(),
         );
         Rc::new(move |button: &gtk::Button| {
@@ -696,15 +767,15 @@ pub(crate) fn open(parent: &impl IsA<gtk::Window>) -> adw::Window {
         })
     };
     {
-        let (setup, stack_w, step_w, back_w, next_w, at, show_cell, make) = (
+        let (setup, stack_w, step_w, back_w, next_w, make_w, at, show_cell) = (
             setup.clone(),
             stack.downgrade(),
             step.downgrade(),
             back.downgrade(),
             next.downgrade(),
+            make_button.downgrade(),
             at.clone(),
             show.clone(),
-            make.clone(),
         );
         let f: Rc<dyn Fn(usize)> = Rc::new(move |n: usize| {
             let Some(stack) = stack_w.upgrade() else {
@@ -727,7 +798,7 @@ pub(crate) fn open(parent: &impl IsA<gtk::Window>) -> adw::Window {
                 3 => wallpaper_page(),
                 4 => lock_page(&setup),
                 5 => install_page(&setup, refresh),
-                _ => review_page(&setup, make.clone()),
+                _ => review_page(&setup),
             };
             page.set_widget_name(&format!("setup-step-{n}"));
             if let Some(old) = stack.child_by_name("step") {
@@ -748,13 +819,21 @@ pub(crate) fn open(parent: &impl IsA<gtk::Window>) -> adw::Window {
             if let Some(b) = next_w.upgrade() {
                 b.set_visible(n + 1 < STEPS);
             }
+            // The last step's button takes Next's place.
+            if let Some(b) = make_w.upgrade() {
+                b.set_visible(n + 1 == STEPS);
+            }
         });
         *show.borrow_mut() = Some(f);
     }
     let go = |delta: isize| {
         let (show, at) = (show.clone(), at.clone());
         move |_: &gtk::Button| {
-            let n = (at.get() as isize + delta).clamp(0, STEPS as isize - 1) as usize;
+            let mut n = (at.get() as isize + delta).clamp(0, STEPS as isize - 1) as usize;
+            // Nothing to install: the install step is passed over.
+            if n == INSTALL_STEP && install::needed().is_empty() {
+                n = (n as isize + delta).clamp(0, STEPS as isize - 1) as usize;
+            }
             let f = show.borrow().clone();
             if let Some(f) = f {
                 f(n);
@@ -763,6 +842,7 @@ pub(crate) fn open(parent: &impl IsA<gtk::Window>) -> adw::Window {
     };
     back.connect_clicked(go(-1));
     next.connect_clicked(go(1));
+    make_button.connect_clicked(move |b| make(b));
     let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     bottom.set_margin_top(8);
     bottom.set_margin_bottom(8);
@@ -774,6 +854,7 @@ pub(crate) fn open(parent: &impl IsA<gtk::Window>) -> adw::Window {
     bottom.append(&step);
     bottom.append(&back);
     bottom.append(&next);
+    bottom.append(&make_button);
     let view = adw::ToolbarView::new();
     view.add_top_bar(&adw::HeaderBar::new());
     view.set_content(Some(&stack));
@@ -834,7 +915,9 @@ pub(crate) fn test_window(parent: &adw::ApplicationWindow) {
         .unwrap()
         .downcast::<gtk::Button>()
         .unwrap();
-    for n in 1..7 {
+    // The install step shows only when something is missing.
+    let skip_install = install::needed().is_empty();
+    for n in (1..7).filter(|n| !(skip_install && *n == 5)) {
         next.emit_clicked();
         settle();
         assert!(
@@ -844,9 +927,26 @@ pub(crate) fn test_window(parent: &adw::ApplicationWindow) {
         crate::test_support::capture(&window, &format!(".setup-{}.png", n + 1));
     }
     assert!(!next.is_visible(), "no Next on the last step");
+    assert!(
+        find(&root, "setup-make-mine").unwrap().is_visible(),
+        "the last step's button is in the bottom bar"
+    );
     assert!(find(&root, "setup-summary").is_some());
     let setup = Setup::new();
     let result = finish(&setup).expect("finished");
+    // Launcher, notifications and power menu get their first design.
+    for (part, program) in [
+        ("launcher", "rofi"),
+        ("notifications", "swaync"),
+        ("power", "wleave"),
+    ] {
+        let (design, prog) = theme::with(|c| {
+            let p = c.design.part(part);
+            (p.design.clone(), p.program.clone())
+        });
+        assert!(design.is_some(), "{part} has a design");
+        assert_eq!(prog.as_deref(), Some(program));
+    }
     let config = dir.path().join("config/hypr");
     let main = std::fs::read_to_string(config.join("hyprland.conf")).unwrap();
     assert!(

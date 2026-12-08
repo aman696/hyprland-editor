@@ -16,13 +16,39 @@ const STOCK_LUA: &str = include_str!("../../editor-core/tests/fixtures/stock/hyp
 const STOCK_CONF: &str =
     include_str!("../../editor-core/tests/fixtures/stock/hyprland-0.52.2.conf");
 
-/// Hyprland's default config, Lua or `.conf`.
-pub(crate) fn stock(lua: bool) -> &'static str {
+/// Lines of the 0.52.2 `.conf` example that Hyprland 0.53+ rejects, and
+/// their current form (checked with `Hyprland --verify-config`, 0.55.4).
+const CONF_UPDATES: [(&str, &str); 4] = [
+    (
+        "    pseudotile = true # Master switch for pseudotiling. Enabling is bound to mainMod + P in the keybinds section below\n",
+        "",
+    ),
+    (
+        "bind = $mainMod, J, togglesplit, # dwindle",
+        "bind = $mainMod, J, layoutmsg, togglesplit # dwindle",
+    ),
+    (
+        "windowrule = suppressevent maximize, class:.*",
+        "windowrule = match:class .*, suppress_event maximize",
+    ),
+    (
+        "windowrule = nofocus,class:^$,title:^$,xwayland:1,floating:1,fullscreen:0,pinned:0",
+        "windowrule = match:class ^$, match:title ^$, match:xwayland true, match:float true, match:fullscreen false, match:pin false, no_focus on",
+    ),
+];
+
+/// Hyprland's default config, Lua or `.conf` (the latter with its pre-0.53
+/// lines in their current form, so Hyprland reports no errors).
+pub(crate) fn stock(lua: bool) -> String {
     if lua {
-        STOCK_LUA
-    } else {
-        STOCK_CONF
+        return STOCK_LUA.to_string();
     }
+    let mut text = STOCK_CONF.to_string();
+    for (old, new) in CONF_UPDATES {
+        debug_assert!(text.contains(old), "{old}");
+        text = text.replacen(old, new, 1);
+    }
+    text
 }
 
 /// Files the app manages itself: Make It My Config leaves them in place.
@@ -61,11 +87,7 @@ pub(crate) fn create_staging(config: &Path) -> Result<PathBuf, String> {
     if path.exists() {
         return Ok(path);
     }
-    let text = if path.extension().is_some_and(|e| e == "lua") {
-        STOCK_LUA
-    } else {
-        STOCK_CONF
-    };
+    let text = stock(path.extension().is_some_and(|e| e == "lua"));
     std::fs::create_dir_all(path.parent().unwrap_or(config)).map_err(|e| e.to_string())?;
     std::fs::write(&path, text).map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
     Ok(path)
@@ -250,6 +272,16 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, f).unwrap();
         }
+    }
+    #[test]
+    fn the_conf_base_has_no_old_lines() {
+        let text = stock(false);
+        for (old, _) in CONF_UPDATES {
+            assert!(!text.contains(old), "{old}");
+        }
+        assert!(text.contains("layoutmsg, togglesplit"));
+        assert!(!text.contains("pseudotile = true"));
+        assert_eq!(stock(true), STOCK_LUA);
     }
     #[test]
     fn staging_follows_the_config_language() {

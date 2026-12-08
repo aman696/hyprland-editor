@@ -298,6 +298,26 @@ fn apply_layout(bar: &mut Bar, preset: &theme::Preset) {
     }
 }
 
+/// Draw bar design `id` as its card shows it (the current bar with that
+/// design's layout), at `w` × `h`.
+pub(crate) fn draw_preset(cr: &gtk::cairo::Context, w: f64, h: f64, id: &str) {
+    let Some(p) = theme::preset("bar", id) else {
+        return;
+    };
+    let mut bar = with(|s| s.bar.clone()).unwrap_or_else(default_bar);
+    apply_layout(&mut bar, p);
+    let tokens = theme::with(|c| {
+        let mut d = c.design.clone();
+        d.part("bar").design = Some(id.into());
+        d.resolve("bar")
+    });
+    let style = Style {
+        design: id.into(),
+        ..Style::from_tokens(&tokens)
+    };
+    waybar::draw(cr, w, h, &bar, &style);
+}
+
 /// Make the Quickshell bar design `id` the chosen bar (as clicking its card
 /// does), for the guided setup.
 pub(crate) fn choose(id: &str) {

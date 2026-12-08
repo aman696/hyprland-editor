@@ -47,6 +47,8 @@ pub(crate) const KEEP: &str = "Keep It";
 pub(crate) const UNDO: &str = "Undo";
 pub(crate) const FAILED: &str = "Nothing was changed";
 
+pub(crate) const OTHER_APP: &str = "Other…";
+pub(crate) const OTHER_COMMAND: &str = "Type the command that opens it";
 pub(crate) const LOOK_SHORT: &str = "Look";
 pub(crate) const BAR_SHORT: &str = "Bar";
 pub(crate) const WALLPAPER_SHORT: &str = "Wallpaper";
@@ -132,6 +134,8 @@ pub(crate) const ALL: &[&str] = &[
     LOOK_SHORT,
     BAR_SHORT,
     WALLPAPER_SHORT,
+    OTHER_APP,
+    OTHER_COMMAND,
 ];
 
 /// Config terms a newcomer should never meet on the guided path.

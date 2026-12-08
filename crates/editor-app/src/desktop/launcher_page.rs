@@ -59,7 +59,9 @@ pub(crate) fn apply_files(
     config: &std::path::Path,
 ) -> Result<Undo, String> {
     let written = run::write_config(theme_file, origin(theme_file).as_ref(), &rasi())?;
-    let current = std::fs::read_to_string(config).unwrap_or_default();
+    // A new config.rasi names the app list in plain words (rofi shows its
+    // mode name, "drun", otherwise); an existing one is only re-pointed.
+    let current = std::fs::read_to_string(config).unwrap_or_else(|_| rofi::NEW_CONFIG.to_string());
     let selected = rofi::select_theme(&current, &theme_file.display().to_string());
     let undo_theme = {
         let (path, backup, identity) = (
