@@ -87,6 +87,7 @@ pub(crate) fn config_text(
             ("B", c.browser.as_str()),
             ("L", "hyprlock"),
             ("Escape", "wleave"),
+            ("N", "swaync-client -t -sw"),
         ] {
             add.push_str(&format!(
                 "hl.bind(mainMod .. \" + {key}\", hl.dsp.exec_cmd({}))\n",
@@ -122,6 +123,7 @@ pub(crate) fn config_text(
             ("B", c.browser.as_str()),
             ("L", "hyprlock"),
             ("Escape", "wleave"),
+            ("N", "swaync-client -t -sw"),
         ] {
             add.push_str(&format!("bind = $mainMod, {key}, exec, {command}\n"));
         }
@@ -170,7 +172,7 @@ mod tests {
             "{:?}",
             made.diagnostics
         );
-        assert_eq!(made.bindings.binds.len(), base.bindings.binds.len() + 3);
+        assert_eq!(made.bindings.binds.len(), base.bindings.binds.len() + 4);
         assert!(made.session.entries.len() > base.session.entries.len());
     }
     #[test]
@@ -184,7 +186,7 @@ mod tests {
         assert_eq!(made.bindings.unresolved, base.bindings.unresolved);
         assert_eq!(
             made.bindings.draft.entries.len(),
-            base.bindings.draft.entries.len() + 3
+            base.bindings.draft.entries.len() + 4
         );
         assert_eq!(
             made.session.draft.entries.len(),

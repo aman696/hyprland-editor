@@ -79,6 +79,7 @@ pub(crate) const SHORTCUT_LIST: &[(&str, &str)] = &[
         "Super + left or right mouse button",
         "Drag to move or resize a window",
     ),
+    ("Super + N", "Show your notifications"),
     ("Super + L", "Lock the screen"),
     (
         "Super + Escape",
