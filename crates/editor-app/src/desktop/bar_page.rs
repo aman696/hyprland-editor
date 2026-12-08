@@ -136,7 +136,7 @@ fn load() -> Session {
             if program == Program::Waybar {
                 notes.push(format!(
                     "No Waybar config yet; Apply creates {}.",
-                    config_path.display()
+                    crate::presentation::tilde(&config_path.display().to_string())
                 ));
             }
             (None, None)

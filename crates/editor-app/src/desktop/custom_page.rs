@@ -1971,7 +1971,10 @@ fn apply_now() -> Result<String, String> {
         run::restart_matching("quickshell", &bar, &["-p".into(), bar.clone()])?;
         let mut text = "Applied with your bar (one Quickshell process)".to_string();
         if let Some(b) = written.backup {
-            text.push_str(&format!("; the old file is kept as {}", b.display()));
+            text.push_str(&format!(
+                "; the old file is kept as {}",
+                crate::presentation::tilde(&b.display().to_string())
+            ));
         }
         if let Some(own) = earlier {
             text.push_str(&format!(
@@ -1991,7 +1994,10 @@ fn apply_now() -> Result<String, String> {
     let dir = dir.display().to_string();
     run::restart_matching("quickshell", &dir, &["-p".into(), dir.clone()])?;
     Ok(match written.backup {
-        Some(b) => format!("Applied; the old file is kept as {}", b.display()),
+        Some(b) => format!(
+            "Applied; the old file is kept as {}",
+            crate::presentation::tilde(&b.display().to_string())
+        ),
         None => "Applied".into(),
     })
 }

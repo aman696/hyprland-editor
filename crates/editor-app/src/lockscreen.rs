@@ -720,9 +720,12 @@ fn save_session(session: &Shared) -> Result<String, String> {
     let message = match written.backup {
         Some(backup) => format!(
             "Lock screen saved; the previous file is at {}",
-            backup.display()
+            crate::presentation::tilde(&backup.display().to_string())
         ),
-        None => format!("Lock screen created at {}", s.path.display()),
+        None => format!(
+            "Lock screen created at {}",
+            crate::presentation::tilde(&s.path.display().to_string())
+        ),
     };
     s.origin = Some(written.identity);
     s.dirty = false;

@@ -286,8 +286,8 @@ fn connect_replace(
             Some(&format!("Replace {name}?")),
             Some(&format!(
                 "The reviewed copy is written to {}.\nThe current file is first copied to {}.{via}\n\nIf the file changed since it was imported, nothing is written.",
-                target.path.display(),
-                target.backup_name(&stamp, 0).display()
+                crate::presentation::tilde(&target.path.display().to_string()),
+                crate::presentation::tilde(&target.backup_name(&stamp, 0).display().to_string())
             )),
         );
         confirm.add_response("cancel", "Cancel");
@@ -311,8 +311,8 @@ fn connect_replace(
                     });
                     status.set_text(&format!(
                         "Replaced {}; the previous file is at {}.",
-                        target.path.display(),
-                        backup.display()
+                        crate::presentation::tilde(&target.path.display().to_string()),
+                        crate::presentation::tilde(&backup.display().to_string())
                     ));
                     toasts.add_toast(replaced_toast(&target, backup, &toasts, &status));
                 }
