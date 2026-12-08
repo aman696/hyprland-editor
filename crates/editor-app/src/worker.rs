@@ -696,9 +696,9 @@ fn execute(
                 std::thread::sleep(Duration::from_millis(10))
             }
             Ok(None) => {
-                break child
-                    .stop()
-                    .and(Err("Parser exceeded its wall-clock budget".into()));
+                break child.stop().and(Err(
+                    "Reading the config took too long and was stopped. Try again.".into(),
+                ));
             }
             Err(e) => {
                 break child.stop().and(Err(e));

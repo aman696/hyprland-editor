@@ -19,7 +19,8 @@ use std::{
 };
 const MAX_REQUEST: usize = 10 * MAX_DOCUMENT_BYTES;
 const MAX_RESPONSE: usize = projection::wire::MAX_RESULT_BYTES;
-const DEADLINE: Duration = Duration::from_secs(3);
+// A guard against a stuck worker, not a speed target (see capture_worker).
+const DEADLINE: Duration = Duration::from_secs(15);
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
@@ -248,7 +249,7 @@ fn exchange(
     loop {
         cancellation.check()?;
         if start.elapsed() >= deadline {
-            return Err("Projection exceeded its wall-clock budget".into());
+            return Err("Preparing the editors took too long and was stopped. Try again.".into());
         }
         if let Some(pipe) = input.as_mut() {
             match pipe.write(&bytes[written..]) {
@@ -489,7 +490,7 @@ mod tests {
             }
             let error = task.join().unwrap().unwrap_err();
             assert!(
-                error.contains(if cancel { "cancelled" } else { "wall-clock" }),
+                error.contains(if cancel { "cancelled" } else { "took too long" }),
                 "{error}"
             );
             let mut status = 0;

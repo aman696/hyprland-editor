@@ -102,7 +102,7 @@ fn wall_deadline_kills_and_reaps_the_owned_sleeping_child() {
         pid.set(child);
         ready(read, write);
     });
-    assert!(result.err().unwrap().contains("wall-clock"));
+    assert!(result.err().unwrap().contains("took too long"));
     assert!(start.elapsed() < Duration::from_secs(6));
     reaped(pid.get());
 }

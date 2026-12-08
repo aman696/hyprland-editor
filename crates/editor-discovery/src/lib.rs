@@ -126,7 +126,11 @@ struct ReadSession {
     _socket_pin: fs::File,
     process_pin: fs::File,
     identity: SessionIdentity,
-    executable: (u64, u64, u64, i64, i64),
+    /// The executable file's identity, or `None` when the process hides it
+    /// (a compositor started with extra capabilities, as NixOS's
+    /// `programs.hyprland` wrapper does, is not dumpable: its `/proc/<pid>/exe`
+    /// cannot be read by the same user).
+    executable: Option<(u64, u64, u64, i64, i64)>,
 }
 fn error() -> String {
     std::io::Error::last_os_error().to_string()
@@ -351,33 +355,62 @@ impl ReadSession {
         }
         let ticks = start_ticks(pid)?;
         let exe_path = PathBuf::from(format!("/proc/{pid}/exe"));
-        let target = fs::read_link(&exe_path).map_err(|e| e.to_string())?;
-        #[cfg(not(test))]
-        if !target
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(is_hyprland_executable)
-        {
-            return Err("Socket peer is not a recognized Hyprland executable".into());
-        }
-        #[cfg(test)]
-        let _ = target;
-        let mut file = fs::File::open(exe_path).map_err(|e| e.to_string())?;
-        let meta = file.metadata().map_err(|e| e.to_string())?;
-        if !meta.is_file() || meta.len() > 128 * 1024 * 1024 {
-            return Err(
-                "Compositor executable cannot be fingerprinted within the size budget".into(),
-            );
-        }
-        let mut digest = Sha256::new();
-        let mut buffer = [0; 65536];
-        loop {
-            let count = file.read(&mut buffer).map_err(|e| e.to_string())?;
-            if count == 0 {
-                break;
+        let (binary_sha256, executable) = match fs::read_link(&exe_path) {
+            Ok(target) => {
+                #[cfg(not(test))]
+                if !target
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(is_hyprland_executable)
+                {
+                    return Err("Socket peer is not a recognized Hyprland executable".into());
+                }
+                #[cfg(test)]
+                let _ = target;
+                let mut file = fs::File::open(&exe_path).map_err(|e| e.to_string())?;
+                let meta = file.metadata().map_err(|e| e.to_string())?;
+                if !meta.is_file() || meta.len() > 128 * 1024 * 1024 {
+                    return Err(
+                        "Compositor executable cannot be fingerprinted within the size budget"
+                            .into(),
+                    );
+                }
+                let mut digest = Sha256::new();
+                let mut buffer = [0; 65536];
+                loop {
+                    let count = file.read(&mut buffer).map_err(|e| e.to_string())?;
+                    if count == 0 {
+                        break;
+                    }
+                    digest.update(&buffer[..count]);
+                }
+                (
+                    format!("{:x}", digest.finalize()),
+                    Some((
+                        meta.dev(),
+                        meta.ino(),
+                        meta.len(),
+                        meta.mtime(),
+                        meta.mtime_nsec(),
+                    )),
+                )
             }
-            digest.update(&buffer[..count]);
-        }
+            // A protected (non-dumpable) compositor: its name still identifies
+            // it, and the pinned process, start time, socket and peer
+            // credentials are still checked on every request.
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                let comm = fs::read_to_string(format!("/proc/{pid}/comm"))
+                    .map_err(|_| "Compositor process is not visible in this environment")?;
+                #[cfg(not(test))]
+                if !is_hyprland_comm(comm.trim()) {
+                    return Err("Socket peer is not a recognized Hyprland executable".into());
+                }
+                #[cfg(test)]
+                let _ = comm;
+                ("unavailable: protected process".into(), None)
+            }
+            Err(e) => return Err(e.to_string()),
+        };
         let identity = SessionIdentity {
             signature: signature.into(),
             pid,
@@ -387,15 +420,8 @@ impl ReadSession {
                 .map_err(|e| e.to_string())?
                 .trim()
                 .into(),
-            binary_sha256: format!("{:x}", digest.finalize()),
+            binary_sha256,
         };
-        let executable = (
-            meta.dev(),
-            meta.ino(),
-            meta.len(),
-            meta.mtime(),
-            meta.mtime_nsec(),
-        );
         let session = Self {
             path,
             socket,
@@ -417,17 +443,19 @@ impl ReadSession {
         if ready != 0 {
             return Err("Pinned compositor process exited or became unverifiable".into());
         }
-        let meta = fs::metadata(format!("/proc/{}/exe", self.identity.pid))
-            .map_err(|_| "Compositor executable changed")?;
-        if (
-            meta.dev(),
-            meta.ino(),
-            meta.len(),
-            meta.mtime(),
-            meta.mtime_nsec(),
-        ) != self.executable
-        {
-            return Err("Compositor executable changed; discard the snapshot".into());
+        if let Some(executable) = self.executable {
+            let meta = fs::metadata(format!("/proc/{}/exe", self.identity.pid))
+                .map_err(|_| "Compositor executable changed")?;
+            if (
+                meta.dev(),
+                meta.ino(),
+                meta.len(),
+                meta.mtime(),
+                meta.mtime_nsec(),
+            ) != executable
+            {
+                return Err("Compositor executable changed; discard the snapshot".into());
+            }
         }
         if socket_id(&self.path)? != self.socket
             || start_ticks(self.identity.pid)? != self.identity.start_ticks
@@ -615,6 +643,12 @@ pub fn snapshot_with_fallback(
         values,
         unknown_settings: unknown,
     })
+}
+/// A process name (`/proc/<pid>/comm`, cut to 15 bytes by the kernel) of
+/// Hyprland: `Hyprland`, or Nix's wrapper `.Hyprland-wrapped` as `.Hyprland-wrapp`.
+fn is_hyprland_comm(comm: &str) -> bool {
+    let base = comm.trim_start_matches('.');
+    is_hyprland_executable(base) || base.starts_with("Hyprland-wrap")
 }
 /// `Hyprland`, `hyprland`, and wrapper spellings such as Nix's `.Hyprland-wrapped`.
 fn is_hyprland_executable(name: &str) -> bool {
@@ -911,6 +945,16 @@ mod tests {
         }
         for name in ["sh", "Hyprlandx", "evil-Hyprland", ".Hyprland-wrapped-x"] {
             assert!(!is_hyprland_executable(name), "{name}");
+        }
+    }
+    #[test]
+    fn protected_hyprland_processes_are_recognised_by_name() {
+        // /proc/<pid>/comm keeps 15 bytes: Nix's wrapper reads `.Hyprland-wrapp`.
+        for comm in ["Hyprland", ".Hyprland-wrapp", "hyprland"] {
+            assert!(is_hyprland_comm(comm), "{comm}");
+        }
+        for comm in ["sh", "Hyprlandx", "evil-Hyprland", ".evil-wrapped"] {
+            assert!(!is_hyprland_comm(comm), "{comm}");
         }
     }
     #[test]

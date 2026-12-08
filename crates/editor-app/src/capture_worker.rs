@@ -18,7 +18,9 @@ use std::{
 
 const MAX_REQUEST: usize = 32 * 1024;
 const MAX_RESPONSE: usize = 8 * MAX_DOCUMENT_BYTES;
-const DEADLINE: Duration = Duration::from_secs(3);
+// A guard against a stuck reader, not a speed target: slow or busy
+// computers can take several seconds on a large config.
+const DEADLINE: Duration = Duration::from_secs(15);
 static BUSY: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 pub(super) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -363,7 +365,8 @@ fn run(request: Request, budget: Duration) -> Result<Response, String> {
         if start.elapsed() >= budget {
             quarantine(child, reader, writer, lease);
             return Err(
-                "Source capture exceeded its wall-clock budget; cleanup continues separately"
+                "Reading the config took too long and was stopped. Try again; if it keeps \
+                 happening, the file may be very large or the computer very busy."
                     .into(),
             );
         }
@@ -416,7 +419,7 @@ mod tests {
         let error = run(Request::Stop, Duration::from_millis(150))
             .err()
             .unwrap();
-        assert!(error.contains("wall-clock"), "{error}");
+        assert!(error.contains("took too long"), "{error}");
         assert!(start.elapsed() < Duration::from_secs(2));
         let limit = Instant::now() + Duration::from_secs(2);
         while BUSY.load(Ordering::Acquire) && Instant::now() < limit {
