@@ -24,6 +24,8 @@ pub(crate) const WALLPAPER_HELP: &str =
     "Pictures from your Pictures folder, or any image you choose.";
 pub(crate) const NO_PICTURES: &str =
     "No pictures in your Pictures folder yet. Choose an image below, or go on: your background will be a plain colour from your look.";
+pub(crate) const NIXOS_NOTE: &str =
+    "This installs them for your account. To keep them with your system, add them to environment.systemPackages in /etc/nixos/configuration.nix instead.";
 pub(crate) const CHOOSE_IMAGE: &str = "Choose an Image…";
 pub(crate) const LOCK: &str = "Lock screen";
 pub(crate) const LOCK_HELP: &str =
@@ -106,6 +108,7 @@ pub(crate) const ALL: &[&str] = &[
     WALLPAPER,
     WALLPAPER_HELP,
     NO_PICTURES,
+    NIXOS_NOTE,
     CHOOSE_IMAGE,
     LOCK,
     LOCK_HELP,

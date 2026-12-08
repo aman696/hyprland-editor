@@ -497,6 +497,9 @@ fn install_page(setup: &Rc<RefCell<Setup>>, refresh: Rc<dyn Fn()>) -> adw::Prefe
     let actions = adw::PreferencesGroup::new();
     if let Some(line) = line {
         let row = adw::ActionRow::builder().title(w::INSTALL_ALL).build();
+        if tools::distro() == tools::Distro::NixOs {
+            row.set_subtitle(w::NIXOS_NOTE);
+        }
         let go = gtk::Button::with_label(w::INSTALL_ALL);
         go.add_css_class("suggested-action");
         go.set_valign(gtk::Align::Center);
