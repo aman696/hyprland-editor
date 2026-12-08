@@ -2350,7 +2350,8 @@ pub(super) fn test_source_persistence(window: &adw::ApplicationWindow) {
         &selection,
         &panel,
     );
-    assert!(state.borrow().dirty());
+    // Opened and not changed: closing loses nothing, so no warning.
+    assert!(!state.borrow().dirty());
     connect_save_at(&button, window, &state, &status, Some(root.clone()));
     let wait = || {
         let start = Instant::now();

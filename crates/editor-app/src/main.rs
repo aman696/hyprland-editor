@@ -228,7 +228,20 @@ impl State {
             )
     }
     fn dirty(&self) -> bool {
-        self.dirty_version(&self.draft.version) || self.drafts.keys().any(|v| self.dirty_version(v))
+        let current = &self.draft.version;
+        // A config opened and not changed since has nothing to lose: its file
+        // still holds every value. (Captured dependency files are kept only
+        // in the draft, so they still count.)
+        let untouched_import = self.imported.contains_key(current)
+            && !self.source_graphs.contains_key(current)
+            && self.legacy_include_files.is_none()
+            && changes::rows(self).is_empty();
+        (self.dirty_version(current) && !untouched_import)
+            || self
+                .drafts
+                .keys()
+                .filter(|v| *v != current)
+                .any(|v| self.dirty_version(v))
     }
     fn remember(&mut self, id: &str) -> Result<(), String> {
         self.undo.field(id, self.draft.values.get(id).cloned())?;
