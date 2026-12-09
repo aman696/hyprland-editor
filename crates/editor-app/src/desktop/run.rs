@@ -103,6 +103,11 @@ pub(crate) fn is_running(binary: &str) -> bool {
     !running(binary, None).is_empty()
 }
 
+/// Stop every running instance of `binary` (this user's).
+pub(crate) fn stop_running(binary: &str) {
+    terminate(&running(binary, None));
+}
+
 fn terminate(pids: &[i32]) {
     for &pid in pids {
         unsafe { libc::kill(pid, libc::SIGTERM) };

@@ -1,6 +1,6 @@
 //! The Set Up Your Desktop window: one page per step, Back / Next, and a
 //! last step that makes the result the user's desktop (old files backed up).
-use super::{apps, build, install, words as w};
+use super::{apps, build, conflicts, install, words as w};
 use crate::desktop::{self, bar_page, idle, lock_design, run, theme, theme_page, tools};
 use crate::scratch;
 use adw::prelude::*;
@@ -22,6 +22,8 @@ pub(crate) struct Setup {
     pub lock: String,
     pub lock_min: u64,
     pub off_min: u64,
+    /// Turn off programs that do the same job (another bar, ...) on apply.
+    pub turn_off: bool,
 }
 
 impl Setup {
@@ -31,6 +33,7 @@ impl Setup {
             lock: lock_design::DESIGNS[0].id.into(),
             lock_min: 5,
             off_min: 10,
+            turn_off: true,
         }
     }
 }
@@ -503,24 +506,10 @@ fn install_page(setup: &Rc<RefCell<Setup>>, refresh: Rc<dyn Fn()>) -> adw::Prefe
         let go = gtk::Button::with_label(w::INSTALL_ALL);
         go.add_css_class("suggested-action");
         go.set_valign(gtk::Align::Center);
-        let terminal = setup.borrow().choices.terminal.clone();
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let runner = [terminal.as_str()]
-            .into_iter()
-            .chain(apps::known(apps::Kind::Terminal).iter().map(|a| a.command))
-            .chain(["xterm"])
-            .find(|t| tools::installed_in(t.split_whitespace().next().unwrap_or(t), &path))
-            .map(str::to_string);
-        match runner {
+        match terminal_runner(&setup.borrow()) {
             Some(runner) => {
                 let line = line.clone();
-                go.connect_clicked(move |b| {
-                    let argv = install::in_terminal(&runner, &line);
-                    let args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
-                    if let Err(e) = run::spawn_program(&argv[0], &args) {
-                        desktop::toast(b, &e);
-                    }
-                });
+                go.connect_clicked(move |b| run_in_terminal(b, &runner, &line));
                 row.add_suffix(&go);
             }
             None => {
@@ -538,7 +527,119 @@ fn install_page(setup: &Rc<RefCell<Setup>>, refresh: Rc<dyn Fn()>) -> adw::Prefe
     again.connect_activated(move |_| refresh());
     actions.add(&again);
     page.add(&actions);
+    let found = conflicts::found();
+    if !found.is_empty() {
+        page.add(&conflicts_group(setup, &found));
+    }
     page
+}
+
+/// The terminal that runs install and remove commands: the chosen one,
+/// else any known terminal that is installed, else xterm.
+fn terminal_runner(setup: &Setup) -> Option<String> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    [setup.choices.terminal.as_str()]
+        .into_iter()
+        .chain(apps::known(apps::Kind::Terminal).iter().map(|a| a.command))
+        .chain(["xterm"])
+        .find(|t| tools::installed_in(t.split_whitespace().next().unwrap_or(t), &path))
+        .map(str::to_string)
+}
+
+/// Run `line` in a terminal the user watches.
+fn run_in_terminal(anchor: &impl IsA<gtk::Widget>, runner: &str, line: &str) {
+    let argv = install::in_terminal(runner, line);
+    let args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
+    if let Err(e) = run::spawn_program(&argv[0], &args) {
+        desktop::toast(anchor, &e);
+    }
+}
+
+/// Programs that do the same job as a part of the new desktop: turn them
+/// off (the default) or uninstall them.
+fn conflicts_group(
+    setup: &Rc<RefCell<Setup>>,
+    found: &[conflicts::Conflict],
+) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title(w::CONFLICTS)
+        .description(w::CONFLICTS_HELP)
+        .build();
+    group.set_widget_name("setup-conflicts");
+    for c in found {
+        let role = match c.role {
+            conflicts::Role::Bar => w::ROLE_BAR,
+            conflicts::Role::Notifications => w::ROLE_NOTIFICATIONS,
+            conflicts::Role::Wallpaper => w::ROLE_WALLPAPER,
+            conflicts::Role::Idle => w::ROLE_IDLE,
+        };
+        let subtitle = if c.running {
+            format!("{role} · {}", w::RUNNING_NOW)
+        } else {
+            role.to_string()
+        };
+        group.add(
+            &adw::ActionRow::builder()
+                .title(c.tool.name)
+                .subtitle(subtitle)
+                .build(),
+        );
+    }
+    let off = adw::SwitchRow::builder()
+        .title(w::TURN_OFF)
+        .subtitle(w::TURN_OFF_HELP)
+        .active(setup.borrow().turn_off)
+        .build();
+    off.set_widget_name("setup-turn-off");
+    {
+        let setup = setup.clone();
+        off.connect_active_notify(move |row| setup.borrow_mut().turn_off = row.is_active());
+    }
+    group.add(&off);
+    let tools: Vec<_> = found.iter().map(|c| c.tool).collect();
+    let distro = tools::distro();
+    if let (Some(line), Some(runner)) = (
+        conflicts::remove_command(&tools, distro).0,
+        terminal_runner(&setup.borrow()),
+    ) {
+        let row = adw::ActionRow::builder()
+            .title(w::UNINSTALL)
+            .subtitle(if distro == tools::Distro::NixOs {
+                w::UNINSTALL_NIXOS
+            } else {
+                w::UNINSTALL_HELP
+            })
+            .build();
+        let button = gtk::Button::with_label(w::UNINSTALL_BUTTON);
+        button.add_css_class("destructive-action");
+        button.set_valign(gtk::Align::Center);
+        button.set_widget_name("setup-uninstall");
+        button.connect_clicked(move |b| {
+            let Some(win) = b.root().and_downcast::<gtk::Window>() else {
+                return;
+            };
+            let dialog = adw::MessageDialog::new(
+                Some(&win),
+                Some(w::UNINSTALL_TITLE),
+                Some(&format!("{}\n\n{line}", w::UNINSTALL_BODY)),
+            );
+            dialog.add_response("cancel", w::CANCEL);
+            dialog.add_response("remove", w::UNINSTALL_BUTTON);
+            dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+            dialog.set_default_response(Some("cancel"));
+            dialog.set_close_response("cancel");
+            let (runner, line, anchor) = (runner.clone(), line.clone(), b.downgrade());
+            dialog.connect_response(Some("remove"), move |_, _| {
+                if let Some(anchor) = anchor.upgrade() {
+                    run_in_terminal(&anchor, &runner, &line);
+                }
+            });
+            dialog.present();
+        });
+        row.add_suffix(&button);
+        group.add(&row);
+    }
+    group
 }
 
 /// An app's name, and that it is not installed when it is not.
@@ -614,6 +715,19 @@ fn review_page(setup: &Rc<RefCell<Setup>>) -> adw::PreferencesPage {
             &adw::ActionRow::builder()
                 .title(title)
                 .subtitle(gtk::glib::markup_escape_text(&value))
+                .build(),
+        );
+    }
+    let turned_off: Vec<&str> = if s.turn_off {
+        conflicts::found().iter().map(|c| c.tool.name).collect()
+    } else {
+        vec![]
+    };
+    if !turned_off.is_empty() {
+        summary.add(
+            &adw::ActionRow::builder()
+                .title(w::TURNED_OFF)
+                .subtitle(gtk::glib::markup_escape_text(&turned_off.join(", ")))
                 .build(),
         );
     }
@@ -716,6 +830,13 @@ pub(crate) fn open(parent: &impl IsA<gtk::Window>) -> adw::Window {
                 match outcome {
                     Ok(result) => {
                         crate::studio::reload_after_write(&win);
+                        // Programs doing the same job would show a second bar
+                        // or answer notifications: turn them off if asked.
+                        let turned_off = if setup.borrow().turn_off {
+                            conflicts::turn_off(&conflicts::found())
+                        } else {
+                            vec![]
+                        };
                         // hypridle reads its config only when it starts, and
                         // Hyprland starts it only at login: start it now.
                         if tools::installed(&tools::HYPRIDLE) {
@@ -735,6 +856,7 @@ pub(crate) fn open(parent: &impl IsA<gtk::Window>) -> adw::Window {
                                 let Some(config) = scratch::config_dir() else {
                                     return;
                                 };
+                                conflicts::turn_back_on(&turned_off);
                                 let text = match scratch::restore(&config, &backup) {
                                     Ok(_) => {
                                         if let Some(win) = win.upgrade() {
@@ -855,7 +977,10 @@ pub(crate) fn open(parent: &impl IsA<gtk::Window>) -> adw::Window {
         move |_: &gtk::Button| {
             let mut n = (at.get() as isize + delta).clamp(0, STEPS as isize - 1) as usize;
             // Nothing to install: the install step is passed over.
-            if n == INSTALL_STEP && install::needed(&setup.borrow().choices).is_empty() {
+            if n == INSTALL_STEP
+                && install::needed(&setup.borrow().choices).is_empty()
+                && conflicts::found().is_empty()
+            {
                 n = (n as isize + delta).clamp(0, STEPS as isize - 1) as usize;
             }
             let f = show.borrow().clone();
@@ -940,7 +1065,8 @@ pub(crate) fn test_window(parent: &adw::ApplicationWindow) {
         .downcast::<gtk::Button>()
         .unwrap();
     // The install step shows only when something is missing.
-    let skip_install = install::needed(&Setup::new().choices).is_empty();
+    let skip_install =
+        install::needed(&Setup::new().choices).is_empty() && conflicts::found().is_empty();
     for n in (1..7).filter(|n| !(skip_install && *n == 5)) {
         next.emit_clicked();
         settle();
@@ -948,6 +1074,10 @@ pub(crate) fn test_window(parent: &adw::ApplicationWindow) {
             find(&root, &format!("setup-step-{n}")).is_some(),
             "step {n}"
         );
+        if n == 5 && !conflicts::found().is_empty() {
+            assert!(find(&root, "setup-conflicts").is_some(), "conflicts listed");
+            assert!(find(&root, "setup-turn-off").is_some());
+        }
         crate::test_support::capture(&window, &format!(".setup-{}.png", n + 1));
     }
     assert!(!next.is_visible(), "no Next on the last step");

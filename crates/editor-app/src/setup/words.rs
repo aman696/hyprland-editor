@@ -26,13 +26,34 @@ pub(crate) const NO_PICTURES: &str =
     "No pictures in your Pictures folder yet. Choose an image below, or go on: your background will be a plain colour from your look.";
 pub(crate) const NIXOS_NOTE: &str =
     "This installs them for your account. To keep them with your system, add them to environment.systemPackages in /etc/nixos/configuration.nix instead.";
+pub(crate) const CONFLICTS: &str = "Programs that would get in the way";
+pub(crate) const CONFLICTS_HELP: &str =
+    "These do the same job as a part of your new desktop. With both running you would see two bars or two wallpapers, or notifications would go to the wrong program.";
+pub(crate) const ROLE_BAR: &str = "Another bar";
+pub(crate) const ROLE_NOTIFICATIONS: &str = "Another notification program";
+pub(crate) const ROLE_WALLPAPER: &str = "Another wallpaper program";
+pub(crate) const ROLE_IDLE: &str = "Another program that locks the screen when idle";
+pub(crate) const TURNED_OFF: &str = "Turned off";
+pub(crate) const RUNNING_NOW: &str = "running now";
+pub(crate) const TURN_OFF: &str = "Turn them off";
+pub(crate) const TURN_OFF_HELP: &str =
+    "When you apply, stop them and keep them from starting when you log in. They stay installed, and Undo turns them back on.";
+pub(crate) const UNINSTALL: &str = "Uninstall them";
+pub(crate) const UNINSTALL_BUTTON: &str = "Uninstall…";
+pub(crate) const UNINSTALL_HELP: &str =
+    "Removes them from this computer. Skip this if another desktop you use needs them.";
+pub(crate) const UNINSTALL_NIXOS: &str =
+    "Removes the ones installed for your account. Ones listed in /etc/nixos/configuration.nix stay until you remove them there.";
+pub(crate) const UNINSTALL_TITLE: &str = "Uninstall these programs?";
+pub(crate) const UNINSTALL_BODY: &str =
+    "A terminal opens and runs this command. Type your password there if it asks. Undo cannot bring them back; you would install them again.";
 pub(crate) const CHOOSE_IMAGE: &str = "Choose an Image…";
 pub(crate) const LOCK: &str = "Lock screen";
 pub(crate) const LOCK_HELP: &str =
     "What you see when your computer is locked, and when it locks by itself.";
 pub(crate) const LOCK_AFTER: &str = "Lock after (minutes)";
 pub(crate) const SCREEN_OFF_AFTER: &str = "Turn the screen off after (minutes)";
-pub(crate) const INSTALL: &str = "Install what is missing";
+pub(crate) const INSTALL: &str = "Programs for your desktop";
 pub(crate) const INSTALL_HELP: &str = "Your new desktop uses these programs. Install All opens a terminal that installs them; type your password there if it asks. Then press Check Again.";
 pub(crate) const INSTALL_ALL: &str = "Install All";
 pub(crate) const CHECK_AGAIN: &str = "Check Again";
@@ -110,6 +131,22 @@ pub(crate) const ALL: &[&str] = &[
     WALLPAPER_HELP,
     NO_PICTURES,
     NIXOS_NOTE,
+    CONFLICTS,
+    CONFLICTS_HELP,
+    ROLE_BAR,
+    ROLE_NOTIFICATIONS,
+    ROLE_WALLPAPER,
+    ROLE_IDLE,
+    TURNED_OFF,
+    RUNNING_NOW,
+    TURN_OFF,
+    TURN_OFF_HELP,
+    UNINSTALL,
+    UNINSTALL_BUTTON,
+    UNINSTALL_HELP,
+    UNINSTALL_NIXOS,
+    UNINSTALL_TITLE,
+    UNINSTALL_BODY,
     CHOOSE_IMAGE,
     LOCK,
     LOCK_HELP,
