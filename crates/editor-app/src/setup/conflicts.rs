@@ -13,6 +13,9 @@ pub(crate) enum Role {
     Notifications,
     Wallpaper,
     Idle,
+    Launcher,
+    PowerMenu,
+    Lock,
 }
 
 const fn tool(id: &'static str, name: &'static str, packages: Packages) -> Tool {
@@ -28,6 +31,34 @@ const fn tool(id: &'static str, name: &'static str, packages: Packages) -> Tool 
 const DUNST: Tool = tool("dunst", "dunst", Packages::same("dunst"));
 const SWAYBG: Tool = tool("swaybg", "swaybg", Packages::same("swaybg"));
 const SWAYIDLE: Tool = tool("swayidle", "swayidle", Packages::same("swayidle"));
+const SWAYLOCK: Tool = tool("swaylock", "swaylock", Packages::same("swaylock"));
+
+/// Programs that do not clash with the new desktop but that it does not use:
+/// other launchers, power menus and lock screens, and the old swww.
+const UNUSED: [(Tool, Role); 5] = [
+    (tools::FUZZEL, Role::Launcher),
+    (tools::WOFI, Role::Launcher),
+    (tools::WLOGOUT, Role::PowerMenu),
+    (SWAYLOCK, Role::Lock),
+    (tools::SWWW, Role::Wallpaper),
+];
+
+/// After setup: the desktop programs installed here that the new desktop
+/// does not use, clashing or not, to offer for removal. Apps (terminals,
+/// browsers, file managers) are never listed: people use several.
+pub(crate) fn leftovers() -> Vec<Conflict> {
+    let used: Vec<&str> = super::install::used().iter().map(|t| t.binary).collect();
+    KNOWN
+        .iter()
+        .chain(UNUSED.iter())
+        .filter(|(t, _)| !used.contains(&t.binary) && tools::installed(t))
+        .map(|&(tool, role)| Conflict {
+            tool,
+            role,
+            running: run::is_running(tool.binary),
+        })
+        .collect()
+}
 
 /// Every program the setup knows to conflict, with its role.
 const KNOWN: [(Tool, Role); 6] = [
@@ -227,6 +258,21 @@ mod tests {
         let _ = child.wait();
         assert!(!run::is_running("swaybg"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+    #[test]
+    fn leftovers_never_include_what_the_new_desktop_uses() {
+        let used: Vec<&str> = super::super::install::used()
+            .iter()
+            .map(|t| t.binary)
+            .collect();
+        for c in leftovers() {
+            assert!(!used.contains(&c.tool.binary), "{}", c.tool.binary);
+        }
+        for (t, _) in UNUSED {
+            for app in ["kitty", "foot", "firefox", "thunar", "dolphin"] {
+                assert_ne!(t.binary, app, "apps are never offered for removal");
+            }
+        }
     }
     #[test]
     fn every_role_has_a_known_conflict_and_none_is_part_of_the_setup() {

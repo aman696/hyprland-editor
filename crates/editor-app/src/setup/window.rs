@@ -555,6 +555,95 @@ fn run_in_terminal(anchor: &impl IsA<gtk::Widget>, runner: &str, line: &str) {
     }
 }
 
+/// What a conflicting or leftover program does, in plain words.
+fn role_text(role: conflicts::Role) -> &'static str {
+    match role {
+        conflicts::Role::Bar => w::ROLE_BAR,
+        conflicts::Role::Notifications => w::ROLE_NOTIFICATIONS,
+        conflicts::Role::Wallpaper => w::ROLE_WALLPAPER,
+        conflicts::Role::Idle => w::ROLE_IDLE,
+        conflicts::Role::Launcher => w::ROLE_LAUNCHER,
+        conflicts::Role::PowerMenu => w::ROLE_POWER_MENU,
+        conflicts::Role::Lock => w::ROLE_LOCK,
+    }
+}
+
+/// After setup: desktop programs the new desktop does not use, each with a
+/// tick box, and one button that removes the ticked ones (after showing the
+/// command) in a terminal. Nothing is removed without that confirmation.
+fn cleanup_group(runner: &str) -> Option<adw::PreferencesGroup> {
+    let leftovers = conflicts::leftovers();
+    if leftovers.is_empty() {
+        return None;
+    }
+    let group = adw::PreferencesGroup::builder()
+        .title(w::CLEANUP)
+        .description(w::CLEANUP_HELP)
+        .build();
+    group.set_widget_name("setup-cleanup");
+    let picks: Rc<RefCell<Vec<(tools::Tool, gtk::CheckButton)>>> = Rc::default();
+    for c in &leftovers {
+        let check = gtk::CheckButton::builder()
+            .active(true)
+            .valign(gtk::Align::Center)
+            .build();
+        let row = adw::ActionRow::builder()
+            .title(c.tool.name)
+            .subtitle(role_text(c.role))
+            .activatable_widget(&check)
+            .build();
+        row.add_prefix(&check);
+        group.add(&row);
+        picks.borrow_mut().push((c.tool, check));
+    }
+    let button = gtk::Button::with_label(w::CLEANUP_BUTTON);
+    button.add_css_class("destructive-action");
+    button.set_widget_name("setup-cleanup-remove");
+    button.set_valign(gtk::Align::Center);
+    let runner = runner.to_string();
+    button.connect_clicked(move |b| {
+        let chosen: Vec<tools::Tool> = picks
+            .borrow()
+            .iter()
+            .filter(|(_, c)| c.is_active())
+            .map(|(t, _)| *t)
+            .collect();
+        let Some(line) = conflicts::remove_command(&chosen, tools::distro()).0 else {
+            desktop::toast(b, w::CLEANUP_NONE);
+            return;
+        };
+        let Some(win) = b.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+        let names: Vec<&str> = chosen.iter().map(|t| t.name).collect();
+        let dialog = adw::MessageDialog::new(
+            Some(&win),
+            Some(w::UNINSTALL_TITLE),
+            Some(&format!(
+                "{}\n\n{}\n\n{line}",
+                names.join(", "),
+                w::CLEANUP_BODY
+            )),
+        );
+        dialog.add_response("cancel", w::CANCEL);
+        dialog.add_response("remove", w::UNINSTALL_BUTTON);
+        dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let (runner, anchor) = (runner.clone(), b.downgrade());
+        dialog.connect_response(Some("remove"), move |_, _| {
+            if let Some(anchor) = anchor.upgrade() {
+                run_in_terminal(&anchor, &runner, &line);
+            }
+        });
+        dialog.present();
+    });
+    let row = adw::ActionRow::builder().title(w::CLEANUP_ROW).build();
+    row.add_suffix(&button);
+    group.add(&row);
+    Some(group)
+}
+
 /// Programs that do the same job as a part of the new desktop: turn them
 /// off (the default) or uninstall them.
 fn conflicts_group(
@@ -567,12 +656,7 @@ fn conflicts_group(
         .build();
     group.set_widget_name("setup-conflicts");
     for c in found {
-        let role = match c.role {
-            conflicts::Role::Bar => w::ROLE_BAR,
-            conflicts::Role::Notifications => w::ROLE_NOTIFICATIONS,
-            conflicts::Role::Wallpaper => w::ROLE_WALLPAPER,
-            conflicts::Role::Idle => w::ROLE_IDLE,
-        };
+        let role = role_text(c.role);
         let subtitle = if c.running {
             format!("{role} · {}", w::RUNNING_NOW)
         } else {
@@ -735,7 +819,12 @@ fn review_page(setup: &Rc<RefCell<Setup>>) -> adw::PreferencesPage {
     page
 }
 
-fn done_page(result: &Finished, undo: Rc<dyn Fn()>, keep: Rc<dyn Fn()>) -> adw::PreferencesPage {
+fn done_page(
+    result: &Finished,
+    undo: Rc<dyn Fn()>,
+    keep: Rc<dyn Fn()>,
+    runner: Option<String>,
+) -> adw::PreferencesPage {
     let page = page(w::DONE, w::DONE_HELP);
     if !result.problems.is_empty() {
         let g = adw::PreferencesGroup::builder()
@@ -763,6 +852,9 @@ fn done_page(result: &Finished, undo: Rc<dyn Fn()>, keep: Rc<dyn Fn()>) -> adw::
     buttons.append(&keep_b);
     buttons.append(&undo_b);
     page.add(&group_with(&buttons));
+    if let Some(group) = runner.as_deref().and_then(cleanup_group) {
+        page.add(&group);
+    }
     page
 }
 
@@ -887,7 +979,8 @@ pub(crate) fn open(parent: &impl IsA<gtk::Window>) -> adw::Window {
                                 }
                             })
                         };
-                        let done = done_page(&result, undo, keep);
+                        let runner = terminal_runner(&setup.borrow());
+                        let done = done_page(&result, undo, keep, runner);
                         stack.add_named(&done, Some("done"));
                         stack.set_visible_child(&done);
                         for b in [&back, &next] {
@@ -1110,6 +1203,24 @@ pub(crate) fn test_window(parent: &adw::ApplicationWindow) {
     assert!(main.contains("Made by Set Up Your Desktop"));
     assert!(config.join("hyprlock.conf").exists() && config.join("hypridle.conf").exists());
     assert!(!old.exists() && result.backup.join("hypr/old.conf").exists());
+    // The finished page: Keep It / Undo, and the optional clean-up list of
+    // desktop programs the new desktop does not use.
+    let nothing: Rc<dyn Fn()> = Rc::new(|| {});
+    let done = done_page(&result, nothing.clone(), nothing, Some("xterm".into()));
+    let stack = crate::test_support::descendants(&root)
+        .into_iter()
+        .find_map(|w| w.downcast::<gtk::Stack>().ok())
+        .expect("the setup's page stack");
+    stack.set_transition_type(gtk::StackTransitionType::None);
+    stack.add_named(&done, Some("done-test"));
+    stack.set_visible_child(&done);
+    settle();
+    crate::test_support::capture(&window, ".setup-done.png");
+    assert_eq!(
+        find(&root, "setup-cleanup").is_some(),
+        !conflicts::leftovers().is_empty(),
+        "the clean-up list shows exactly when there is something to remove"
+    );
     scratch::restore(&dir.path().join("config"), &result.backup).unwrap();
     assert!(old.exists() && !config.join("hyprland.conf").exists());
     window.destroy();

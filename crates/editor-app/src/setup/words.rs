@@ -34,6 +34,17 @@ pub(crate) const ROLE_NOTIFICATIONS: &str = "Another notification program";
 pub(crate) const ROLE_WALLPAPER: &str = "Another wallpaper program";
 pub(crate) const ROLE_IDLE: &str = "Another program that locks the screen when idle";
 pub(crate) const TURNED_OFF: &str = "Turned off";
+pub(crate) const ROLE_LAUNCHER: &str = "Another app launcher";
+pub(crate) const ROLE_POWER_MENU: &str = "Another power menu";
+pub(crate) const ROLE_LOCK: &str = "Another lock screen";
+pub(crate) const CLEANUP: &str = "Clean up (optional)";
+pub(crate) const CLEANUP_HELP: &str =
+    "Your new desktop does not use these. Remove the ticked ones to keep things tidy, or leave them if another desktop you use needs them.";
+pub(crate) const CLEANUP_BUTTON: &str = "Remove Ticked…";
+pub(crate) const CLEANUP_ROW: &str = "Remove the ticked programs";
+pub(crate) const CLEANUP_NONE: &str = "Tick the programs to remove first.";
+pub(crate) const CLEANUP_BODY: &str =
+    "A terminal opens and runs this command. Type your password there if it asks. Your new desktop keeps working; Undo cannot bring these back.";
 pub(crate) const RUNNING_NOW: &str = "running now";
 pub(crate) const TURN_OFF: &str = "Turn them off";
 pub(crate) const TURN_OFF_HELP: &str =
@@ -138,6 +149,15 @@ pub(crate) const ALL: &[&str] = &[
     ROLE_WALLPAPER,
     ROLE_IDLE,
     TURNED_OFF,
+    ROLE_LAUNCHER,
+    ROLE_POWER_MENU,
+    ROLE_LOCK,
+    CLEANUP,
+    CLEANUP_HELP,
+    CLEANUP_BUTTON,
+    CLEANUP_ROW,
+    CLEANUP_NONE,
+    CLEANUP_BODY,
     RUNNING_NOW,
     TURN_OFF,
     TURN_OFF_HELP,

@@ -5,7 +5,7 @@ use crate::desktop::tools::{self, Distro, Tool};
 
 /// The programs the setup's desktop uses: bar, launcher, notifications,
 /// wallpaper, lock screen, idle, power menu.
-fn used() -> Vec<Tool> {
+pub(crate) fn used() -> Vec<Tool> {
     let wallpaper = if tools::installed(&tools::SWWW) && !tools::installed(&tools::AWWW) {
         tools::SWWW
     } else {
